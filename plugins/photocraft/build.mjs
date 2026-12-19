@@ -28,6 +28,16 @@ const { zip } = await buildCraftPlugin({
     // No extra fonts ship with this release. Keep the optional manifest
     // lookup local to the guest and start in English on every host.
     const replacements = [
+      // The runner removes its loader before its first presentation.
+      // Observe the real WebGL2 draw or WebGPU queue submission.
+      ...[
+        "arg0.drawElementsInstanced(arg1 >>> 0, arg2, arg3 >>> 0, arg4, arg5);",
+        "arg0.submit(getArrayJsValueViewFromWasm0(arg1, arg2));",
+      ].map((draw) => [
+        draw,
+        `${draw} globalThis.__photoIO.painted = true;`,
+        1,
+      ]),
       ["const ret = arg0.languages;", 'const ret = ["en"];', 2],
       [
         "arg0.fetch(getStringFromWasm0(arg1, arg2), arg3)",

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { crc32 } from "node:zlib";
 import { bundle } from "./bundle.ts";
-import { checkedSave } from "./editor.ts";
+import { checkedSave, FrameBudget } from "./editor.ts";
 import { imageSize } from "./image.ts";
 import { context, formats, missing, place } from "./photocraft.ts";
 import manifest from "./plugin.json" with { type: "json" };
@@ -143,4 +143,14 @@ test("a changed native tree prevents source replacement even after successful en
     opened.equivalent(other.manifest.replace("Ink", "Erase")),
     false,
   );
+});
+
+test("a covered frame or a suspended renderer cannot exhaust the browser IO budget", () => {
+  const budget = new FrameBudget(500);
+  assert.equal(budget.tick(0, true), false);
+  assert.equal(budget.tick(100, true), false);
+  assert.equal(budget.tick(7200, false), false);
+  assert.equal(budget.tick(20000, true), false);
+  assert.equal(budget.tick(30000, true), false);
+  assert.equal(budget.tick(30150, true), true);
 });

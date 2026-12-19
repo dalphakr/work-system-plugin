@@ -1,6 +1,6 @@
 {
   "name": "photocraft",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Edit layered PhotoCraft documents and view photos, graphics and camera raw files with PhotoCraft.",
   "interface": {
     "displayName": "PhotoCraft",

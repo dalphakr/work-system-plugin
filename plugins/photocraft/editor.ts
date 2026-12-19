@@ -33,6 +33,20 @@ async function settle() {
     ]);
 }
 
+// Only charge time between consecutive visible frames. A hidden host
+// pane can suspend animation while ordinary timers continue to fire.
+export class FrameBudget {
+  private previous?: number;
+  private elapsed = 0;
+  constructor(private readonly limit: number) {}
+  tick(time: number, visible: boolean) {
+    if (visible && this.previous !== undefined)
+      this.elapsed += Math.min(time - this.previous, 250);
+    this.previous = visible ? time : undefined;
+    return this.elapsed >= this.limit;
+  }
+}
+
 function decode(text: string) {
   const binary = atob(text);
   const bytes = new Uint8Array(binary.length);
@@ -66,6 +80,7 @@ export function checkedSave(
 // This build exposes only its browser services. Scope every hook to the
 // pinned wasm-bindgen module. No patched DOM prototypes or network requests.
 export class Editor {
+  painted = false;
   private input?: { file: File; complete: () => void };
   private output?: (name: string, blob: Blob) => void;
   // egui checks the active widget on the next frame. In an opaque guest
@@ -257,16 +272,55 @@ export class Editor {
     return event.defaultPrevented;
   }
 
+  private visible() {
+    return (
+      !document.hidden &&
+      this.canvas.isConnected &&
+      this.canvas.clientWidth > 1 &&
+      this.canvas.clientHeight > 1 &&
+      this.canvas.width > 1 &&
+      this.canvas.height > 1
+    );
+  }
+
+  // Do not send Ctrl+O into egui's startup/layout pass. The frame after
+  // the first real draw also gives egui a turn to synchronize focus.
+  private async waitForCanvas() {
+    const budget = new FrameBudget(12000);
+    let ready = false;
+    for (;;) {
+      const time = await new Promise<number>((resolve) =>
+        requestAnimationFrame(resolve),
+      );
+      const visible = this.visible();
+      if (budget.tick(time, visible))
+        throw new Error("PhotoCraft could not render the document canvas.");
+      const drawn = visible && this.painted;
+      if (ready && drawn) return;
+      ready = drawn;
+    }
+  }
+
+  private deadline(ms: number, expire: () => void) {
+    const budget = new FrameBudget(ms);
+    const tick = (time: number) => {
+      if (budget.tick(time, this.visible())) expire();
+      else frame = requestAnimationFrame(tick);
+    };
+    let frame = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frame);
+  }
+
   private async pick(file: File) {
     await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => {
+      const cancel = this.deadline(6000, () => {
         this.input = undefined;
         reject(new Error("PhotoCraft could not open the file picker."));
-      }, 4000);
+      });
       this.input = {
         file,
         complete: () => {
-          clearTimeout(timer);
+          cancel();
           resolve();
         },
       };
@@ -278,17 +332,17 @@ export class Editor {
   private async snapshot(target: string, id?: string): Promise<Capture> {
     const file = await new Promise<{ blob: Blob; name: string }>(
       (resolve, reject) => {
-        const timer = setTimeout(() => {
+        const cancel = this.deadline(6000, () => {
           this.output = undefined;
           reject(
             new Error(
               "Finish the current operation in PhotoCraft and try again.",
             ),
           );
-        }, 4500);
+        });
         this.output = (name, blob) => {
           this.output = undefined;
-          clearTimeout(timer);
+          cancel();
           resolve({ blob, name });
         };
         this.key("s");
@@ -333,6 +387,7 @@ export class Editor {
       const input = native ? bundle(bytes) : null;
       this.importedSize = input ? undefined : (imageSize(bytes) ?? undefined);
 
+      await this.waitForCanvas();
       if (this.generation) {
         // Web saves are unconfirmed downloads from egui's perspective.
         // Allow its modal to finish opening before addressing it. Only
@@ -361,7 +416,7 @@ export class Editor {
       );
       await this.pick(file);
       await wait(200);
-      await settle();
+      await this.waitForCanvas();
       if (input) {
         const target = `${session}.pcraft`;
         const latest = await this.snapshot(target);
