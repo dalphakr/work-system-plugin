@@ -1,0 +1,26 @@
+{
+  "name": "pdfcraft",
+  "version": "0.1.0",
+  "description": "Read, search, annotate, organize and edit PDF documents in Work System with PdfCraft.",
+  "interface": {
+    "displayName": "PdfCraft",
+    "composerIcon": "./assets/pdfcraft.svg"
+  },
+  "extensions": {
+    "work-system": {
+      "fileTypes": [
+        {
+          "name": "PDF Document",
+          "kind": "file",
+          "extension": "pdf",
+          "icon": "assets/pdfcraft-document.svg"
+        }
+      ],
+      "screens": [
+        { "type": "file", "extensions": ["pdf"], "resource": "file.html" },
+        { "type": "preview", "extensions": ["pdf"], "resource": "file.html" },
+        { "type": "global", "resource": "global.html" }
+      ]
+    }
+  }
+}

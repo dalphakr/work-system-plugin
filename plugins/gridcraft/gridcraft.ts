@@ -1,0 +1,294 @@
+import type {
+  CraftAdapter,
+  CraftFormat,
+  CraftPage,
+  Json,
+} from "@work-system/craft-plugin-kit/types";
+import { z } from "zod";
+
+// GridCraft's page commands (gridcraft-cli commands) behind the kit's adapter.
+
+const workbook = z.object({
+  activeCell: z.string().nullish(),
+  activeSheet: z.number().int().nonnegative(),
+  selection: z.string().nullish(),
+  undo: z.array(z.string()),
+  redo: z.array(z.string()),
+  sheets: z.array(
+    z.object({ name: z.string(), usedRange: z.string().nullish() }),
+  ),
+});
+const dialog = z.union([z.string(), z.object({ name: z.string() })]).nullish();
+const screen = z.object({
+  editor: z.unknown().nullish(),
+  dialog,
+  backstage: z.unknown().nullish(),
+});
+const windows = z.array(z.object({ window: z.number(), active: z.boolean() }));
+const commands = z.array(
+  z.object({ id: z.string(), shortcut: z.string().nullish() }),
+);
+const encoded = z.object({ base64: z.string() });
+const place = z.object({ sheet: z.string().min(1), range: z.string().min(1) });
+const cell = z.object({
+  input: z.string().nullish(),
+  formula: z.string().nullish(),
+});
+const value = z.union([z.string(), z.number(), z.boolean(), z.null()]);
+const read = z.object({ values: z.array(z.array(value.catch(null))) });
+
+/** The workbook types GridCraft reads. The ones it can't write are read-only. */
+export const formats: Record<string, CraftFormat> = {
+  xlsx: { save: "app" },
+  xlsm: { save: { encode: "xlsm" } },
+  xltx: { save: { encode: "xltx" } },
+  xltm: { save: { encode: "xltm" } },
+  csv: { save: { encode: "csv" } },
+  tsv: { save: { encode: "tsv" } },
+  xls: {},
+  xlt: {},
+  xlsb: {},
+  ods: {},
+  slk: {},
+};
+
+/** A sheet name as a formula writes it, quoted unless it is a plain word. */
+export function sheetReference(sheet: string, range: string) {
+  const plain =
+    /^[\p{L}_][\p{L}\p{N}_.]*$/u.test(sheet) &&
+    !/^[A-Za-z]{1,3}[0-9]+$/.test(sheet) &&
+    !/^[Rr][0-9]*[Cc][0-9]*$/.test(sheet);
+  return `${plain ? sheet : `'${sheet.replaceAll("'", "''")}'`}!${range}`;
+}
+
+const bytes = (text: string) => new TextEncoder().encode(text).length;
+
+/** A selection small enough for a comment anchor: its first areas. */
+export function anchorPlace(sheet: string, selection: string) {
+  const areas = selection.split(",");
+  let range = selection;
+  while (areas.length > 1 && bytes(JSON.stringify({ sheet, range })) > 3800) {
+    areas.pop();
+    range = areas.join(",");
+  }
+  if (bytes(JSON.stringify({ sheet, range })) > 3800) return null;
+  const label = sheetReference(sheet, range);
+  return {
+    data: { sheet, range },
+    label: label.length > 200 ? `${label.slice(0, 199)}…` : label,
+  };
+}
+
+function column(letters: string) {
+  let index = 0;
+  for (const letter of letters.toUpperCase())
+    index = index * 26 + letter.charCodeAt(0) - 64;
+  return index;
+}
+
+function letters(index: number) {
+  let text = "";
+  for (let rest = index; rest > 0; rest = Math.floor((rest - 1) / 26))
+    text = String.fromCharCode(65 + ((rest - 1) % 26)) + text;
+  return text;
+}
+
+/** The top-left corner of a selection's first area, at most rows by columns. */
+export function clipRange(selection: string, rows: number, columns: number) {
+  const area =
+    /^\$?([A-Za-z]{1,3})\$?([0-9]+)(?::\$?([A-Za-z]{1,3})\$?([0-9]+))?$/.exec(
+      selection.split(",")[0]?.trim() ?? "",
+    );
+  if (!area) return null;
+  const [, c1 = "A", r1 = "1", c2 = c1, r2 = r1] = area;
+  const left = Math.min(column(c1), column(c2));
+  const top = Math.min(Number(r1), Number(r2));
+  const right = Math.min(Math.max(column(c1), column(c2)), left + columns - 1);
+  const bottom = Math.min(Math.max(Number(r1), Number(r2)), top + rows - 1);
+  return `${letters(left) + top}:${letters(right)}${bottom}`;
+}
+
+async function inspectWorkbook(page: CraftPage) {
+  return workbook.parse(await page.docInspect({}));
+}
+
+function dialogName(value: z.output<typeof dialog>) {
+  return typeof value === "string" ? value : value?.name;
+}
+
+export const gridcraft: CraftAdapter = {
+  id: "gridcraft",
+  title: "GridCraft",
+  formats,
+  emptyTitle: "No spreadsheets yet",
+
+  // GridCraft's mode for hosts that own the files: no title bar or File tab.
+  query({ author }) {
+    const query = new URLSearchParams({ chrome: "none" });
+    if (author) query.set("author", author);
+    return `?${query.toString()}`;
+  },
+
+  async ready(page, { preview }) {
+    await page.execute("app.language.set", { language: "en" });
+    if (preview)
+      await page.request("ui.set", {
+        ribbonCollapsed: true,
+        formulaBar: false,
+      });
+  },
+
+  async theme(page, theme) {
+    await page.execute("view.theme", { mode: theme });
+  },
+
+  async open(page, name, base64) {
+    await page.execute("file.open", { name, base64 });
+    // The file is the app's only workbook: close the one shown before.
+    const list = windows.parse(await page.execute("window.list", {}));
+    for (const window of list)
+      if (!window.active)
+        await page.execute("window.close", {
+          window: window.window,
+          force: true,
+        });
+  },
+
+  // Save in the web build: the workbook goes out as xlsx, after GridCraft asks
+  // about anything xlsx would lose.
+  async save(page) {
+    await page.request("ui.dialog", { name: "saveAs", saveAs: false });
+  },
+
+  async encode(page, format) {
+    return encoded.parse(await page.execute("file.saveBytes", { format }))
+      .base64;
+  },
+
+  async inspect(page) {
+    const [doc, ui] = await Promise.all([
+      inspectWorkbook(page),
+      page.uiInspect({}),
+    ]);
+    const state = screen.parse(ui);
+    return {
+      token: JSON.stringify([doc.undo, doc.redo]),
+      undo: doc.undo.length,
+      busy:
+        state.editor != null || state.dialog != null || state.backstage != null,
+    };
+  },
+
+  async holdsSave(page) {
+    return (
+      dialogName(screen.parse(await page.uiInspect({})).dialog) === "saveLoss"
+    );
+  },
+
+  async undo(page) {
+    await page.execute("edit.undo", {});
+  },
+
+  async redo(page) {
+    await page.execute("edit.redo", {});
+  },
+
+  async fileShortcuts(page) {
+    return commands
+      .parse(await page.commands())
+      .flatMap(({ id, shortcut }) =>
+        id.startsWith("file.") && shortcut ? [shortcut] : [],
+      );
+  },
+
+  async selection(page) {
+    const doc = await inspectWorkbook(page);
+    const sheet = doc.sheets[doc.activeSheet];
+    return sheet && doc.selection
+      ? anchorPlace(sheet.name, doc.selection)
+      : null;
+  },
+
+  async reveal(page, data) {
+    const target = place.safeParse(data);
+    if (target.success)
+      await page.execute("selection.set", {
+        sheet: target.data.sheet,
+        range: target.data.range,
+      });
+  },
+
+  // A comment on a sheet that is gone, such as a deleted or renamed one, is Outdated.
+  async missing(page, places) {
+    const names = new Set(
+      (await inspectWorkbook(page)).sheets.map((s) => s.name),
+    );
+    return places.map((data) => {
+      const target = place.safeParse(data);
+      return !target.success || !names.has(target.data.sheet);
+    });
+  },
+
+  async context(page, name) {
+    const doc = await inspectWorkbook(page);
+    const sheet = doc.sheets[doc.activeSheet];
+    if (!sheet) return null;
+    const structured: Record<string, Json> = {
+      file: name,
+      sheet: sheet.name,
+      sheets: doc.sheets.map((item) => ({
+        name: item.name,
+        usedRange: item.usedRange ?? null,
+      })),
+    };
+    const lines = [
+      `${name} is open in GridCraft on the sheet ${sheet.name}.`,
+      "Sheets: " +
+        doc.sheets
+          .map((item) =>
+            item.usedRange ? `${item.name} (${item.usedRange})` : item.name,
+          )
+          .join(", ") +
+        ".",
+    ];
+    if (doc.selection) {
+      structured.selection = sheetReference(sheet.name, doc.selection);
+      lines.push(`Selected: ${structured.selection}.`);
+    }
+    if (doc.activeCell) {
+      const active = cell.parse(
+        await page.execute("cell.get", { cell: doc.activeCell }),
+      );
+      structured.activeCell = doc.activeCell;
+      structured.input = active.input ?? null;
+      if (active.formula) structured.formula = active.formula;
+      if (active.input)
+        lines.push(
+          `Active cell ${doc.activeCell}: ${active.input.slice(0, 500)}`,
+        );
+    }
+    const range = doc.selection && clipRange(doc.selection, 20, 10);
+    if (range) {
+      const { values } = read.parse(
+        await page.execute("sheet.read", {
+          range,
+          sheet: sheet.name,
+          formatted: true,
+        }),
+      );
+      structured.values = { range, rows: values };
+      if (
+        values.some((row) => row.some((item) => item !== null && item !== ""))
+      )
+        lines.push(
+          "Values of " +
+            range +
+            ":\n" +
+            values
+              .map((row) => row.map((item) => String(item ?? "")).join("\t"))
+              .join("\n"),
+        );
+    }
+    return { text: lines.join("\n"), structured };
+  },
+};

@@ -1,0 +1,20 @@
+{
+  "name": "@work-system/lightcraft-screen",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "pack": "node build.mjs --pack",
+    "check": "tsc -p tsconfig.json && biome check *.ts *.tsx *.mjs *.json skills/lightcraft/scripts/lightcraft-cli.mjs && pnpm test",
+    "test": "node --disable-warning=ExperimentalWarning --experimental-transform-types --test lightcraft.test.mjs lightcraft-cli.test.mjs"
+  },
+  "dependencies": {
+    "@work-system/craft-plugin-kit": "workspace:*",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "typescript": "catalog:",
+    "vite": "catalog:"
+  }
+}

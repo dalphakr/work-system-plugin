@@ -1,0 +1,30 @@
+{
+  "name": "filmcraft",
+  "version": "0.1.0",
+  "description": "Edit video timelines, audio, titles and effects in FilmCraft projects.",
+  "interface": {
+    "displayName": "FilmCraft",
+    "composerIcon": "./assets/filmcraft.png"
+  },
+  "extensions": {
+    "work-system": {
+      "fileTypes": [
+        {
+          "name": "FilmCraft Project",
+          "kind": "file",
+          "extension": "fcproj",
+          "icon": "assets/project.svg"
+        }
+      ],
+      "screens": [
+        { "type": "file", "extensions": ["fcproj"], "resource": "file.html" },
+        {
+          "type": "preview",
+          "extensions": ["fcproj"],
+          "resource": "file.html"
+        },
+        { "type": "global", "resource": "global.html" }
+      ]
+    }
+  }
+}

@@ -1,0 +1,113 @@
+{
+  "name": "wordcraft",
+  "version": "0.1.0",
+  "description": "Read and edit Word documents, OpenDocument text and RTF files with WordCraft.",
+  "interface": {
+    "displayName": "WordCraft",
+    "composerIcon": "./assets/wordcraft.svg"
+  },
+  "extensions": {
+    "work-system": {
+      "fileTypes": [
+        {
+          "name": "Word Document",
+          "kind": "file",
+          "extension": "docx",
+          "icon": "assets/document.svg"
+        },
+        {
+          "name": "Word Macro-Enabled Document",
+          "kind": "file",
+          "extension": "docm",
+          "icon": "assets/document.svg"
+        },
+        {
+          "name": "Word Template",
+          "kind": "file",
+          "extension": "dotx",
+          "icon": "assets/document.svg"
+        },
+        {
+          "name": "Word Macro-Enabled Template",
+          "kind": "file",
+          "extension": "dotm",
+          "icon": "assets/document.svg"
+        },
+        {
+          "name": "OpenDocument Text",
+          "kind": "file",
+          "extension": "odt",
+          "icon": "assets/document.svg"
+        },
+        {
+          "name": "OpenDocument Text Template",
+          "kind": "file",
+          "extension": "ott",
+          "icon": "assets/document.svg"
+        },
+        {
+          "name": "Flat OpenDocument Text",
+          "kind": "file",
+          "extension": "fodt",
+          "icon": "assets/document.svg"
+        },
+        {
+          "name": "Rich Text Format",
+          "kind": "file",
+          "extension": "rtf",
+          "icon": "assets/document.svg"
+        },
+        {
+          "name": "Word 97-2003 Document",
+          "kind": "file",
+          "extension": "doc",
+          "icon": "assets/document.svg"
+        },
+        {
+          "name": "Word 97-2003 Template",
+          "kind": "file",
+          "extension": "dot",
+          "icon": "assets/document.svg"
+        }
+      ],
+      "screens": [
+        {
+          "type": "file",
+          "extensions": [
+            "docx",
+            "docm",
+            "dotx",
+            "dotm",
+            "odt",
+            "ott",
+            "fodt",
+            "rtf",
+            "doc",
+            "dot"
+          ],
+          "resource": "file.html"
+        },
+        {
+          "type": "preview",
+          "extensions": [
+            "docx",
+            "docm",
+            "dotx",
+            "dotm",
+            "odt",
+            "ott",
+            "fodt",
+            "rtf",
+            "doc",
+            "dot"
+          ],
+          "resource": "file.html"
+        },
+        {
+          "type": "global",
+          "resource": "global.html"
+        }
+      ]
+    }
+  }
+}

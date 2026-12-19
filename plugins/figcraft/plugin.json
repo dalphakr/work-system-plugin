@@ -1,0 +1,129 @@
+{
+  "name": "figcraft",
+  "version": "0.1.0",
+  "description": "Edit native FigCraft designs and boards, inspect imported artwork and review prototypes.",
+  "interface": {
+    "displayName": "FigCraft",
+    "composerIcon": "./assets/figcraft.png"
+  },
+  "extensions": {
+    "work-system": {
+      "fileTypes": [
+        {
+          "name": "FigCraft Design or Board",
+          "kind": "file",
+          "extension": "figcraft",
+          "icon": "assets/design.svg"
+        },
+        {
+          "name": "Figma Design",
+          "kind": "file",
+          "extension": "fig",
+          "icon": "assets/design.svg"
+        },
+        {
+          "name": "FigJam Board",
+          "kind": "file",
+          "extension": "jam",
+          "icon": "assets/design.svg"
+        },
+        {
+          "name": "Adobe XD Design",
+          "kind": "file",
+          "extension": "xd",
+          "icon": "assets/design.svg"
+        },
+        {
+          "name": "FigCraft or Figma REST JSON",
+          "kind": "file",
+          "extension": "json",
+          "icon": "assets/design.svg"
+        },
+        {
+          "name": "SVG",
+          "kind": "file",
+          "extension": "svg",
+          "icon": "assets/design.svg"
+        },
+        {
+          "name": "PNG",
+          "kind": "file",
+          "extension": "png",
+          "icon": "assets/design.svg"
+        },
+        {
+          "name": "JPEG",
+          "kind": "file",
+          "extension": "jpg",
+          "icon": "assets/design.svg"
+        },
+        {
+          "name": "JPEG",
+          "kind": "file",
+          "extension": "jpeg",
+          "icon": "assets/design.svg"
+        },
+        {
+          "name": "GIF",
+          "kind": "file",
+          "extension": "gif",
+          "icon": "assets/design.svg"
+        },
+        {
+          "name": "WebP",
+          "kind": "file",
+          "extension": "webp",
+          "icon": "assets/design.svg"
+        },
+        {
+          "name": "Bitmap",
+          "kind": "file",
+          "extension": "bmp",
+          "icon": "assets/design.svg"
+        }
+      ],
+      "screens": [
+        {
+          "type": "file",
+          "extensions": [
+            "figcraft",
+            "fig",
+            "jam",
+            "xd",
+            "json",
+            "svg",
+            "png",
+            "jpg",
+            "jpeg",
+            "gif",
+            "webp",
+            "bmp"
+          ],
+          "resource": "file.html"
+        },
+        {
+          "type": "preview",
+          "extensions": [
+            "figcraft",
+            "fig",
+            "jam",
+            "xd",
+            "json",
+            "svg",
+            "png",
+            "jpg",
+            "jpeg",
+            "gif",
+            "webp",
+            "bmp"
+          ],
+          "resource": "file.html"
+        },
+        {
+          "type": "global",
+          "resource": "global.html"
+        }
+      ]
+    }
+  }
+}

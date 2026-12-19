@@ -1,0 +1,3 @@
+# Preserve upstream notice files and unified-diff context verbatim.
+plugins/*/licenses/** -text -whitespace
+scripts/*.patch -text -whitespace

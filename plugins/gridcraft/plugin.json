@@ -1,0 +1,121 @@
+{
+  "name": "gridcraft",
+  "version": "0.1.0",
+  "description": "Read and edit Excel workbooks, CSV and other spreadsheets with GridCraft.",
+  "interface": {
+    "displayName": "GridCraft",
+    "composerIcon": "./assets/gridcraft.svg"
+  },
+  "extensions": {
+    "work-system": {
+      "fileTypes": [
+        {
+          "name": "Excel Workbook",
+          "kind": "file",
+          "extension": "xlsx",
+          "icon": "assets/spreadsheet.svg"
+        },
+        {
+          "name": "Excel Macro-Enabled Workbook",
+          "kind": "file",
+          "extension": "xlsm",
+          "icon": "assets/spreadsheet.svg"
+        },
+        {
+          "name": "Excel Template",
+          "kind": "file",
+          "extension": "xltx",
+          "icon": "assets/spreadsheet.svg"
+        },
+        {
+          "name": "Excel Macro-Enabled Template",
+          "kind": "file",
+          "extension": "xltm",
+          "icon": "assets/spreadsheet.svg"
+        },
+        {
+          "name": "CSV",
+          "kind": "file",
+          "extension": "csv",
+          "icon": "assets/spreadsheet.svg"
+        },
+        {
+          "name": "TSV",
+          "kind": "file",
+          "extension": "tsv",
+          "icon": "assets/spreadsheet.svg"
+        },
+        {
+          "name": "Excel 97-2003 Workbook",
+          "kind": "file",
+          "extension": "xls",
+          "icon": "assets/spreadsheet.svg"
+        },
+        {
+          "name": "Excel 97-2003 Template",
+          "kind": "file",
+          "extension": "xlt",
+          "icon": "assets/spreadsheet.svg"
+        },
+        {
+          "name": "Excel Binary Workbook",
+          "kind": "file",
+          "extension": "xlsb",
+          "icon": "assets/spreadsheet.svg"
+        },
+        {
+          "name": "OpenDocument Spreadsheet",
+          "kind": "file",
+          "extension": "ods",
+          "icon": "assets/spreadsheet.svg"
+        },
+        {
+          "name": "SYLK",
+          "kind": "file",
+          "extension": "slk",
+          "icon": "assets/spreadsheet.svg"
+        }
+      ],
+      "screens": [
+        {
+          "type": "file",
+          "extensions": [
+            "xlsx",
+            "xlsm",
+            "xltx",
+            "xltm",
+            "csv",
+            "tsv",
+            "xls",
+            "xlt",
+            "xlsb",
+            "ods",
+            "slk"
+          ],
+          "resource": "file.html"
+        },
+        {
+          "type": "preview",
+          "extensions": [
+            "xlsx",
+            "xlsm",
+            "xltx",
+            "xltm",
+            "csv",
+            "tsv",
+            "xls",
+            "xlt",
+            "xlsb",
+            "ods",
+            "slk"
+          ],
+          "resource": "file.html"
+        },
+        {
+          "type": "global",
+          "resource": "global.html"
+        }
+      ]
+    }
+  }
+}

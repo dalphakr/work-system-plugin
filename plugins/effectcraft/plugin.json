@@ -1,0 +1,121 @@
+{
+  "name": "effectcraft",
+  "version": "0.1.0",
+  "description": "Edit motion graphics, animate layers and composite visual effects in EffectCraft projects.",
+  "interface": {
+    "displayName": "EffectCraft",
+    "composerIcon": "./assets/effectcraft.png"
+  },
+  "extensions": {
+    "work-system": {
+      "fileTypes": [
+        {
+          "name": "EffectCraft Project",
+          "kind": "file",
+          "extension": "ecproj",
+          "icon": "assets/effectcraft.svg"
+        },
+        {
+          "name": "EffectCraft XML Project",
+          "kind": "file",
+          "extension": "ecprojx",
+          "icon": "assets/effectcraft.svg"
+        },
+        {
+          "name": "After Effects Project",
+          "kind": "file",
+          "extension": "aep",
+          "icon": "assets/effectcraft.svg"
+        },
+        {
+          "name": "After Effects XML Project",
+          "kind": "file",
+          "extension": "aepx",
+          "icon": "assets/effectcraft.svg"
+        },
+        {
+          "name": "EffectCraft Essential Graphics Template",
+          "kind": "file",
+          "extension": "ectemplate",
+          "icon": "assets/effectcraft.svg"
+        },
+        {
+          "name": "dotLottie Animation",
+          "kind": "file",
+          "extension": "lottie",
+          "icon": "assets/effectcraft.svg"
+        },
+        {
+          "name": "Final Cut Pro XML Timeline",
+          "kind": "file",
+          "extension": "fcpxml",
+          "icon": "assets/effectcraft.svg"
+        },
+        {
+          "name": "OpenTimelineIO Timeline",
+          "kind": "file",
+          "extension": "otio",
+          "icon": "assets/effectcraft.svg"
+        },
+        {
+          "name": "Edit Decision List",
+          "kind": "file",
+          "extension": "edl",
+          "icon": "assets/effectcraft.svg"
+        },
+        {
+          "name": "Advanced Authoring Format Timeline",
+          "kind": "file",
+          "extension": "aaf",
+          "icon": "assets/effectcraft.svg"
+        },
+        {
+          "name": "Open Media Framework Timeline",
+          "kind": "file",
+          "extension": "omf",
+          "icon": "assets/effectcraft.svg"
+        }
+      ],
+      "screens": [
+        {
+          "type": "file",
+          "extensions": [
+            "ecproj",
+            "ecprojx",
+            "aep",
+            "aepx",
+            "ectemplate",
+            "lottie",
+            "fcpxml",
+            "otio",
+            "edl",
+            "aaf",
+            "omf"
+          ],
+          "resource": "file.html"
+        },
+        {
+          "type": "preview",
+          "extensions": [
+            "ecproj",
+            "ecprojx",
+            "aep",
+            "aepx",
+            "ectemplate",
+            "lottie",
+            "fcpxml",
+            "otio",
+            "edl",
+            "aaf",
+            "omf"
+          ],
+          "resource": "file.html"
+        },
+        {
+          "type": "global",
+          "resource": "global.html"
+        }
+      ]
+    }
+  }
+}

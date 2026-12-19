@@ -1,0 +1,153 @@
+import type {
+  CraftAdapter,
+  CraftFormat,
+  Json,
+} from "@work-system/craft-plugin-kit/types";
+import { z } from "zod";
+import type { PhotoDocument } from "./bundle.ts";
+import type { Editor } from "./editor.ts";
+import type { Size } from "./image.ts";
+import manifest from "./plugin.json" with { type: "json" };
+
+declare global {
+  interface Window {
+    photocraft: Editor;
+  }
+}
+
+export const formats: Record<string, CraftFormat> = Object.fromEntries(
+  manifest.extensions["work-system"].fileTypes.map(({ extension }) => [
+    extension,
+    extension === "pcraft" ? { save: "app" } : {},
+  ]),
+);
+const anchor = z.strictObject({
+  canvas: z.literal(true),
+  width: z.number().int().positive(),
+  height: z.number().int().positive(),
+});
+
+export function place(info: { size: Size }) {
+  return {
+    data: { canvas: true, ...info.size },
+    label: `Canvas · ${info.size.width} × ${info.size.height}`,
+  };
+}
+
+export function missing(info: { size: Size } | null, data: Json) {
+  const parsed = anchor.safeParse(data);
+  return (
+    !info ||
+    !parsed.success ||
+    parsed.data.width !== info.size.width ||
+    parsed.data.height !== info.size.height
+  );
+}
+
+export function context(
+  info: PhotoDocument | null,
+  name: string,
+  dirty: boolean,
+  dimensions?: Size,
+) {
+  const file = name.slice(0, 300);
+  const structured: Record<string, Json> = { file, dirty };
+  const lines = [`${file} is open in PhotoCraft.`];
+  if (info) {
+    const layers = info.layers
+      .slice(-24)
+      .reverse()
+      .map((layer) => ({ ...layer, name: layer.name.slice(0, 96) }));
+    Object.assign(structured, {
+      ...info.size,
+      depth: info.depth,
+      mode: info.mode,
+      layerCount: info.layers.length,
+      layers,
+    });
+    lines.push(`${place(info).label} px · ${info.mode} ${info.depth}.`);
+    lines.push(`${info.layers.length} top-level layers. Top to bottom:`);
+    for (const layer of layers)
+      lines.push(
+        `#${layer.id} ${layer.name} · ${layer.visible ? "visible" : "hidden"} · ${layer.blend} · ${Math.round(layer.opacity * 100)}%`,
+      );
+  } else {
+    lines.push("Imported image, read-only.");
+    if (dimensions) {
+      Object.assign(structured, dimensions);
+      lines.push(
+        `Encoded size: ${dimensions.width} × ${dimensions.height} px.`,
+      );
+    }
+  }
+  return { text: lines.join("\n"), structured };
+}
+
+function currentCanvas() {
+  const size = window.photocraft.dimensions();
+  return size ? { size } : null;
+}
+
+let preview = false;
+export const photocraft: CraftAdapter = {
+  id: "photocraft",
+  title: "PhotoCraft",
+  emptyTitle: "No images yet",
+  formats,
+  query: () => "",
+  async ready(_page, start) {
+    preview = start.preview;
+  },
+  async theme(_page, theme) {
+    document.documentElement.style.colorScheme = theme;
+  },
+  async open(_page, name, base64) {
+    await window.photocraft.open(name, base64, preview);
+  },
+  async save() {
+    await window.photocraft.save();
+  },
+  async encode() {
+    throw new Error("PhotoCraft only saves native documents in place.");
+  },
+  async inspect() {
+    return window.photocraft.inspect();
+  },
+  canSaveOpened(name) {
+    return window.photocraft?.canSaveOpened(name) ?? false;
+  },
+  readOnly(active) {
+    window.photocraft?.readOnly(active);
+  },
+  async holdsSave() {
+    return false;
+  },
+  async undo() {
+    window.photocraft.undo();
+  },
+  async redo() {
+    window.photocraft.redo();
+  },
+  async fileShortcuts() {
+    return window.photocraft.commands();
+  },
+  async selection() {
+    const info = currentCanvas();
+    return info ? place(info) : null;
+  },
+  async reveal(_page, data) {
+    if (!missing(currentCanvas(), data)) window.photocraft.fit();
+  },
+  async missing(_page, places) {
+    const info = currentCanvas();
+    return places.map((data) => missing(info, data));
+  },
+  async context(_page, name) {
+    return context(
+      window.photocraft.docInspect(),
+      name,
+      window.photocraft.uiInspect().dirty,
+      window.photocraft.dimensions(),
+    );
+  },
+};

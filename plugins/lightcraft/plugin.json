@@ -1,0 +1,337 @@
+{
+  "name": "lightcraft",
+  "version": "0.1.0",
+  "description": "Edit LightCraft presets and XMP develop settings, and inspect photos and camera raw files.",
+  "interface": {
+    "displayName": "LightCraft",
+    "composerIcon": "./assets/lightcraft.png"
+  },
+  "extensions": {
+    "work-system": {
+      "fileTypes": [
+        {
+          "name": "JPEG Photo",
+          "kind": "file",
+          "extension": "jpg",
+          "icon": "assets/photo.svg"
+        },
+        {
+          "name": "JPEG Photo",
+          "kind": "file",
+          "extension": "jpeg",
+          "icon": "assets/photo.svg"
+        },
+        {
+          "name": "PNG Image",
+          "kind": "file",
+          "extension": "png",
+          "icon": "assets/photo.svg"
+        },
+        {
+          "name": "TIFF Image",
+          "kind": "file",
+          "extension": "tif",
+          "icon": "assets/photo.svg"
+        },
+        {
+          "name": "TIFF Image",
+          "kind": "file",
+          "extension": "tiff",
+          "icon": "assets/photo.svg"
+        },
+        {
+          "name": "WebP Image",
+          "kind": "file",
+          "extension": "webp",
+          "icon": "assets/photo.svg"
+        },
+        {
+          "name": "GIF Image",
+          "kind": "file",
+          "extension": "gif",
+          "icon": "assets/photo.svg"
+        },
+        {
+          "name": "Bitmap Image",
+          "kind": "file",
+          "extension": "bmp",
+          "icon": "assets/photo.svg"
+        },
+        {
+          "name": "Photoshop Composite",
+          "kind": "file",
+          "extension": "psd",
+          "icon": "assets/photo.svg"
+        },
+        {
+          "name": "Large Photoshop Composite",
+          "kind": "file",
+          "extension": "psb",
+          "icon": "assets/photo.svg"
+        },
+        {
+          "name": "JPEG XL Photo",
+          "kind": "file",
+          "extension": "jxl",
+          "icon": "assets/photo.svg"
+        },
+        {
+          "name": "Digital Negative",
+          "kind": "file",
+          "extension": "dng",
+          "icon": "assets/photo.svg"
+        },
+        {
+          "name": "CR2 Raw Photo",
+          "kind": "file",
+          "extension": "cr2",
+          "icon": "assets/photo.svg"
+        },
+        {
+          "name": "CR3 Raw Photo",
+          "kind": "file",
+          "extension": "cr3",
+          "icon": "assets/photo.svg"
+        },
+        {
+          "name": "CRW Raw Photo",
+          "kind": "file",
+          "extension": "crw",
+          "icon": "assets/photo.svg"
+        },
+        {
+          "name": "NEF Raw Photo",
+          "kind": "file",
+          "extension": "nef",
+          "icon": "assets/photo.svg"
+        },
+        {
+          "name": "NRW Raw Photo",
+          "kind": "file",
+          "extension": "nrw",
+          "icon": "assets/photo.svg"
+        },
+        {
+          "name": "ARW Raw Photo",
+          "kind": "file",
+          "extension": "arw",
+          "icon": "assets/photo.svg"
+        },
+        {
+          "name": "SR2 Raw Photo",
+          "kind": "file",
+          "extension": "sr2",
+          "icon": "assets/photo.svg"
+        },
+        {
+          "name": "SRF Raw Photo",
+          "kind": "file",
+          "extension": "srf",
+          "icon": "assets/photo.svg"
+        },
+        {
+          "name": "RAF Raw Photo",
+          "kind": "file",
+          "extension": "raf",
+          "icon": "assets/photo.svg"
+        },
+        {
+          "name": "ORF Raw Photo",
+          "kind": "file",
+          "extension": "orf",
+          "icon": "assets/photo.svg"
+        },
+        {
+          "name": "RW2 Raw Photo",
+          "kind": "file",
+          "extension": "rw2",
+          "icon": "assets/photo.svg"
+        },
+        {
+          "name": "RWL Raw Photo",
+          "kind": "file",
+          "extension": "rwl",
+          "icon": "assets/photo.svg"
+        },
+        {
+          "name": "RAW Raw Photo",
+          "kind": "file",
+          "extension": "raw",
+          "icon": "assets/photo.svg"
+        },
+        {
+          "name": "PEF Raw Photo",
+          "kind": "file",
+          "extension": "pef",
+          "icon": "assets/photo.svg"
+        },
+        {
+          "name": "SRW Raw Photo",
+          "kind": "file",
+          "extension": "srw",
+          "icon": "assets/photo.svg"
+        },
+        {
+          "name": "IIQ Raw Photo",
+          "kind": "file",
+          "extension": "iiq",
+          "icon": "assets/photo.svg"
+        },
+        {
+          "name": "MRW Raw Photo",
+          "kind": "file",
+          "extension": "mrw",
+          "icon": "assets/photo.svg"
+        },
+        {
+          "name": "X3F Raw Photo",
+          "kind": "file",
+          "extension": "x3f",
+          "icon": "assets/photo.svg"
+        },
+        {
+          "name": "KDC Raw Photo",
+          "kind": "file",
+          "extension": "kdc",
+          "icon": "assets/photo.svg"
+        },
+        {
+          "name": "MOS Raw Photo",
+          "kind": "file",
+          "extension": "mos",
+          "icon": "assets/photo.svg"
+        },
+        {
+          "name": "ERF Raw Photo",
+          "kind": "file",
+          "extension": "erf",
+          "icon": "assets/photo.svg"
+        },
+        {
+          "name": "3FR Raw Photo",
+          "kind": "file",
+          "extension": "3fr",
+          "icon": "assets/photo.svg"
+        },
+        {
+          "name": "FFF Raw Photo",
+          "kind": "file",
+          "extension": "fff",
+          "icon": "assets/photo.svg"
+        },
+        {
+          "name": "MEF Raw Photo",
+          "kind": "file",
+          "extension": "mef",
+          "icon": "assets/photo.svg"
+        },
+        {
+          "name": "LightCraft Preset",
+          "kind": "file",
+          "extension": "lcpreset",
+          "icon": "assets/preset.svg"
+        },
+        {
+          "name": "LightCraft XMP Sidecar",
+          "kind": "file",
+          "extension": "xmp",
+          "icon": "assets/preset.svg"
+        }
+      ],
+      "screens": [
+        {
+          "type": "file",
+          "extensions": [
+            "jpg",
+            "jpeg",
+            "png",
+            "tif",
+            "tiff",
+            "webp",
+            "gif",
+            "bmp",
+            "psd",
+            "psb",
+            "jxl",
+            "dng",
+            "cr2",
+            "cr3",
+            "crw",
+            "nef",
+            "nrw",
+            "arw",
+            "sr2",
+            "srf",
+            "raf",
+            "orf",
+            "rw2",
+            "rwl",
+            "raw",
+            "pef",
+            "srw",
+            "iiq",
+            "mrw",
+            "x3f",
+            "kdc",
+            "mos",
+            "erf",
+            "3fr",
+            "fff",
+            "mef",
+            "lcpreset",
+            "xmp"
+          ],
+          "resource": "file.html"
+        },
+        {
+          "type": "preview",
+          "extensions": [
+            "jpg",
+            "jpeg",
+            "png",
+            "tif",
+            "tiff",
+            "webp",
+            "gif",
+            "bmp",
+            "psd",
+            "psb",
+            "jxl",
+            "dng",
+            "cr2",
+            "cr3",
+            "crw",
+            "nef",
+            "nrw",
+            "arw",
+            "sr2",
+            "srf",
+            "raf",
+            "orf",
+            "rw2",
+            "rwl",
+            "raw",
+            "pef",
+            "srw",
+            "iiq",
+            "mrw",
+            "x3f",
+            "kdc",
+            "mos",
+            "erf",
+            "3fr",
+            "fff",
+            "mef",
+            "lcpreset",
+            "xmp"
+          ],
+          "resource": "file.html"
+        },
+        {
+          "type": "global",
+          "resource": "global.html"
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,101 @@
+#lightcraft_status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.lightcraft-tools:not(:empty) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  border-bottom: 1px solid var(--border);
+  padding: 6px 12px;
+  font-size: 13px;
+}
+.lightcraft-tools > :first-child {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.lightcraft-tools [role="status"] {
+  flex: 1 1 240px;
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+.lightcraft-photos,
+.lightcraft-export {
+  margin: auto;
+  padding: 16px;
+  color: var(--foreground);
+  background: var(--background);
+  border-radius: 8px;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.lightcraft-photos::backdrop,
+.lightcraft-export::backdrop {
+  background: rgb(0 0 0 / 45%);
+}
+.lightcraft-export img {
+  max-height: 65vh;
+  max-width: min(85vw, 100%);
+  margin-block: 12px;
+}
+.lightcraft-photos select,
+.lightcraft-photos button,
+.lightcraft-export button,
+.lightcraft-tools select,
+.lightcraft-tools button {
+  color: var(--foreground);
+  background: var(--background);
+  border: 1px solid var(--input);
+  padding: 4px 8px;
+  border-radius: 6px;
+}
+.lightcraft-photos button:hover,
+.lightcraft-export button:hover,
+.lightcraft-tools button:hover {
+  background: var(--accent);
+}
+
+.lightcraft-photos[open] {
+  display: grid;
+  gap: 12px;
+  width: min(400px, 95vw);
+  grid-template-columns: minmax(0, 1fr);
+}
+.lightcraft-photos h2 {
+  font-weight: 600;
+}
+.lightcraft-photos p {
+  color: var(--muted-foreground);
+}
+.lightcraft-photos div {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+}
+.lightcraft-photos :disabled {
+  opacity: 0.55;
+}
+.lightcraft-photos button:last-child {
+  color: var(--primary-foreground);
+  background: var(--primary);
+}
+.lightcraft-tools.protected > div,
+.lightcraft-tools.protected [role="status"] {
+  display: none;
+}
+#lightcraft-pan {
+  position: absolute;
+  inset: 0;
+  touch-action: none;
+}
+.lightcraft-tools:has([aria-label="Photo zoom"]) {
+  justify-content: space-between;
+}

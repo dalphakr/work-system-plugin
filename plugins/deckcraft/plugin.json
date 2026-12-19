@@ -1,0 +1,121 @@
+{
+  "name": "deckcraft",
+  "version": "0.1.0",
+  "description": "Edit and present DeckCraft and PowerPoint slides. Preview legacy decks and outlines.",
+  "interface": {
+    "displayName": "DeckCraft",
+    "composerIcon": "./assets/deckcraft.svg"
+  },
+  "extensions": {
+    "work-system": {
+      "fileTypes": [
+        {
+          "name": "DeckCraft Presentation",
+          "kind": "file",
+          "extension": "deckcraft",
+          "icon": "assets/presentation.svg"
+        },
+        {
+          "name": "PowerPoint Presentation",
+          "kind": "file",
+          "extension": "pptx",
+          "icon": "assets/presentation.svg"
+        },
+        {
+          "name": "PowerPoint Template",
+          "kind": "file",
+          "extension": "potx",
+          "icon": "assets/presentation.svg"
+        },
+        {
+          "name": "PowerPoint Show",
+          "kind": "file",
+          "extension": "ppsx",
+          "icon": "assets/presentation.svg"
+        },
+        {
+          "name": "SlideCraft Presentation",
+          "kind": "file",
+          "extension": "slidecraft",
+          "icon": "assets/presentation.svg"
+        },
+        {
+          "name": "PowerPoint 97-2003 Presentation",
+          "kind": "file",
+          "extension": "ppt",
+          "icon": "assets/presentation.svg"
+        },
+        {
+          "name": "PowerPoint 97-2003 Template",
+          "kind": "file",
+          "extension": "pot",
+          "icon": "assets/presentation.svg"
+        },
+        {
+          "name": "PowerPoint 97-2003 Show",
+          "kind": "file",
+          "extension": "pps",
+          "icon": "assets/presentation.svg"
+        },
+        {
+          "name": "Text Outline",
+          "kind": "file",
+          "extension": "txt",
+          "icon": "assets/presentation.svg"
+        },
+        {
+          "name": "Markdown Outline",
+          "kind": "file",
+          "extension": "md",
+          "icon": "assets/presentation.svg"
+        },
+        {
+          "name": "Rich Text Outline",
+          "kind": "file",
+          "extension": "rtf",
+          "icon": "assets/presentation.svg"
+        }
+      ],
+      "screens": [
+        {
+          "type": "file",
+          "extensions": [
+            "deckcraft",
+            "pptx",
+            "potx",
+            "ppsx",
+            "slidecraft",
+            "ppt",
+            "pot",
+            "pps",
+            "txt",
+            "md",
+            "rtf"
+          ],
+          "resource": "file.html"
+        },
+        {
+          "type": "preview",
+          "extensions": [
+            "deckcraft",
+            "pptx",
+            "potx",
+            "ppsx",
+            "slidecraft",
+            "ppt",
+            "pot",
+            "pps",
+            "txt",
+            "md",
+            "rtf"
+          ],
+          "resource": "file.html"
+        },
+        {
+          "type": "global",
+          "resource": "global.html"
+        }
+      ]
+    }
+  }
+}

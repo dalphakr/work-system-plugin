@@ -1,0 +1,19 @@
+{
+  "name": "work-system-plugins",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.23.0",
+  "devDependencies": {
+    "@biomejs/biome": "catalog:",
+    "@resvg/resvg-js": "2.6.2",
+    "@types/node": "catalog:",
+    "typescript": "catalog:"
+  },
+  "scripts": {
+    "setup": "node scripts/bootstrap.mjs",
+    "check": "pnpm -r --workspace-concurrency=1 run check",
+    "build": "pnpm -r --workspace-concurrency=1 run pack && node scripts/directory.mjs",
+    "catalog": "node scripts/directory.mjs"
+  }
+}

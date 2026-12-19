@@ -1,0 +1,10 @@
+node_modules/
+dist/
+build/
+/packages
+.DS_Store
+/.work-system/
+/.cache/
+*.log
+/artifacts/
+*.tsbuildinfo

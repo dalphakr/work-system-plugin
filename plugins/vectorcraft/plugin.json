@@ -1,0 +1,529 @@
+{
+  "name": "vectorcraft",
+  "version": "0.1.0",
+  "description": "Edit VectorCraft drawings and inspect vector artwork, CAD files and images with the VectorCraft engine.",
+  "interface": {
+    "displayName": "VectorCraft",
+    "composerIcon": "./assets/vectorcraft.png"
+  },
+  "extensions": {
+    "work-system": {
+      "fileTypes": [
+        {
+          "name": "VectorCraft",
+          "kind": "file",
+          "extension": "vectorcraft",
+          "icon": "assets/drawing.svg"
+        },
+        {
+          "name": "VectorCraft",
+          "kind": "file",
+          "extension": "drawcraft",
+          "icon": "assets/drawing.svg"
+        },
+        {
+          "name": "SVG",
+          "kind": "file",
+          "extension": "svg",
+          "icon": "assets/drawing.svg"
+        },
+        {
+          "name": "SVG Compressed",
+          "kind": "file",
+          "extension": "svgz",
+          "icon": "assets/drawing.svg"
+        },
+        {
+          "name": "PDF",
+          "kind": "file",
+          "extension": "pdf",
+          "icon": "assets/drawing.svg"
+        },
+        {
+          "name": "PDF-compatible .ai",
+          "kind": "file",
+          "extension": "ai",
+          "icon": "assets/drawing.svg"
+        },
+        {
+          "name": "PDF-compatible .ait template",
+          "kind": "file",
+          "extension": "ait",
+          "icon": "assets/drawing.svg"
+        },
+        {
+          "name": "PNG",
+          "kind": "file",
+          "extension": "png",
+          "icon": "assets/drawing.svg"
+        },
+        {
+          "name": "PNG",
+          "kind": "file",
+          "extension": "pns",
+          "icon": "assets/drawing.svg"
+        },
+        {
+          "name": "JPEG",
+          "kind": "file",
+          "extension": "jpg",
+          "icon": "assets/drawing.svg"
+        },
+        {
+          "name": "JPEG",
+          "kind": "file",
+          "extension": "jpeg",
+          "icon": "assets/drawing.svg"
+        },
+        {
+          "name": "JPEG",
+          "kind": "file",
+          "extension": "jpe",
+          "icon": "assets/drawing.svg"
+        },
+        {
+          "name": "JPEG",
+          "kind": "file",
+          "extension": "jfif",
+          "icon": "assets/drawing.svg"
+        },
+        {
+          "name": "JPEG",
+          "kind": "file",
+          "extension": "jfi",
+          "icon": "assets/drawing.svg"
+        },
+        {
+          "name": "JPEG",
+          "kind": "file",
+          "extension": "jif",
+          "icon": "assets/drawing.svg"
+        },
+        {
+          "name": "GIF",
+          "kind": "file",
+          "extension": "gif",
+          "icon": "assets/drawing.svg"
+        },
+        {
+          "name": "WebP",
+          "kind": "file",
+          "extension": "webp",
+          "icon": "assets/drawing.svg"
+        },
+        {
+          "name": "TIFF",
+          "kind": "file",
+          "extension": "tif",
+          "icon": "assets/drawing.svg"
+        },
+        {
+          "name": "TIFF",
+          "kind": "file",
+          "extension": "tiff",
+          "icon": "assets/drawing.svg"
+        },
+        {
+          "name": "BMP",
+          "kind": "file",
+          "extension": "bmp",
+          "icon": "assets/drawing.svg"
+        },
+        {
+          "name": "BMP",
+          "kind": "file",
+          "extension": "dib",
+          "icon": "assets/drawing.svg"
+        },
+        {
+          "name": "BMP",
+          "kind": "file",
+          "extension": "rle",
+          "icon": "assets/drawing.svg"
+        },
+        {
+          "name": "Targa",
+          "kind": "file",
+          "extension": "tga",
+          "icon": "assets/drawing.svg"
+        },
+        {
+          "name": "Targa",
+          "kind": "file",
+          "extension": "vda",
+          "icon": "assets/drawing.svg"
+        },
+        {
+          "name": "Targa",
+          "kind": "file",
+          "extension": "icb",
+          "icon": "assets/drawing.svg"
+        },
+        {
+          "name": "Targa",
+          "kind": "file",
+          "extension": "vst",
+          "icon": "assets/drawing.svg"
+        },
+        {
+          "name": "PCX",
+          "kind": "file",
+          "extension": "pcx",
+          "icon": "assets/drawing.svg"
+        },
+        {
+          "name": "Pixar",
+          "kind": "file",
+          "extension": "pxr",
+          "icon": "assets/drawing.svg"
+        },
+        {
+          "name": "JPEG 2000",
+          "kind": "file",
+          "extension": "jpf",
+          "icon": "assets/drawing.svg"
+        },
+        {
+          "name": "JPEG 2000",
+          "kind": "file",
+          "extension": "jpx",
+          "icon": "assets/drawing.svg"
+        },
+        {
+          "name": "JPEG 2000",
+          "kind": "file",
+          "extension": "jp2",
+          "icon": "assets/drawing.svg"
+        },
+        {
+          "name": "JPEG 2000",
+          "kind": "file",
+          "extension": "j2k",
+          "icon": "assets/drawing.svg"
+        },
+        {
+          "name": "JPEG 2000",
+          "kind": "file",
+          "extension": "j2c",
+          "icon": "assets/drawing.svg"
+        },
+        {
+          "name": "JPEG 2000",
+          "kind": "file",
+          "extension": "jpc",
+          "icon": "assets/drawing.svg"
+        },
+        {
+          "name": "HEIC/HEIF",
+          "kind": "file",
+          "extension": "heic",
+          "icon": "assets/drawing.svg"
+        },
+        {
+          "name": "HEIC/HEIF",
+          "kind": "file",
+          "extension": "heif",
+          "icon": "assets/drawing.svg"
+        },
+        {
+          "name": "PSD",
+          "kind": "file",
+          "extension": "psd",
+          "icon": "assets/drawing.svg"
+        },
+        {
+          "name": "PSD",
+          "kind": "file",
+          "extension": "pdd",
+          "icon": "assets/drawing.svg"
+        },
+        {
+          "name": "PSB",
+          "kind": "file",
+          "extension": "psb",
+          "icon": "assets/drawing.svg"
+        },
+        {
+          "name": "JPEG XL",
+          "kind": "file",
+          "extension": "jxl",
+          "icon": "assets/drawing.svg"
+        },
+        {
+          "name": "VectorCraft Template",
+          "kind": "file",
+          "extension": "vctemplate",
+          "icon": "assets/drawing.svg"
+        },
+        {
+          "name": "DXF",
+          "kind": "file",
+          "extension": "dxf",
+          "icon": "assets/drawing.svg"
+        },
+        {
+          "name": "EMF",
+          "kind": "file",
+          "extension": "emf",
+          "icon": "assets/drawing.svg"
+        },
+        {
+          "name": "WMF",
+          "kind": "file",
+          "extension": "wmf",
+          "icon": "assets/drawing.svg"
+        },
+        {
+          "name": "PICT",
+          "kind": "file",
+          "extension": "pct",
+          "icon": "assets/drawing.svg"
+        },
+        {
+          "name": "PICT",
+          "kind": "file",
+          "extension": "pic",
+          "icon": "assets/drawing.svg"
+        },
+        {
+          "name": "PICT",
+          "kind": "file",
+          "extension": "pict",
+          "icon": "assets/drawing.svg"
+        },
+        {
+          "name": "CGM",
+          "kind": "file",
+          "extension": "cgm",
+          "icon": "assets/drawing.svg"
+        },
+        {
+          "name": "HP-GL",
+          "kind": "file",
+          "extension": "plt",
+          "icon": "assets/drawing.svg"
+        },
+        {
+          "name": "HP-GL",
+          "kind": "file",
+          "extension": "hpgl",
+          "icon": "assets/drawing.svg"
+        },
+        {
+          "name": "HP-GL",
+          "kind": "file",
+          "extension": "hgl",
+          "icon": "assets/drawing.svg"
+        },
+        {
+          "name": "HP-GL",
+          "kind": "file",
+          "extension": "hpg",
+          "icon": "assets/drawing.svg"
+        },
+        {
+          "name": "EPS",
+          "kind": "file",
+          "extension": "eps",
+          "icon": "assets/drawing.svg"
+        },
+        {
+          "name": "EPS",
+          "kind": "file",
+          "extension": "epsf",
+          "icon": "assets/drawing.svg"
+        },
+        {
+          "name": "PostScript",
+          "kind": "file",
+          "extension": "ps",
+          "icon": "assets/drawing.svg"
+        },
+        {
+          "name": "Affinity",
+          "kind": "file",
+          "extension": "af",
+          "icon": "assets/drawing.svg"
+        },
+        {
+          "name": "Affinity",
+          "kind": "file",
+          "extension": "afdesign",
+          "icon": "assets/drawing.svg"
+        },
+        {
+          "name": "Affinity",
+          "kind": "file",
+          "extension": "afpub",
+          "icon": "assets/drawing.svg"
+        },
+        {
+          "name": "CDR Drawing",
+          "kind": "file",
+          "extension": "cdr",
+          "icon": "assets/drawing.svg"
+        },
+        {
+          "name": "CDR Template",
+          "kind": "file",
+          "extension": "cdt",
+          "icon": "assets/drawing.svg"
+        },
+        {
+          "name": "CMX",
+          "kind": "file",
+          "extension": "cmx",
+          "icon": "assets/drawing.svg"
+        },
+        {
+          "name": "PCRAFT",
+          "kind": "file",
+          "extension": "pcraft",
+          "icon": "assets/drawing.svg"
+        }
+      ],
+      "screens": [
+        {
+          "type": "file",
+          "extensions": [
+            "vectorcraft",
+            "drawcraft",
+            "svg",
+            "svgz",
+            "pdf",
+            "ai",
+            "ait",
+            "png",
+            "pns",
+            "jpg",
+            "jpeg",
+            "jpe",
+            "jfif",
+            "jfi",
+            "jif",
+            "gif",
+            "webp",
+            "tif",
+            "tiff",
+            "bmp",
+            "dib",
+            "rle",
+            "tga",
+            "vda",
+            "icb",
+            "vst",
+            "pcx",
+            "pxr",
+            "jpf",
+            "jpx",
+            "jp2",
+            "j2k",
+            "j2c",
+            "jpc",
+            "heic",
+            "heif",
+            "psd",
+            "pdd",
+            "psb",
+            "jxl",
+            "vctemplate",
+            "dxf",
+            "emf",
+            "wmf",
+            "pct",
+            "pic",
+            "pict",
+            "cgm",
+            "plt",
+            "hpgl",
+            "hgl",
+            "hpg",
+            "eps",
+            "epsf",
+            "ps",
+            "af",
+            "afdesign",
+            "afpub",
+            "cdr",
+            "cdt",
+            "cmx",
+            "pcraft"
+          ],
+          "resource": "file.html"
+        },
+        {
+          "type": "preview",
+          "extensions": [
+            "vectorcraft",
+            "drawcraft",
+            "svg",
+            "svgz",
+            "pdf",
+            "ai",
+            "ait",
+            "png",
+            "pns",
+            "jpg",
+            "jpeg",
+            "jpe",
+            "jfif",
+            "jfi",
+            "jif",
+            "gif",
+            "webp",
+            "tif",
+            "tiff",
+            "bmp",
+            "dib",
+            "rle",
+            "tga",
+            "vda",
+            "icb",
+            "vst",
+            "pcx",
+            "pxr",
+            "jpf",
+            "jpx",
+            "jp2",
+            "j2k",
+            "j2c",
+            "jpc",
+            "heic",
+            "heif",
+            "psd",
+            "pdd",
+            "psb",
+            "jxl",
+            "vctemplate",
+            "dxf",
+            "emf",
+            "wmf",
+            "pct",
+            "pic",
+            "pict",
+            "cgm",
+            "plt",
+            "hpgl",
+            "hgl",
+            "hpg",
+            "eps",
+            "epsf",
+            "ps",
+            "af",
+            "afdesign",
+            "afpub",
+            "cdr",
+            "cdt",
+            "cmx",
+            "pcraft"
+          ],
+          "resource": "file.html"
+        },
+        {
+          "type": "global",
+          "resource": "global.html"
+        }
+      ]
+    }
+  }
+}

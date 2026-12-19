@@ -1,0 +1,291 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import { figcraft, formats, isSourceSave } from "./figcraft.ts";
+
+const manifest = JSON.parse(
+  readFileSync(new URL("plugin.json", import.meta.url), "utf8"),
+);
+const archive = readFileSync(new URL("assets/Blank.figcraft", import.meta.url));
+const name = "Untitled.figcraft";
+const source = { id: 8, index: 0, active: true };
+const layer = {
+  id: 7,
+  name: "Title",
+  type: "TEXT",
+  guid: "17e194b3518e20dfab73ac141d11ade0",
+  characters: "Overview",
+  width: 72,
+  height: 24,
+};
+const save = {
+  name,
+  saveAs: false,
+  id: "save-1",
+  bytes: Uint8Array.from(archive).buffer,
+};
+
+test("only native files have a save target, and both screens match the manifest", () => {
+  assert.equal(manifest.name, figcraft.id);
+  assert.equal(manifest.version, "0.1.0");
+  const ws = manifest.extensions["work-system"];
+  assert.deepEqual(
+    ws.fileTypes.map((t) => t.extension).sort(),
+    Object.keys(formats).sort(),
+  );
+  for (const row of ws.fileTypes) assert.match(row.icon, /\.svg$/);
+  for (const entry of ["file", "preview"])
+    assert.deepEqual(
+      ws.screens.find((s) => s.type === entry).extensions.sort(),
+      Object.keys(formats).sort(),
+    );
+  assert.deepEqual(
+    ws.screens.find((s) => s.type === "global"),
+    { type: "global", resource: "global.html" },
+  );
+  assert.deepEqual(
+    Object.keys(formats).filter((k) => formats[k].save),
+    ["figcraft"],
+  );
+  assert.ok(archive.includes("document.json"));
+});
+
+test("control and managed page saves are enabled, author stays a single value", () => {
+  const author = "A + B &host=parent";
+  const params = new URLSearchParams(
+    figcraft.query({ author, preview: false }),
+  );
+  assert.equal(params.get("save"), "managed");
+  assert.ok(params.has("control"));
+  assert.equal(params.get("author"), author);
+  assert.equal(params.has("host"), false);
+});
+
+test("copies, exports, wrong names and non-native bytes cannot acknowledge a document write", () => {
+  assert.ok(isSourceSave(save, name));
+  for (const change of [
+    { saveAs: true },
+    { name: "Other.figcraft" },
+    { name: "Untitled.fig" },
+    { id: undefined },
+    { bytes: new ArrayBuffer(16) },
+  ])
+    assert.equal(isSourceSave({ ...save, ...change }, name), false);
+  assert.equal(
+    isSourceSave({ ...save, name: "Source.fig" }, "Source.fig"),
+    false,
+  );
+});
+
+async function engine(
+  t,
+  { preview = false, repair = [], foreign = false } = {},
+) {
+  const canvas = new EventTarget();
+  const before = globalThis.document;
+  globalThis.document = {
+    getElementById: (key) => (key === "figcraft_canvas" ? canvas : null),
+  };
+  t.after(() => {
+    if (before) globalThis.document = before;
+    else delete globalThis.document;
+  });
+  const calls = [];
+  const state = {
+    list: [],
+    pending: 0,
+    nodes: new Map([[layer.id, layer]]),
+    selection: [layer.id],
+    currentPage: 1,
+    history: { undo: ["Create layer"], redo: 0 },
+    busy: false,
+  };
+  canvas.addEventListener("figcraft:open", (e) => {
+    assert.equal(e.detail.name, name);
+    assert.deepEqual(new Uint8Array(e.detail.bytes), new Uint8Array(archive));
+    state.pending = 1;
+  });
+  const page = {
+    async commands() {
+      return ["file.save", "file.new", "edit.undo", "file.saveVersion"].map(
+        (id, i) => ({
+          id,
+          shortcut: ["Cmd+S", "Cmd+N", "Cmd+Z", "Alt+Cmd+S"][i],
+        }),
+      );
+    },
+    async execute(command, args) {
+      calls.push([command, args]);
+      if (command === "file.open")
+        return foreign
+          ? { index: 0, warnings: [] }
+          : { index: 0, repairs: repair };
+      if (command === "doc.list") return state.list.slice();
+      if (command === "file.save") {
+        canvas.dispatchEvent(
+          new CustomEvent("figcraft:save", { detail: save }),
+        );
+        return { name, pending: true, saved: false, bytes: archive.length };
+      }
+    },
+    async uiInspect() {
+      const pendingOpens = state.pending;
+      if (state.pending) {
+        state.pending = 0;
+        state.list = [source];
+      }
+      return {
+        pendingOpens,
+        tool: { busy: state.busy },
+        comments: { draft: null, editing: null },
+        status: { undo: state.history.undo.length, redo: 0 },
+      };
+    },
+    async docInspect() {
+      return {
+        id: 8,
+        dirty: false,
+        kind: "design",
+        name: "Untitled",
+        pages: [
+          { id: 1, name: "Art" },
+          { id: 2, name: "Other" },
+        ],
+        currentPage: state.currentPage,
+        images: 0,
+        variables: 0,
+        selection: state.selection,
+        history: state.history,
+        textEdit: null,
+      };
+    },
+    async request(method, { id, document, command }) {
+      if (method === "engine.execute") {
+        assert.equal(document, source.id);
+        assert.equal(command, "branch.list");
+        return [{ index: 1 }];
+      }
+      assert.equal(method, "node.get");
+      return state.nodes.get(id) ?? null;
+    },
+  };
+  await figcraft.ready(page, { preview });
+  const open = () => figcraft.open(page, name, archive.toString("base64"));
+  return { page, open, calls, state };
+}
+
+test("page transport waits for open, saves by the bound UID and rejects a replacement tab", async (t) => {
+  const { page, open, calls, state } = await engine(t);
+  await open();
+  assert.equal(figcraft.canSaveOpened(name), true);
+  await figcraft.save(page);
+  assert.deepEqual(
+    calls.filter(([c]) => c === "file.save"),
+    [["file.save", {}]],
+  );
+  state.list = [{ ...source, id: 12 }];
+  await assert.rejects(figcraft.save(page), /linked design/);
+
+  assert.deepEqual(await figcraft.fileShortcuts(page), ["Cmd+S", "Cmd+N"]);
+  state.busy = true;
+  assert.equal((await figcraft.inspect(page)).busy, true);
+});
+
+test("native repairs and mislabeled imports stop before any save", async (t) => {
+  for (const opts of [{ repair: ["image skipped"] }, { foreign: true }]) {
+    const { page, open, calls } = await engine(t, opts);
+    if (opts.foreign) await assert.rejects(open(), /archive is an import/);
+    else await open();
+    assert.equal(figcraft.canSaveOpened(name), false);
+    await assert.rejects(figcraft.save(page), /read-only/);
+    assert.ok(calls.some(([c]) => c === "file.close"));
+    assert.ok(!calls.some(([c]) => c === "file.save"));
+  }
+});
+
+test("preview hides chrome, fits the canvas and cannot write", async (t) => {
+  const { page, open, calls } = await engine(t, { preview: true });
+  await open();
+  assert.deepEqual(calls.slice(-2), [
+    ["view.toggleUi", { on: true }],
+    ["view.zoomFit", {}],
+  ]);
+  await assert.rejects(figcraft.save(page), /read-only/);
+  assert.equal(figcraft.editsOnKey({ key: "ArrowLeft" }), true);
+  assert.equal(figcraft.editsOnKey({ key: "c", metaKey: true }), false);
+  assert.equal(figcraft.editsOnKey({ key: "g", ctrlKey: true }), true);
+});
+
+test("comments survive page switches and renames, but flag removed or replaced layers", async (t) => {
+  const { page, open, calls, state } = await engine(t);
+  await open();
+  const { label, data } = await figcraft.selection(page);
+  assert.equal(label, "Art / Title");
+  state.currentPage = 2;
+  state.nodes.set(7, { ...layer, name: "Heading" });
+  await figcraft.reveal(page, data);
+  assert.deepEqual(calls.slice(-3), [
+    ["page.select", { id: 1 }],
+    ["select.set", { ids: [7] }],
+    ["view.zoomSelection", {}],
+  ]);
+  assert.deepEqual(
+    await figcraft.missing(page, [data, null, { ...data, page: 5 }]),
+    [false, true, true],
+  );
+  state.nodes.set(7, { ...layer, guid: "1".repeat(32) });
+  assert.deepEqual(await figcraft.missing(page, [data]), [true]);
+  state.nodes.clear();
+  assert.deepEqual(await figcraft.missing(page, [data]), [true]);
+});
+
+test("large selections have bounded context and anchors", async (t) => {
+  const { page, open, state } = await engine(t);
+  await open();
+  state.selection = Array.from({ length: 110 }, (_, i) => i + 2);
+  for (const id of state.selection)
+    state.nodes.set(id, {
+      ...layer,
+      id,
+      characters: "x".repeat(5000),
+      name: "🧑".repeat(400),
+    });
+  const place = await figcraft.selection(page);
+  assert.ok(Buffer.byteLength(JSON.stringify(place.data)) <= 4096);
+  assert.ok(place.label.length <= 200);
+  const { structured } = await figcraft.context(page, name);
+  assert.equal(structured.selectedCount, 110);
+  assert.equal(structured.selection.length, 10);
+  assert.equal(structured.selection[0].text.length, 240);
+});
+
+test("only a branch of the linked document can share its native archive", async (t) => {
+  const { page, open, calls, state } = await engine(t);
+  await open();
+  state.list = [
+    { ...source, active: false },
+    { id: 9, index: 1, active: true },
+  ];
+  await figcraft.save(page);
+  state.list.push({ id: 10, index: 2, active: false });
+  await assert.rejects(figcraft.save(page), /linked design/);
+  assert.equal(calls.filter(([key]) => key === "file.save").length, 1);
+});
+
+test("a revoked write grant blocks the save event and prevents new saves", async (t) => {
+  const { page, open, calls } = await engine(t);
+  await open();
+  let observed = 0;
+  document
+    .getElementById("figcraft_canvas")
+    .addEventListener("figcraft:save", () => observed++);
+  figcraft.readOnly(true);
+  t.after(() => figcraft.readOnly(false));
+  await assert.rejects(figcraft.save(page), /read-only/);
+  assert.equal(calls.filter(([key]) => key === "file.save").length, 0);
+  await page.execute("file.save", {});
+  assert.equal(observed, 0);
+  figcraft.readOnly(false);
+  await figcraft.save(page);
+  assert.equal(observed, 1);
+});
