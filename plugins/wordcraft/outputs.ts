@@ -1,5 +1,6 @@
 import type { CraftPage } from "@work-system/craft-plugin-kit/types";
 import { z } from "zod";
+import { capturePrint } from "./print.ts";
 import { forgetRemovedFonts } from "./project-files.ts";
 import { notice, screen } from "./screen.ts";
 
@@ -262,6 +263,10 @@ export function watchEngine(
       if (ours.has(event) || !(event instanceof CustomEvent)) return;
       const save = posted.safeParse(event.detail);
       if (!save.success) return;
+      if (!save.data.saveAs && capturePrint(save.data.name, save.data.bytes)) {
+        event.stopImmediatePropagation();
+        return;
+      }
       const { page, name: opened, id } = screen;
       const other =
         screen.active !== undefined && id !== undefined && screen.active !== id;

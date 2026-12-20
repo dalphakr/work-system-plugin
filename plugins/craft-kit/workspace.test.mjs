@@ -51,7 +51,8 @@ test("file outputs are serialized and reference reads stay in the project", asyn
     },
   };
   const options = {
-    editor: "filmcraft",
+    print: true,
+    background: true,
     uri: () => "ws-file://PRJ/main.fcproj",
     preview: false,
     project: true,
@@ -61,7 +62,9 @@ test("file outputs are serialized and reference reads stay in the project", asyn
   };
   const api = await attachWorkspace(host, options);
   assert.equal(api.preferences.getItem("grid"), "1");
-  assert.equal(await api.desktop(), false);
+  assert.equal(await api.flush(), false);
+  assert.equal(await api.printPdf("proof.pdf", new Blob(["%PDF-"])), true);
+  assert.equal(await api.background("final.mp4", "render", {}), true);
   assert.deepEqual(
     await Promise.all([
       api.exportFile("a.png", new Blob(["data"])),
@@ -79,9 +82,12 @@ test("file outputs are serialized and reference reads stay in the project", asyn
     await preview.exportFile("scene.mp4", new Blob(["data"])),
     false,
   );
-  assert.equal(await preview.desktop(), false);
+  assert.equal(await preview.background("ignored.mp4", "proxy", {}), false);
+  assert.equal(await preview.printPdf("skip.pdf", new Uint8Array()), false);
   assert.deepEqual(calls, [
     "work-system/storage/read",
+    "work-system/files/print",
+    "work-system/jobs/start",
     "work-system/files/export",
     "work-system/files/export",
     "resources/read",

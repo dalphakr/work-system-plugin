@@ -1,6 +1,6 @@
 # FigCraft for Work System
 
-Design interfaces, build interactive prototypes and run whiteboard sessions in a Work System project. This community plugin **0.2.0** packages the official Rust/WebAssembly engine of [FigCraft](https://getartcraft.com/apps/figcraft), part of [ArtCraft](https://getartcraft.com/). It uses [Storytold’s v0.21.0 source](https://github.com/storytold/figcraft/tree/v0.21.0) and [web release](https://github.com/storytold/figcraft/releases/tag/v0.21.0). The editor, renderer and bundled fonts run locally in the plugin screen.
+Design interfaces, build interactive prototypes and run whiteboard sessions in a Work System project. This community plugin **0.3.0** packages the official Rust/WebAssembly engine of [FigCraft](https://getartcraft.com/apps/figcraft), part of [ArtCraft](https://getartcraft.com/). It uses [Storytold’s v0.21.0 source](https://github.com/storytold/figcraft/tree/v0.21.0) and [web release](https://github.com/storytold/figcraft/releases/tag/v0.21.0). The editor, renderer and bundled fonts run locally in the plugin screen.
 
 ## Install and start
 
@@ -8,7 +8,7 @@ Design interfaces, build interactive prototypes and run whiteboard sessions in a
 2. Open a project file, use **Open with** for shared extensions, or find the file in FigCraft’s Global list. To start a design, copy [Blank.figcraft](assets/Blank.figcraft) into a writable project with a new name. This empty archive was created by FigCraft. The included [Agent skill](skills/figcraft/SKILL.md) can create a whiteboard.
 3. Draw a frame, add text, then try auto layout, vector networks, components, variants, reusable styles, variables and prototype flows. Work System saves changes to the linked design. Use FigCraft’s version history and branches to explore alternatives within that archive.
 
-The screen requires WebAssembly SIMD and WebGPU or WebGL 2. Use a Work System build that supports packaged WebAssembly screens, file exports and plugin storage. The web editor needs no account with another service, desktop executable or CLI.
+The screen requires WebAssembly SIMD and WebGPU or WebGL 2. Use a Work System build that supports packaged WebAssembly screens, file exports and plugin storage. The editor runs inside Work System.
 
 ## What opens
 
@@ -43,9 +43,9 @@ Use **Save a copy** for the source file in its existing format. Use **Export** f
 
 Select layers to anchor a Work System comment to a page and up to 32 layers. Reopening it selects and zooms to the layers if they still match. Imported IDs can change. FigCraft canvas comments stay separate. The Agent receives a bounded snapshot of the active page, counts, up to 20 page names and up to 10 selected layers, or a short outline on small pages. Its optional headless CLI uses release hashes pinned to 0.21.0. The first CLI download needs GitHub access.
 
-## Desktop and limitations
+## Printing and format support
 
-On eligible local working files, **Open in FigCraft desktop** asks Work System to flush pending changes and hand the file to a trusted installed editor. Availability depends on the host and local installation. Finish edits in one editor before switching. Desktop-only features include Sketch and Penpot conversion, camera raw and additional image codecs such as TIFF, HEIF and AVIF. PDF is an output format here.
+Choose **Print…** or press **⌘P** to print the active design page. Use **New tab** for a second view or **Split right** to compare views in Work System. The web engine does not support Sketch or Penpot conversion. PDF is an output format here.
 
 The sandbox has no general file-system access, external plugin service, publishing, live collaboration or network library fetching. Project links refresh at the events above. There is no background file watcher. Use the Work System controls for copies and exports. FigCraft’s own internal Save As can request a change of document ownership that the host cannot confirm. An extra internal tab must be closed before saving the linked design.
 
@@ -59,7 +59,7 @@ pnpm run build
 pnpm run pack
 ```
 
-The last command produces `build/figcraft.zip`. [The build](build.mjs) verifies the official web ZIP against SHA-256 `d67f3efca648206a0c986edb2a23f1fecb8cab4ec7539682abadf1acdad20be9`. It adapts the web loader and routes a limited set of browser preferences to Work System storage. Tests cover save isolation, stale edits and links, read-only behavior, comments, context and CLI release pins. Headless Chrome checks with synthetic files and a simulated host exercised the bundled engine, guarded writes, reopen, font and image linking, REST assets, separate outputs and the desktop request. Native installation, system save dialogs and the desktop executable require host verification.
+The last command produces `build/figcraft.zip`. [The build](build.mjs) verifies the official web ZIP against SHA-256 `d67f3efca648206a0c986edb2a23f1fecb8cab4ec7539682abadf1acdad20be9`. It adapts the web loader and routes a limited set of browser preferences to Work System storage. Tests cover save isolation, stale edits and links, read-only behavior, comments, context and CLI release pins. Headless Chrome checks with synthetic files and a simulated host exercised the bundled engine, guarded writes, reopen, font and image linking, REST assets and separate outputs.
 
 ## Licenses
 

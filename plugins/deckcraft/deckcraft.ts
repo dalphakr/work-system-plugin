@@ -22,6 +22,7 @@ import {
   savePreferences,
   trackPreferences,
 } from "./preferences.ts";
+import { printSlides } from "./print.ts";
 import {
   type Host,
   type Link,
@@ -348,6 +349,16 @@ export const deckcraft: CraftAdapter = {
     } else if (host && workspace()?.resourceUri) {
       await prepareTools(page, session, host);
     }
+  },
+  async print(page, name) {
+    const source = sources.get(page);
+    await source?.changing;
+    if (!source || source.name !== name || !linked(page, await state(page)))
+      throw new Error("Return to the linked presentation before printing.");
+    const bytes = await printSlides(page);
+    if (sources.get(page) !== source || !linked(page, await state(page)))
+      throw new Error("The presentation changed during printing.");
+    return bytes;
   },
   async save(page) {
     await sources.get(page)?.changing;

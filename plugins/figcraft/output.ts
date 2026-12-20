@@ -108,6 +108,29 @@ export function exportCommand(type: ExportType, scale: number) {
   }
 }
 
+export async function printDesign(
+  page: CraftPage,
+  document: number,
+  ids: number[],
+) {
+  const pdf = result.parse(
+    await page.request("engine.execute", {
+      document,
+      command: "file.export",
+      params: { format: "pdf", ids },
+    }),
+  );
+  const bytes = decode(pdf.data);
+  if (
+    (pdf.format && pdf.format !== "pdf") ||
+    (pdf.bytes !== undefined && pdf.bytes !== bytes.length) ||
+    pdf.skipped ||
+    !pdf.data.startsWith("JVBERi")
+  )
+    throw new Error("FigCraft could not render the entire page for printing.");
+  return bytes;
+}
+
 // The API returns memory buffers as base64. No path and no file.markSaved:
 // the engine's dirty state and Work System's ETag must stay independent.
 export async function exportDesign(

@@ -61,7 +61,8 @@ export function outputName(name: string) {
 export async function attachWorkspace(
   host: HostConnection,
   options: {
-    editor: string;
+    print?: boolean;
+    background?: boolean;
     uri: () => string | undefined;
     preview: boolean;
     project: boolean;
@@ -133,27 +134,43 @@ export async function attachWorkspace(
       );
       return next;
     },
-    async desktop() {
+    async flush() {
+      return usable() && (await options.flush());
+    },
+    async printPdf(name, bytes) {
       if (!usable()) return false;
-      try {
-        if (!(await options.flush())) {
-          notice("Save the current changes before opening the desktop app.");
-          return false;
-        }
-        return ok.parse(
-          await host.request(
-            "work-system/files/desktop",
-            { editor: options.editor },
-            signal,
-          ),
-        ).accepted;
-      } catch (e) {
-        if (!signal.aborted)
-          notice(
-            e instanceof Error ? e.message : "Couldn’t open the desktop app.",
-          );
+      if (!options.print) {
+        notice("Printing needs a newer version of Work System.");
         return false;
       }
+      const data = bytes instanceof Uint8Array ? bytes.slice().buffer : bytes;
+      const first = new Uint8Array(
+        data instanceof Blob ? await data.slice(0, 1).arrayBuffer() : data,
+      )[0];
+      const type =
+        first === 0x89
+          ? "image/png"
+          : first === 0xff
+            ? "image/jpeg"
+            : "application/pdf";
+      const file = new File([data], outputName(name), { type });
+      return ok.parse(
+        await host.request("work-system/files/print", { file }, signal),
+      ).accepted;
+    },
+    async background(name, task, payload) {
+      if (!usable()) return false;
+      if (!options.background) {
+        notice("Background jobs need a newer version of Work System.");
+        return false;
+      }
+      return ok.parse(
+        await host.request(
+          "work-system/jobs/start",
+          { name: outputName(name), task, payload },
+          signal,
+        ),
+      ).accepted;
     },
     async remember(key, value) {
       if (!usable()) return;

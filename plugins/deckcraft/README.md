@@ -1,6 +1,6 @@
 # DeckCraft for Work System
 
-[ArtCraft](https://github.com/storytold/artcraft) is a suite of creative applications. Its presentation editor, [DeckCraft](https://github.com/storytold/deckcraft), brings slide design, speaker notes, reviews and presentation playback to project files. Work System plugin **0.2.0** bundles the [upstream 0.20.0 web engine](https://github.com/storytold/deckcraft/releases/tag/v0.20.0). The editor runs locally in the plugin sandbox with WebAssembly and WebGPU or WebGL 2.
+[ArtCraft](https://github.com/storytold/artcraft) is a suite of creative applications. Its presentation editor, [DeckCraft](https://github.com/storytold/deckcraft), brings slide design, speaker notes, reviews and presentation playback to project files. Work System plugin **0.3.0** bundles the [upstream 0.20.0 web engine](https://github.com/storytold/deckcraft/releases/tag/v0.20.0). The editor runs locally in the plugin sandbox with WebAssembly and WebGPU or WebGL 2.
 
 ## Install
 
@@ -8,7 +8,7 @@
 2. Select **Install → Add**. For manual installation, choose **Custom Apps → + → Add plugin… → Package** and select [deckcraft.zip](https://github.com/dalphakr/work-system-plugin/releases/latest/download/deckcraft.zip) without unpacking it.
 3. Open a presentation in its project or in DeckCraft's file list. Choose **Open with** if another app handles the extension by default.
 
-The export, media, settings and desktop features require the corresponding Work System host capabilities. Opening and editing a local file requires no separate DeckCraft installation.
+Export, linked media and preferences use the Work System file workspace.
 
 ## Open, edit and present
 
@@ -26,12 +26,12 @@ Work System owns the source path, automatic saving and conflict resolution. It s
 
 The editor and Preview load Inter Regular and Nanum Gothic Regular offline. This lets you mix Korean and English on the same slide. PDF export embeds subsets of these fonts when used. Other typefaces may be substituted, which can change line breaks.
 
-## Export and desktop tools
+## Export and print
 
 - Select an **Export format** above the canvas and choose **Export**. Options include PowerPoint, DeckCraft, PDF, a PNG of the current slide, animated GIF and text or RTF outlines. **More options…** opens DeckCraft's own export dialog for all-slide PNG or JPEG output, transparency, GIF timing and PDF options. All-slide image export hands off each numbered image separately.
 - **File → Save As** also hands the copy to Work System. The original stays linked even when the output uses another format or you cancel the destination dialog. The destination dialog controls whether a copy is created. The engine's internal file label may follow the chosen copy format.
 - **File → Print** produces a PDF for printing. **File → Export** offers PDF handouts. GIF output advances through slides without animating transitions or builds.
-- For a writable local project on a supported Mac, **Open in DeckCraft desktop** asks Work System to save pending edits and open its trusted installed editor. Use the desktop application for native windows, system services, printers or hardware-specific features. Work System controls eligibility, installation and launch.
+- Choose **Print…** or press **⌘P** to print the current presentation as slides. Use **New tab** for a second view or **Split right** to compare views in Work System.
 
 ## Project media and view settings
 

@@ -1,6 +1,6 @@
 # GridCraft for Work System
 
-GridCraft 0.2.0 brings [ArtCraft](https://getartcraft.com/) spreadsheets to a Work System file tab. It runs the [GridCraft 0.20.0 web engine](https://github.com/storytold/gridcraft/releases/tag/v0.20.0) locally inside the sandboxed screen. The package includes WebAssembly and needs a web view with WebGL 2 or WebGPU. Editing in the tab does not require a desktop editor, a separate server or a network download of the engine.
+GridCraft 0.3.0 brings [ArtCraft](https://getartcraft.com/) spreadsheets to a Work System file tab. It runs the [GridCraft 0.20.0 web engine](https://github.com/storytold/gridcraft/releases/tag/v0.20.0) locally inside the sandboxed screen. The package includes WebAssembly and needs a web view with WebGL 2 or WebGPU. Editing in the tab does not require a network download of the engine.
 
 ## Install
 
@@ -10,7 +10,7 @@ For manual installation, get [gridcraft.zip](https://github.com/dalphakr/work-sy
 
 Open GridCraft from Custom Apps to browse spreadsheets, or use **Open with → GridCraft** on a project file.
 
-Use a Work System build with the plugin file workspace for export, project file selection and device preferences. A writable file in a linked local checkout and an installed GridCraft desktop app are required for **Open in GridCraft desktop**. Work System offers that action where supported, saves pending changes first and asks for confirmation. Use it for native workflows such as system printing. **Save a copy** uses the saved project file in its current format.
+Choose **Print…** or press **⌘P** to print all visible sheets with their page settings. Use **New tab** for a second view or **Split right** to compare views in Work System. **Save a copy** uses the saved project file in its current format.
 
 ![GridCraft editing a project workbook in Work System](docs/gridcraft.png)
 
@@ -30,7 +30,7 @@ Edit cells and formulas, format ranges, switch sheets, create charts and undo ed
 
 Finish the cell edit, choose an **Export format**, then click **Export**. For example, select B2:D8 and choose **PDF · selection**. Choose a new project path or **Download** in Work System. Cancelling discards the export. The original tab stays linked to the same file. Normal edits continue to autosave independently. The last export format and display and editing preferences, such as the collapsed ribbon and formula bar, are stored for this member and workspace on this device.
 
-PDF export embeds a subset of Gothic A1 Regular for Korean text. You can read, select and copy Hangul without installing a Korean font on the viewing device. GridCraft keeps the original cell positions, Latin fonts and images. This applies to the file tab's PDF exports. The separate desktop application and CLI use their own exporters.
+PDF export embeds a subset of Gothic A1 Regular for Korean text. You can read, select and copy Hangul without installing a Korean font on the viewing device. GridCraft keeps the original cell positions, Latin fonts and images. This applies to the file tab's PDF exports. The CLI uses its own exporter.
 
 **Insert a project picture**
 
@@ -47,7 +47,7 @@ Open an attached workbook in the thread to check the sheet without changing the 
 - CSV and TSV store a single sheet of displayed values. They cannot preserve formulas, formatting, additional sheets or pictures. Export to Excel before relying on those features.
 - Legacy XLS imports can lose formatting and charts. XLSB and ODS imports are data only. An exported workbook contains what the engine could import.
 - Only the macro-enabled Excel formats can carry a VBA project. Exporting to .xlsx or .xltx drops VBA. GridCraft JSON stores the workbook model, including sheets and formulas.
-- The host controls project access, file sizes and output destinations. Workbook links cannot grant access to other project files. The embedded editor does not run desktop services.
+- The host controls project access, file sizes and output destinations. Workbook links cannot grant access to other project files.
 
 ## Agent skill and build
 

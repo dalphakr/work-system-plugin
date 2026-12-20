@@ -6,6 +6,7 @@ import type {
 import { z } from "zod";
 import { OutputQueue, workspace } from "./output.ts";
 import { PdfPreferences } from "./preferences.ts";
+import { printPdf } from "./print.ts";
 
 // PdfCraft 0.23.2 exposes ui.state through docInspect, and ui.command through
 // execute. Page numbers are physical and one-based, including in ui.set.
@@ -46,7 +47,7 @@ const stateSchema = z.object({
   close_prompt: z.boolean(),
 });
 type State = z.output<typeof stateSchema>;
-type Source = { doc: number; name: string };
+type Source = { doc: number; name: string; snapshot: Uint8Array };
 const place = z.strictObject({
   page: positive,
   pages: z.array(positive).min(1).max(64).optional(),
@@ -297,10 +298,10 @@ class Bridge {
       notice &&
       (notice.includes("the browser saves through Files::save") ||
         notice.includes("file pickers for images") ||
-        notice.includes("Local cross-PDF links require the desktop app"))
+        notice.includes("Local cross-PDF links require"))
     )
       workspace()?.notice(
-        "This command needs a desktop file picker or a local path. Open the linked project PDF in PdfCraft desktop to use it.",
+        "This command requires a local file path. Use the file tab to open a project PDF.",
       );
   }
 
@@ -429,7 +430,7 @@ class Bridge {
         s = await stateOf(page);
       }
       if (s.active) {
-        const source = { doc: s.active.doc, name };
+        const source = { doc: s.active.doc, name, snapshot: bytes };
         if (!linked(s, source))
           throw new Error("PdfCraft opened a different document.");
         this.source = source;
@@ -452,6 +453,33 @@ class Bridge {
       await delay();
     } while (Date.now() < deadline);
     throw new Error("PdfCraft did not open the PDF.");
+  }
+
+  async print(name: string) {
+    const source = this.source;
+    const ready = async () => {
+      const state = await stateOf(this.page);
+      const current = linked(state, source);
+      return (
+        this.source === source &&
+        current &&
+        !current.file.dirty &&
+        !this.preview &&
+        !this.detached &&
+        !this.capture &&
+        !this.pending &&
+        !blocked(state)
+      );
+    };
+    if (!source || name !== source.name || !(await ready()))
+      throw new Error(
+        "Return to the linked PDF and finish saving before printing.",
+      );
+    const snapshot = source.snapshot;
+    const bytes = await printPdf(this.page, snapshot);
+    if (source.snapshot !== snapshot || !(await ready()))
+      throw new Error("The open PDF changed during printing.");
+    return bytes;
   }
 
   async save(page: CraftPage) {
@@ -497,6 +525,7 @@ class Bridge {
       )
         throw new Error("The open document changed during save.");
       const saved = checkedSave(capture.result, source.name);
+      source.snapshot = new Uint8Array(saved.bytes);
       this.forwarding = new CustomEvent("pdfcraft:save", { detail: saved });
       this.canvas.dispatchEvent(this.forwarding);
       this.deferClean = false;
@@ -590,6 +619,9 @@ export const pdfcraft: CraftAdapter = {
   },
   open(page, name, base64) {
     return bridge(page).open(page, name, base64);
+  },
+  print(page, name) {
+    return bridge(page).print(name);
   },
   saveSeparate(page) {
     return bridge(page).saveSeparate();

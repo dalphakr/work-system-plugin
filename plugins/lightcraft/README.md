@@ -2,7 +2,7 @@
 
 ![LightCraft](assets/lightcraft.png)
 
-Develop a raw photo, review a look with a teammate and export a finished image while keeping the camera original intact. [LightCraft](https://getartcraft.com/apps/lightcraft) is the photo library and raw developer in the [ArtCraft](https://getartcraft.com/) suite. This Work System plugin **0.2.0** runs the Rust application from [storytold/lightcraft v0.23.0](https://github.com/storytold/lightcraft/releases/tag/v0.23.0) locally as WebAssembly.
+Develop a raw photo, review a look with a teammate and export a finished image while keeping the camera original intact. [LightCraft](https://getartcraft.com/apps/lightcraft) is the photo library and raw developer in the [ArtCraft](https://getartcraft.com/) suite. This Work System plugin **0.3.0** runs the Rust application from [storytold/lightcraft v0.23.0](https://github.com/storytold/lightcraft/releases/tag/v0.23.0) locally as WebAssembly.
 
 ## Install and open
 
@@ -42,11 +42,11 @@ Comments can point to a preset or the linked photo, a mask or spot, zoom and pan
 
 Check the **Embedded preview** indicator for camera files. Decoder support varies by camera. HEIC, HEIF, AVIF and foreign XMP recipes are outside this web integration.
 
-## Storage and desktop features
+## Storage and printing
 
 - Work System scopes each local library to the device, workspace, member, installed release and linked project file. Sort order, built-in favorites, selected import and cache preferences, XMP naming preferences and export format follow the member across files. Keep a shared recipe or export for changes you need on other devices or after a plugin upgrade.
 - Only project references chosen through the picker can reconnect. The host stores metadata and adjustments, without image bytes. Files dropped from outside the project, extra virtual copies, smart albums, empty albums, undo stacks and transient panel state stay in the session. The host allows 512 KiB per storage scope. Export before closing if a storage warning appears, including for masks with embedded segmentation data.
-- The web engine uses CPU photo rendering, WebGL2 and offline maps. For native model runtimes, external editors or desktop catalog management, use **Open in LightCraft desktop** when available on a supported Work System host with LightCraft installed. It opens the linked file. Export first to carry device-local adjustments into another editor. The guest cannot install models or launch arbitrary programs.
+- Choose **Print…** or press **⌘P** to print the selected photo with its adjustments. Use **New tab** for a second view or **Split right** to compare views in Work System. Select a full-resolution photo before printing. A preset alone has no printable image.
 
 ## Verification and credits
 

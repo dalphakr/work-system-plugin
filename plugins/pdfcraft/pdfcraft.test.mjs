@@ -26,7 +26,7 @@ test("the package opens only PDFs with the same engine in File and Preview", asy
     await readFile(new URL("plugin.json", import.meta.url)),
   );
   assert.equal(manifest.name, pdfcraft.id);
-  assert.equal(manifest.version, "0.2.0");
+  assert.equal(manifest.version, "0.3.0");
   const ext = manifest.extensions["work-system"];
   assert.deepEqual(
     ext.fileTypes.map((f) => f.extension),
@@ -488,4 +488,29 @@ last_session = "PRIVATE"
   );
   prefs.removeItem("pdfcraft/config.toml");
   assert.equal(values.size, 0);
+});
+
+test("printing rejects changed or restricted PDFs before sending any pages", async (t) => {
+  const { printPdf } = await import("./print.ts");
+  const bytes = new TextEncoder().encode("%PDF-1.7\n%%EOF");
+  const io = {
+    resourceUri: "ws-file://test/a.pdf",
+    projectFile: async () => new Blob([bytes]),
+  };
+  globalThis.window = { workSystemCraft: io };
+  t.after(() => {
+    delete globalThis.window;
+  });
+  const page = {
+    commands: async () => ({
+      commands: [{ id: "print.dialog", enabled: true }],
+    }),
+  };
+  assert.deepEqual(await printPdf(page, bytes), bytes);
+  await assert.rejects(printPdf(page, bytes.subarray(1)), /changed/);
+  io.projectFile = assert.fail;
+  await assert.rejects(
+    printPdf({ commands: async () => ({ commands: [] }) }, bytes),
+    /not available/,
+  );
 });

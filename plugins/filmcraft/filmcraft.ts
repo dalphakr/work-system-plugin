@@ -4,6 +4,8 @@ import type {
   Json,
 } from "@work-system/craft-plugin-kit/types";
 import { z } from "zod";
+import { background } from "./background.ts";
+import { bin, projectItems } from "./links.ts";
 import { importingMedia } from "./media.ts";
 import { bindProject, linkedProject, open, save, summary } from "./project.ts";
 
@@ -72,8 +74,6 @@ const uiState = z.object({
     script: z.object({ edit_line: z.unknown() }),
   }),
 });
-const item = z.object({ name: z.string(), item: id, type: z.string() });
-const bin = z.object({ children: z.array(z.unknown()) });
 const commands = z.array(
   z.object({ id: z.string(), shortcuts: z.array(z.string()) }),
 );
@@ -108,24 +108,9 @@ function locate(seq: Sequence, place: Anchor) {
   if (starts.length) return Math.min(...starts);
   return place.time <= seq.duration ? place.time : null;
 }
-function projectItems(root: unknown) {
-  const pending = [root];
-  const items = [];
-  while (pending.length) {
-    const value = pending.pop();
-    const folder = bin.safeParse(value);
-    if (folder.success) {
-      for (const child of folder.data.children) pending.push(child);
-    } else {
-      const entry = item.safeParse(value);
-      if (entry.success) items.push(entry.data);
-    }
-  }
-  return items.reverse();
-}
-
 export const filmcraft: CraftAdapter = {
   id: "filmcraft",
+  background,
   title: "FilmCraft",
   emptyTitle: "No FilmCraft projects yet",
   formats: { fcproj: { save: "app" } },

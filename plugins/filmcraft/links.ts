@@ -45,7 +45,7 @@ function parts(uri: string) {
   }
 }
 
-// Store normal relative paths so the desktop engine and CLI can also find
+// Store normal relative paths so the engine and CLI can also find
 // selected workspace media. Work System URIs stay in member-local metadata.
 export function relativePath(documentUri: string, mediaUri: string) {
   const document = parts(documentUri);
@@ -63,7 +63,7 @@ export function relativePath(documentUri: string, mediaUri: string) {
   return path;
 }
 
-function references(value: unknown) {
+export function references(value: unknown) {
   const refs: Reference[] = [];
   const doc = z
     .object({
@@ -147,6 +147,24 @@ export class MediaLinks {
     if (!this.uri) return;
     const path = relativePath(this.uri, selected.uri);
     if (path) this.files.set(virtualPath, { ...selected, path });
+  }
+
+  linkedPath(virtual: string) {
+    return this.files.get(virtual)?.path;
+  }
+
+  async original(virtual: string, path: string) {
+    const row = this.files.get(virtual);
+    if (
+      !row ||
+      !this.host ||
+      this.uri !== this.host.resourceUri ||
+      row.path !== path
+    )
+      throw new Error(
+        "Choose the original with File → Import or Link Media before queuing it.",
+      );
+    return verifiedFile(this.host, row);
   }
 
   private async records() {
@@ -291,4 +309,26 @@ export class MediaLinks {
     }
     return mapped;
   }
+}
+
+const item = z.object({
+  name: z.string(),
+  item: z.number().int().nonnegative(),
+  type: z.string(),
+});
+export const bin = z.object({ children: z.array(z.unknown()) });
+export function projectItems(root: unknown) {
+  const pending = [root];
+  const items = [];
+  while (pending.length) {
+    const value = pending.pop();
+    const folder = bin.safeParse(value);
+    if (folder.success) {
+      for (const child of folder.data.children) pending.push(child);
+    } else {
+      const entry = item.safeParse(value);
+      if (entry.success) items.push(entry.data);
+    }
+  }
+  return items.reverse();
 }

@@ -1,6 +1,6 @@
 {
   "name": "pdfcraft",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Read, search, annotate, organize and edit PDF documents in Work System with PdfCraft.",
   "interface": {
     "displayName": "PdfCraft",

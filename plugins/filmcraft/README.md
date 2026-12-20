@@ -1,36 +1,55 @@
 # FilmCraft for Work System
 
-FilmCraft is a nonlinear video editor from the [ArtCraft](https://getartcraft.com/) team. This community plugin runs the [FilmCraft 0.21.1](https://github.com/storytold/filmcraft/releases/tag/v0.21.1) WebAssembly editor inside Work System. You can cut footage, mix audio, edit captions, add titles and effects, and review a sequence in the same `.fcproj` project that the desktop editor and CLI use.
+FilmCraft is a nonlinear video editor from the [ArtCraft](https://getartcraft.com/) team. This community plugin runs the [FilmCraft 0.21.1](https://github.com/storytold/filmcraft/tree/v0.21.1) WebAssembly engine in Work System. Cut footage, mix audio, grade, edit captions and titles, and comment on a timeline in a `.fcproj` file. Version **0.3.0** adds background rendering and proxy creation. Both can finish after you close the editor tab.
+
+Use **New tab** to open another view or **Split right** to compare two views of the sequence in Work System.
 
 ## Install and open
 
-1. In **Custom Apps → Browse plugins**, search for **FilmCraft**, review its screens and Agent skill, then select **Install** and **Add**. For manual installation, choose **Custom Apps → + → Add plugin… → Package** and select the unopened FilmCraft ZIP from [Releases](https://github.com/dalphakr/work-system-plugin/releases/latest).
-2. Open a `.fcproj` from your project or the FilmCraft list in Custom Apps. Use **Open with** if several editors are installed. For a new cut, create a project in FilmCraft desktop or use the [Agent skill](skills/filmcraft/SKILL.md) to create a sequence in a new file.
-3. Edit in the File tab. In a narrow tab, scroll horizontally or use Shift+wheel to reach the side panels. Work System manages saves, drafts, keyboard shortcuts and conflicts. FilmCraft saves in its current project schema. Keep a copy before editing an older project.
+1. In **Custom Apps → Browse plugins**, search for **FilmCraft**. Review its screens and Agent skill, then choose **Install** and **Add**. To install a package manually, select the unopened FilmCraft plugin ZIP from [Work System plugin releases](https://github.com/dalphakr/work-system-plugin/releases/latest) under **Custom Apps → + → Add plugin… → Package**.
+2. Open a `.fcproj` in your project or use the FilmCraft list in Custom Apps. Use **Open with** when several editors are registered. The [Agent skill](skills/filmcraft/SKILL.md) can also create a new sequence in an unused project file.
+3. Edit in the File tab. In narrow tabs, pan with horizontal scroll or Shift+wheel. Work System manages saves, drafts, conflicts and tab shortcuts. Use **Save a copy** before editing an older project. FilmCraft saves its current schema.
 
-Plugin 0.2.0 requires a Work System host with project file selection, document storage and separate file export. The editor needs WebAssembly and a supported graphics backend. Browser audio, video decoding and H.264 encoding depend on the WebView. The engine and audio worklet ship in the package.
+Background jobs require an installed plugin and a writable project tab on a Work System build with background job support. The editor needs WebAssembly and a supported graphics backend. The package includes its engine and audio worklet.
 
-## Bring media into a project
+## Connect original footage
 
-Use **File → Import** to select media from the same Work System project. The editor accepts video such as MP4 and MOV, audio such as WAV, stills such as PNG and JPEG, and captions such as SRT and WebVTT. Codec support varies by file. Only `.fcproj` opens as an editable document. Open a sequence before importing captions. They become editable cues inside the project.
+Choose **File → Import** and select files from the same Work System project. Only `.fcproj` opens as a document. Media includes MP4 and MOV video, WAV audio, stills such as PNG and JPEG, and SRT and WebVTT subtitles. Open a sequence before importing subtitles. Cues become part of that sequence.
 
-- A saved project references selected media by relative path. Keep those folders together when copying a project. The plugin remembers each chosen project URI, item and media identity, and a SHA-256 digest in local document storage. It stores no footage there.
-- Reopening requests fresh bytes under current host permissions. The host scopes grants to the member, device, resource, installation and release. Changes to those bindings may require a new selection. Missing, replaced and denied files stay offline. Use **File → Link Media → Locate** to verify a source. Local drag-and-drop alone gives the tab no persistent project grant.
-- On a linked-file notification, return to the tab or export, the plugin rechecks linked media. If a source becomes unavailable or changes, playback and output stop. Save project edits and reopen to reconnect. Preview shows the Program monitor without restoring private media grants.
-- To use an existing proxy, select the original in the Project panel and choose **Clip → Proxy → Attach Proxies**. Choose the matching proxy, then use **View → Toggle Proxies**. FilmCraft checks duration and frame rate. Export uses originals.
+Project files keep paths relative to the document. Keep those folders together when moving a cut. Local document storage remembers selected project URIs, item identities and SHA-256 digests. Reopening reads the bytes again under current permissions. A new member, device, installation, release or document may require selection again. Dragging media into the editor alone provides no lasting read grant.
 
-## Review and deliver
+Use **File → Link Media → Locate** to verify missing or moved footage. The plugin rechecks linked media on focus, visibility return, matching change notifications and delivery. If a linked file changes or permission ends, playback and delivery stop. Save project edits and reopen the file to reconnect. Preview shows the Program monitor without restoring private media grants.
 
-Select clips or a transition, or place the playhead, to anchor a Work System comment. The Agent receives a bounded summary of the active sequence, nearby clips, selection, markers and captions. Its optional headless CLI uses pinned release hashes and needs an authorized working folder.
+## Render while you work
 
-**Export MP4** renders the whole active sequence in SDR at its frame size and rate. FilmCraft supplies Program frames with captions and the AAC mix. WebCodecs encodes H.264. Keep the tab open, avoid changing the cut and use **Cancel** to stop. A new file goes to the Work System save dialog. The upstream web build's own H.264 preset attempts to start a native thread pool, so use the separate MP4 action in the tab.
+1. Activate the sequence and choose **Background render** in the Work System action row above the editor.
+2. Check the sequence, format, frame size and proposed output name. Change the output name if another job uses it. Choose **Queue render** and confirm in Work System. The plugin saves pending changes and checks the saved file and original media before submitting.
+3. Once Work System accepts the job, you can close the file tab or keep editing. Keep Work System open. Use its jobs panel to follow progress, cancel a job or save its result. Later edits do not change the queued snapshot.
 
-Use the editor's export commands for other outputs such as WAV, Motion JPEG video, stills and subtitle files. The host prompts for each file. Current Work System builds limit project exports to 100 MiB. Use the download option for larger outputs when available. **Save a copy** creates a separate project document. No export replaces the linked source.
+| Action | Result |
+| --- | --- |
+| **Background render** | The entire active sequence from original media. Choose full, half or quarter frame dimensions. |
+| **Create proxy** | The whole selected source video at half or quarter dimensions, independent of timeline trims, effects and attached proxies. |
+| **Export MP4** | Immediate full-size export of the active sequence. Keep the tab open and the cut unchanged. **Cancel** stops the export. |
 
-**Open in FilmCraft desktop** requires a writable local project and a host that supports the installed editor on that Mac. Use it for native background workers, proxy generation, Project Manager, threaded mask tracking, hardware-specific codecs and larger deliveries. Finish saving in one editor before switching to the other. Browser jobs run while the tab is open and share its memory. The MP4 action needs an available AVC encoder, even dimensions and online originals. The browser action is for square-pixel Rec. 709 sequences. Use the desktop editor for long, HDR or non-square-pixel exports.
+The two job types remember the last accepted format and frame size separately. **MP4** uses WebCodecs H.264 and FilmCraft AAC. It needs an available AVC encoder, square pixels, Rec. 709 and even output dimensions. **MOV** uses FilmCraft Motion JPEG and PCM and can run without an AVC encoder. When H.264 is unavailable or a short frame-order check fails, the settings offer MOV only. If encoding fails later, queue a new job in MOV. Reduced dimensions may round to even pixels. Motion JPEG files can be large. A job runs in a separate sandboxed engine with the submitted bytes. Render snapshots include all project originals, including sources for nested sequences. Make sure they are online and selected through Work System. A proxy job reads only the chosen video.
+
+For WAV, SRT, individual frames and other supported formats, use the editor’s export commands. Work System prompts separately for the output file. Use the plugin’s MP4 controls for H.264, since the upstream web preset attempts to start an unavailable thread pool.
+
+## Edit with a proxy
+
+For example, import `shots/intro.mp4` and select it in the Project panel. Choose **Create proxy**, verify the source folder and select **Half** and **MP4**. Choose **Queue proxy**, confirm and save the finished `intro proxy.mp4` into the project. Select the original and choose **Clip → Proxy → Attach Proxies**. Pick the new file and use **View → Toggle Proxies**. FilmCraft checks the timing. The original stays linked and the next render reads it at full resolution. Attach each proxy explicitly after saving it.
+
+## Review and limits
+
+Select clips or a transition, or place the playhead, to anchor a comment. The Agent receives a bounded summary of the active timeline, nearby clips, selection, markers and captions.
+
+The job queue runs for the current Work System session. Wait for confirmation before closing the tab. Save completed results before exiting. Video processing needs enough memory for the selected media and output. Codec availability varies by browser. Current project exports have a 100 MiB host limit. When available, use the download option for larger files. The queue covers sequence rendering and source proxies. It does not add Project Manager, threaded mask tracking or persistent preview caches.
 
 ## Build and verification
 
-With the workspace dependencies installed, run `pnpm run check`, `pnpm run build` and `pnpm run pack` in this directory. The package is `build/filmcraft.zip`. The build verifies the [official web archive](https://github.com/storytold/filmcraft/releases/download/v0.21.1/filmcraft-web-0.21.1.zip) against SHA-256 `76ac2218397c3a1452dd3b9c7f434be1040820e9d4eff0d6c25f272276200854`. Tests cover project writes, path safety, anchors, context and release selection. Synthetic browser checks exercised the real engine with a local host substitute. They covered saved links, proxy attachment, caption import, a replacement audio file, an offline original, revoked access and a canceled render. Both a generated sequence and a reopened linked clip produced decodable H.264 video with stereo AAC. Device permissions and native editor handoff require host integration checks.
+With workspace dependencies installed, run `pnpm run check`, `pnpm run build` and `pnpm run pack` here. Install `build/filmcraft.zip`. The build verifies the [pinned web archive](https://github.com/storytold/filmcraft/releases/download/v0.21.1/filmcraft-web-0.21.1.zip) against SHA-256 `76ac2218397c3a1452dd3b9c7f434be1040820e9d4eff0d6c25f272276200854`.
 
-[FilmCraft source](https://github.com/storytold/filmcraft/tree/v0.21.1) is licensed under [MIT](https://github.com/storytold/filmcraft/blob/v0.21.1/LICENSE-MIT) or [Apache-2.0](https://github.com/storytold/filmcraft/blob/v0.21.1/LICENSE-APACHE). Copyright 2026 ArtCraft Team and FilmCraft contributors. The package includes both licenses, [NOTICE](https://github.com/storytold/filmcraft/blob/v0.21.1/NOTICE), the icon attribution and font licenses. ArtCraft names and logos belong to their respective owners.
+Synthetic Chrome and WebKit checks used the real engine, removed the editing frame and exercised independent MP4 and MOV jobs. Decoded outputs retained frame rate and stereo audio. The generated proxies passed attachment and playback-mode selection. The checks used the Work System job frame with local substitutes for permissions, scheduling and final storage.
+
+[FilmCraft](https://github.com/storytold/filmcraft/tree/v0.21.1) is available under [MIT](https://github.com/storytold/filmcraft/blob/v0.21.1/LICENSE-MIT) or [Apache-2.0](https://github.com/storytold/filmcraft/blob/v0.21.1/LICENSE-APACHE). Copyright 2026 ArtCraft Team and FilmCraft contributors. The package includes both licenses, [NOTICE](https://github.com/storytold/filmcraft/blob/v0.21.1/NOTICE), icon attribution and font licenses. ArtCraft names and logos belong to their respective owners.

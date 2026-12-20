@@ -62,6 +62,11 @@
   border-radius: var(--radius-md);
 }
 
+#filmcraft-job button {
+  height: calc(var(--spacing) * 8);
+  padding-inline: calc(var(--spacing) * 3);
+  border-radius: var(--radius-lg);
+}
 #filmcraft-export button:hover {
   background: var(--muted);
 }
@@ -72,7 +77,7 @@
 
 /* Keep the host actions together. Leave room for wrapping progress and
    let recovery messages use their full line. */
-@media (min-width: 410px) {
+@media (min-width: 660px) {
   #craft-root:has(> #craft-banners > div:only-child:not([role]) > button):has(
     > #filmcraft-export
   ) {
@@ -84,4 +89,94 @@
   #craft-root:has(> #filmcraft-export) > #craft-stage {
     grid-column: 1 / -1;
   }
+}
+
+#filmcraft-job {
+  color: var(--foreground);
+  background: var(--background);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xl);
+  padding: calc(var(--spacing) * 5);
+  margin: auto;
+  width: min(26rem, 100% - var(--spacing) * 6);
+  max-height: calc(100% - var(--spacing) * 6);
+  overflow: auto;
+  font-size: var(--text-sm);
+  line-height: 1.4;
+}
+
+#filmcraft-job[open] {
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--spacing) * 3);
+}
+
+#filmcraft-job::backdrop {
+  background: color-mix(in srgb, var(--foreground) 20%, transparent);
+}
+
+#filmcraft-job h2 {
+  font-weight: var(--font-weight-semibold);
+  font-size: var(--text-base);
+}
+#filmcraft-job label {
+  display: grid;
+  min-width: 0;
+  gap: var(--spacing);
+  font-weight: var(--font-weight-medium);
+}
+#filmcraft-job input,
+#filmcraft-job select {
+  min-width: 0;
+  color: var(--foreground);
+  background: var(--background);
+  font: inherit;
+  font-weight: var(--font-weight-normal);
+  border: 1px solid var(--input);
+  border-radius: var(--radius-lg);
+  padding: var(--spacing) calc(var(--spacing) * 2);
+  width: 100%;
+  height: calc(var(--spacing) * 8);
+}
+#filmcraft-job select:disabled {
+  appearance: none;
+}
+#filmcraft-job input:focus-visible,
+#filmcraft-job select:focus-visible {
+  outline: 2px solid var(--ring);
+}
+#filmcraft-job p,
+#filmcraft-job output {
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+#filmcraft-job label > span {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--spacing) * 2);
+  min-width: 0;
+  color: var(--muted-foreground);
+  font-weight: var(--font-weight-normal);
+}
+#filmcraft-job output:empty {
+  display: none;
+}
+#filmcraft-job output[data-error] {
+  color: var(--destructive);
+}
+#filmcraft-job div {
+  display: flex;
+  gap: calc(var(--spacing) * 2);
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+#filmcraft-job button:disabled {
+  opacity: 0.5;
+}
+#filmcraft-job button:last-child {
+  color: var(--primary-foreground);
+  background: var(--primary);
+}
+#filmcraft-job button:last-child:hover {
+  opacity: 0.85;
 }

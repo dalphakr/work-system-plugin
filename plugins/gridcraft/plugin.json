@@ -1,6 +1,6 @@
 {
   "name": "gridcraft",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Read and edit Excel workbooks, CSV and other spreadsheets with GridCraft.",
   "interface": {
     "displayName": "GridCraft",

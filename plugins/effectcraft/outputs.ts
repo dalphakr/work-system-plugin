@@ -95,6 +95,20 @@ async function nextPath(page: CraftPage, stem: string, suffix: string) {
   return `/${name}`;
 }
 
+// The frame renderer works at composition resolution, independent of the
+// viewer zoom, and does not enqueue a job or create a download.
+export async function renderFrame(page: CraftPage, comp: number, time: number) {
+  const result = frame.parse(
+    await page.request("render.frame", { comp, time, base64: true }),
+  );
+  const data = atob(result.png);
+  if (!data.startsWith("\x89PNG\r\n\x1a\n"))
+    throw Error("EffectCraft did not render a PNG frame.");
+  const bytes = new Uint8Array(data.length);
+  for (let i = 0; i < data.length; i++) bytes[i] = data.charCodeAt(i);
+  return bytes;
+}
+
 export async function createOutput(
   page: CraftPage,
   outputs: Outputs,
@@ -114,12 +128,7 @@ export async function createOutput(
   const { activeComp: comp, time } = active.parse(await page.docInspect());
   if (comp === null) throw Error("Open a composition first.");
   if (format === "png") {
-    const result = frame.parse(
-      await page.request("render.frame", { comp, time, base64: true }),
-    );
-    const data = atob(result.png);
-    const bytes = new Uint8Array(data.length);
-    for (let i = 0; i < data.length; i++) bytes[i] = data.charCodeAt(i);
+    const bytes = await renderFrame(page, comp, time);
     await outputs.send(`${stem} ${time.toFixed(3)}s.png`, bytes, uri);
     return;
   }

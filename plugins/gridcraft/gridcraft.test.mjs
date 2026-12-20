@@ -361,3 +361,13 @@ test("Gothic A1 resolves all 11,172 precomposed syllables and their components",
     );
   }
 });
+
+test("printing asks for all sheets and rejects an incomplete byte count", async () => {
+  const { printWorkbook } = await import("./print.ts");
+  const execute = async (command, params) => {
+    assert.equal(command, "file.print");
+    assert.deepEqual(params, { sheets: "all" });
+    return { base64: btoa("%PDF-1.7"), bytes: 300, pages: 2 };
+  };
+  await assert.rejects(printWorkbook({ execute }), /complete/);
+});

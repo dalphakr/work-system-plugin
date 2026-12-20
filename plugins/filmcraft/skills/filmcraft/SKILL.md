@@ -39,7 +39,7 @@ node "$cli" exec file.newSequence name=Opening width=1920 height=1080 fps=24 --s
 
 ## Media and output
 
-File → Import in Work System records selected media as project-relative paths and keeps the local grant metadata outside the document. Reopen checks the source bytes and current permissions. A dropped file, a desktop-only path or a grant from a different installation can be offline. Keep the project folder layout intact. Caption imports are stored in the sequence. Check `probe` before importing and inspect the result and offline list afterward. Avoid relinking unrelated or missing sources by name alone.
+File → Import in Work System records selected media as project-relative paths and keeps the local grant metadata outside the document. Reopen checks the source bytes and current permissions. A dropped file, an unselected path or a grant from a different installation can be offline. Keep the project folder layout intact. Caption imports are stored in the sequence. Check `probe` before importing and inspect the result and offline list afterward. Avoid relinking unrelated or missing sources by name alone.
 
 ```sh
 node "$cli" probe shots/intro.mov
@@ -51,7 +51,8 @@ node "$cli" --project Cut.fcproj export review.mp4 --format h264
 
 Render only requested deliverables or use an authorized temporary path for checks. Export to a new destination. Check the command exit status and `offlineMedia` before reporting success. A file can exist with placeholder frames after an offline error. Report the affected item IDs and which frames or ranges were verified. Use the headless CLI directly, without a persistent server.
 
+## Background jobs in Work System
 
-For a browser MP4, use the File tab’s **Export MP4** action and keep the tab open. It uses the active sequence, full-resolution Program frames and an AAC mix. For other render settings use the authorized headless export above or the installed desktop editor. Confirm the destination separately from the project save.
+Use **Background render** for the entire active sequence and **Create proxy** for one original project video. Pick MP4 (H.264 with AAC) or MOV (Motion JPEG with PCM), choose the frame size and an unused output name, then queue the job. If AVC is unavailable or its frame order check fails, use MOV. A render uses all authorized originals from the saved snapshot. A proxy uses the full untrimmed video and takes half or quarter dimensions. Once the host confirms acceptance, the file tab may close. Keep Work System open, monitor the job and save the finished result. Report acceptance and completion separately.
 
-To prepare proxies with the native CLI, check the selected item IDs and media first. Run `node "$cli" describe media.createProxies`. Use `items` for the inspected IDs, an unused authorized `destination`, a supported preset such as `h264_quarter`, and `wait=true`. Use `attach=true` and `--save` only when the user requested a project edit. Verify originals and proxies with `exec media.status`. A CLI path alone cannot grant the web editor access. The member can select the generated file through **Clip → Proxy → Attach Proxies**.
+Use **Clip → Proxy → Attach Proxies** on the original to select a saved proxy. Verify timing, then use **View → Toggle Proxies** for playback. **Export MP4** in the action row is a separate immediate operation that requires the tab to remain open. Never assume that a path known to a command is authorized for a background job.

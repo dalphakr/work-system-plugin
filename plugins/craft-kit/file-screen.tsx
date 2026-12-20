@@ -22,6 +22,7 @@ import {
 } from "./file-resource.ts";
 import { connectHost, errorCode, HostError } from "./host.ts";
 import { hostShortcut } from "./host-keys.ts";
+import { startJob } from "./job.ts";
 import { editsOnKey, ReadOnlyGuard, shortcutMatcher } from "./read-only.ts";
 import type { CraftAdapter, CraftStart, Json } from "./types.ts";
 import { attachWorkspace } from "./workspace.ts";
@@ -45,7 +46,10 @@ const frameContext = z.object({
   attachment: z.boolean().optional(),
   size: size.optional(),
   member: z.object({ name: z.string() }).optional(),
-  desktopEditor: z.boolean().optional(),
+  printPdf: z.boolean().optional(),
+  fileViews: z.boolean().optional(),
+  splitRight: z.boolean().optional(),
+  backgroundJobs: z.boolean().optional(),
   fileWorkspace: z.boolean().optional(),
 });
 const hostContext = z.object({
@@ -81,7 +85,10 @@ export type ScreenState = {
   /** The extension the app reads but can't save, when the file is otherwise writable. */
   unsaved?: string;
   notice?: string;
-  desktopEditor?: boolean;
+  printPdf?: boolean;
+  fileViews?: boolean;
+  splitRight?: boolean;
+  printing?: boolean;
   fileWorkspace?: boolean;
 };
 
@@ -129,7 +136,26 @@ class CraftFileScreen {
       editsOnKey: (event) => (adapter.editsOnKey ?? editsOnKey)(event),
     });
     // The app's file shortcuts go to the host, which owns files (07 PB-16).
-    // One the host leaves, such as Open or Print, does nothing in the frame.
+    // Start in the current editor, before canvas key handlers take focus.
+    window.addEventListener(
+      "keydown",
+      (event) => {
+        if (
+          !this.canPrint() ||
+          event.isComposing ||
+          event.defaultPrevented ||
+          !(event.metaKey || event.ctrlKey) ||
+          event.altKey ||
+          event.shiftKey ||
+          event.code !== "KeyP"
+        )
+          return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        if (!event.repeat) void this.print();
+      },
+      true,
+    );
     window.addEventListener("keydown", (event) => {
       if (!event.defaultPrevented && this.fileKey?.(event))
         event.preventDefault();
@@ -217,7 +243,8 @@ class CraftFileScreen {
         });
       }
       await attachWorkspace(this.host, {
-        editor: this.adapter.id,
+        print: this.scope?.printPdf === true,
+        background: this.scope?.backgroundJobs === true,
         uri: () => this.file?.resourceUri ?? this.scope?.file?.resourceUri,
         preview: this.preview,
         project: !this.scope?.attachment && !this.scope?.file?.ref,
@@ -230,7 +257,9 @@ class CraftFileScreen {
       if (this.closed) return;
       this.set({
         preview: this.preview,
-        desktopEditor: this.scope?.desktopEditor,
+        printPdf: this.scope?.printPdf,
+        fileViews: this.scope?.fileViews,
+        splitRight: this.scope?.splitRight,
         fileWorkspace: this.scope?.fileWorkspace,
       });
       if (this.preview)
@@ -491,10 +520,52 @@ class CraftFileScreen {
     void this.guard.set(active);
   }
 
-  // Auxiliary project assets (for example a drawing's SHX font) are
-  // viewable here even when the native app cannot open them as documents.
-  supportsDesktop(name: string) {
-    return Object.hasOwn(this.adapter.formats, extensionOf(name));
+  canPrint() {
+    return (
+      !!this.adapter.print &&
+      !!this.state.printPdf &&
+      !!this.file &&
+      !this.preview &&
+      !!this.state.doc?.shown
+    );
+  }
+
+  async print() {
+    const file = this.file;
+    if (!file || !this.canPrint() || this.state.printing) return;
+    this.set({ printing: true, notice: undefined });
+    try {
+      if (this.sync?.dirty && !(await this.sync.flush(true)))
+        throw Error("Finish saving before printing.");
+      if (this.closed || file !== this.file) return;
+      const bytes = await this.adapter.print?.(await this.ready(), file.name);
+      if (this.closed || file !== this.file || !bytes) return;
+      await window.workSystemCraft.printPdf(file.name, bytes);
+    } catch (e) {
+      if (!this.closed)
+        this.set({
+          notice:
+            e instanceof Error ? e.message : "Couldn’t print the document.",
+        });
+    } finally {
+      if (!this.closed) this.set({ printing: false });
+    }
+  }
+
+  async openView(target: "tab" | "split") {
+    if (!this.file || this.closed || this.preview) return;
+    try {
+      await this.host.request(
+        "work-system/files/view",
+        { target },
+        this.lifetime.signal,
+      );
+    } catch (e) {
+      if (!this.closed)
+        this.set({
+          notice: e instanceof Error ? e.message : "Couldn’t open the view.",
+        });
+    }
   }
 
   dismissNotice() {
@@ -651,6 +722,7 @@ class CraftFileScreen {
         const updated = context.data["work-system/context"];
         if (updated) {
           this.scope = updated;
+          this.set({ splitRight: updated.splitRight });
           if (updated.file) await this.show(updated.file);
           else if (this.file) {
             this.sync?.setWritable(this.canWrite(this.file));
@@ -855,14 +927,36 @@ function Banners({
             >
               Save a copy
             </Button>
-            {state.desktopEditor && screen.supportsDesktop(state.file.name) && (
+            {screen.canPrint() && (
               <Button
                 size="xs"
                 variant="ghost"
-                onClick={() => void window.workSystemCraft.desktop()}
+                disabled={state.printing}
+                title="Print (⌘P)"
+                onClick={() => void screen.print()}
               >
-                Open in {title} desktop
+                {state.printing ? "Preparing…" : "Print…"}
               </Button>
+            )}
+            {state.fileViews && (
+              <>
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  onClick={() => void screen.openView("tab")}
+                >
+                  New tab
+                </Button>
+                {state.splitRight !== false && (
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    onClick={() => void screen.openView("split")}
+                  >
+                    Split right
+                  </Button>
+                )}
+              </>
             )}
           </div>
         )}
@@ -906,6 +1000,7 @@ function Banners({
 
 /** Runs the File and Preview screen of a Craft app (07 PB-10). */
 export function startCraftFile(adapter: CraftAdapter) {
+  if (startJob(adapter)) return;
   const banners = document.getElementById("craft-banners");
   const overlay = document.getElementById("craft-overlay");
   if (!banners || !overlay) throw new Error("Missing the screen layout.");

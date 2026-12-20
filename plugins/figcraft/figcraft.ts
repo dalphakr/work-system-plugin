@@ -7,7 +7,7 @@ import type {
 import { z } from "zod";
 import { ext, fonts, type Host, ProjectAssets, specimen } from "./assets.ts";
 import { attachTools } from "./controls.ts";
-import { decode, handoffOutput } from "./output.ts";
+import { decode, handoffOutput, printDesign } from "./output.ts";
 import { preferences } from "./preferences.ts";
 import { restCopy } from "./rest.ts";
 
@@ -415,6 +415,30 @@ export const figcraft: CraftAdapter = {
     await page.request("ui.set", { theme });
   },
   open,
+  async print(page, name) {
+    const current = session(page);
+    const source = current.source;
+    const doc = await inspect(page);
+    if (!source || source.name !== name || doc.id !== source.id)
+      throw new Error("Return to the linked design before printing.");
+    // A selection is an editing detail. Render the whole active page
+    // without clearing the selection or changing the active tab.
+    const outline = pageOutline.parse(
+      await page.request("node.get", {
+        document: doc.id,
+        id: doc.currentPage,
+        depth: 1,
+        fields: ["id", "name", "type", "visible"],
+      }),
+    );
+    const ids = outline.children
+      ?.filter((n) => n.visible !== false)
+      .map((n) => n.id);
+    if (!ids?.length) throw new Error("This page has no visible layers.");
+    const bytes = await printDesign(page, doc.id, ids);
+    if (source !== current.source) return undefined;
+    return bytes;
+  },
   async save(page) {
     const current = session(page);
     const source = current.source;

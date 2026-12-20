@@ -5,9 +5,17 @@ import type {
   Json,
 } from "@work-system/craft-plugin-kit/types";
 import { z } from "zod";
+import { printPhoto } from "./output.ts";
 import { choosePhoto, type PhotoHost } from "./project-photos.ts";
 import { presets, sidecar } from "./recipes.ts";
-import { decode, focus, LightSession, selection, settings } from "./session.ts";
+import {
+  decode,
+  focus,
+  LightSession,
+  photos,
+  selection,
+  settings,
+} from "./session.ts";
 import { editsOnKey, fileCommands } from "./shortcuts.ts";
 
 /**
@@ -165,6 +173,17 @@ export const lightcraft: CraftAdapter = {
       recipes = ext === "xmp" ? sidecar(text) : presets(text);
     }
     await session.open(name, bytes, recipes);
+  },
+  async print(page, name) {
+    const doc = session.document;
+    const id = (await selection(page)).selection.active;
+    const photo = (await photos(page)).find((row) => row.id === id);
+    if (session.name !== name || doc !== session.document || !photo)
+      throw new Error("Select a photo to print.");
+    if (photo.previewOnly)
+      throw new Error("The full-resolution photo is unavailable.");
+    const bytes = await printPhoto(page, photo.id);
+    return doc === session.document ? bytes : undefined;
   },
   async save() {
     await session.save();

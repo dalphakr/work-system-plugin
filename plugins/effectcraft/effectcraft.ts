@@ -4,6 +4,7 @@ import type {
 } from "@work-system/craft-plugin-kit/types";
 import { z } from "zod";
 import { formats } from "./formats.ts";
+import { renderFrame } from "./outputs.ts";
 import {
   assertLinkedPath,
   bindHost,
@@ -130,6 +131,14 @@ export const effectcraft: CraftAdapter = {
   bindHost,
   open: openProject,
   save: saveProject,
+  async print(page, name) {
+    const { activeComp, time, path } = await project(page);
+    if (path !== null && path !== `/${name}`)
+      throw Error("Return to the linked project before printing.");
+    if (activeComp === null)
+      throw Error("Open a composition to print a frame.");
+    return renderFrame(page, activeComp, time);
+  },
   readOnly: setReadOnly,
   canSaveOpened,
   async encode() {

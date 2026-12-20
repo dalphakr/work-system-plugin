@@ -17,6 +17,7 @@ const cut = z.object({
 
 export type Render = {
   sequence: number;
+  scale?: number;
   scratch: string;
   signal: AbortSignal;
   progress: (label: string) => void;
@@ -47,6 +48,94 @@ async function programFrame(page: CraftPage, job: Render, time: number) {
   );
 }
 
+// WebKit can round through Core Media and return 125124 μs for 125125 μs.
+// This narrow tolerance is well below one frame. The muxer keeps the exact
+// rational sequence time base, never the rounded encoder timestamps.
+export function matchesFrameTime(actual: number, expected: number) {
+  return Number.isSafeInteger(actual) && Math.abs(actual - expected) <= 1;
+}
+
+// Some WebViews advertise AVC but reorder frames even in realtime mode.
+// Exercise a tiny synthetic stream before choosing the default job format.
+let checked: Promise<boolean> | undefined;
+export function orderedAvc() {
+  checked ??= probeAvc();
+  return checked;
+}
+
+async function probeAvc() {
+  if (typeof VideoEncoder === "undefined" || typeof VideoFrame === "undefined")
+    return false;
+  let timer: number | undefined;
+  let encoder: VideoEncoder | undefined;
+  try {
+    // Keep the probe independent of the editor GPU and canvas readback.
+    const pixels = 160 * 96;
+    const sample = new Uint8Array((pixels * 3) / 2).fill(128);
+    const input = Array.from({ length: 8 }, (_, i) =>
+      Math.round((i * 1001000000) / 24000),
+    );
+    const output: number[] = [];
+    let failed = false;
+    encoder = new VideoEncoder({
+      output: (chunk) => {
+        output.push(chunk.timestamp);
+      },
+      error: () => {
+        failed = true;
+      },
+    });
+    encoder.configure({
+      codec: "avc1.42002a",
+      width: 160,
+      height: 96,
+      framerate: 24000 / 1001,
+      bitrate: 500000,
+      latencyMode: "realtime",
+      avc: { format: "avc" },
+    });
+    for (const [i, timestamp] of input.entries()) {
+      sample.fill(16 + i * 24, 0, pixels);
+      const frame = new VideoFrame(sample, {
+        format: "I420",
+        codedWidth: 160,
+        codedHeight: 96,
+        timestamp,
+        duration: 41708,
+      });
+      try {
+        encoder.encode(frame, { keyFrame: i === 0 });
+      } finally {
+        frame.close();
+      }
+    }
+    await Promise.race([
+      encoder.flush(),
+      new Promise((resolve) => {
+        timer = window.setTimeout(resolve, 2200);
+      }),
+    ]);
+    return (
+      !failed &&
+      output.length === input.length &&
+      input.every((time, i) => matchesFrameTime(output[i] ?? Number.NaN, time))
+    );
+  } catch {
+    return false;
+  } finally {
+    window.clearTimeout(timer);
+    if (encoder && encoder.state !== "closed") encoder.close();
+  }
+}
+
+export function outputDimension(size: number, scale: number) {
+  if (scale === 1) return size;
+  const target = 2 * Math.round((size * scale) / 2);
+  if (target < 2 || target >= size)
+    throw new Error("Choose a larger video or a different output size.");
+  return target;
+}
+
 // The web release's own H.264 encoder requests a native thread pool. Keep
 // FilmCraft's full-resolution Program frames, caption burn-in and AAC mix,
 // using the browser encoder only to compress the composed SDR video.
@@ -59,15 +148,25 @@ export async function render(page: CraftPage, job: Render) {
   const {
     durationFrames,
     settings: {
-      width,
-      height,
+      width: sourceWidth,
+      height: sourceHeight,
       frame_rate: { num, den },
     },
   } = project.data;
   const { color, par } = project.data.settings;
+  const scale = job.scale ?? 1;
+  const width = outputDimension(sourceWidth, scale);
+  const height = outputDimension(sourceHeight, scale);
+  const resized = scale === 1 ? null : document.createElement("canvas");
+  if (resized) {
+    resized.width = width;
+    resized.height = height;
+  }
+  const context = resized?.getContext("2d", { alpha: false });
+  if (resized && !context) throw new Error("Couldn’t resize the video frames.");
   if (color.wide_gamut || color.working !== "Rec709" || par[0] !== par[1])
     throw new Error(
-      "Use FilmCraft desktop to preserve this color space or pixel aspect ratio.",
+      "MP4 requires a square-pixel Rec. 709 sequence. Choose MOV for other sequences.",
     );
   const fps = num / den;
   const config: VideoEncoderConfig = {
@@ -91,7 +190,7 @@ export async function render(page: CraftPage, job: Render) {
     !(await VideoEncoder.isConfigSupported(config)).supported
   )
     throw new Error(
-      "This browser can’t encode the sequence in H.264. Use FilmCraft desktop.",
+      "H.264 is unavailable at this size. Choose MOV for the background job.",
     );
   const avc: Avc = {
     width,
@@ -109,9 +208,9 @@ export async function render(page: CraftPage, job: Render) {
       failure = e;
     },
     output(chunk, meta) {
-      if (chunk.timestamp !== at(avc.samples.length)) {
+      if (!matchesFrameTime(chunk.timestamp, at(avc.samples.length))) {
         failure = new Error(
-          "The video encoder reordered or dropped a frame. Use FilmCraft desktop.",
+          "H.264 frames arrived out of order or were dropped. Queue a MOV job instead.",
         );
         return;
       }
@@ -156,9 +255,13 @@ export async function render(page: CraftPage, job: Render) {
         ),
       );
       try {
-        if (image.width !== width || image.height !== height)
+        if (image.width !== sourceWidth || image.height !== sourceHeight)
           throw new Error("The sequence dimensions changed.");
-        const frame = new VideoFrame(image, {
+        if (context) {
+          context.imageSmoothingQuality = "high";
+          context.drawImage(image, 0, 0, width, height);
+        }
+        const frame = new VideoFrame(resized ?? image, {
           timestamp: at(i),
           duration: at(i + 1) - at(i),
         });
@@ -198,5 +301,7 @@ export async function render(page: CraftPage, job: Render) {
   if (result.offlineMedia?.length)
     throw new Error("Reconnect the missing media before exporting.");
   await job.check();
-  return movie(await window.filmcraft.readFile(path), avc);
+  const data = await window.filmcraft.readFile(path);
+  job.signal.throwIfAborted();
+  return movie(data, avc);
 }

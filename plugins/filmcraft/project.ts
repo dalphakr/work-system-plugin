@@ -1,7 +1,8 @@
 import type { CraftPage } from "@work-system/craft-plugin-kit/types";
 import { z } from "zod";
-import { MediaLinks, notice } from "./links.ts";
+import { digest, MediaLinks, notice } from "./links.ts";
 import { importingMedia, useMedia } from "./media.ts";
+import { addQueueControls } from "./queue.ts";
 import { render } from "./render.ts";
 
 const file = z.object({ File: z.object({ path: z.string() }) });
@@ -36,7 +37,7 @@ const decoder = new TextDecoder("utf-8", { fatal: true });
 
 type Project = z.output<typeof project>;
 
-// The wasm loader consumes saved_media_paths but cannot resolve desktop
+// The wasm loader consumes saved_media_paths but cannot resolve absolute
 // locations. Keep a fallback only for the same media item and unchanged file.
 function references(items: Project["items"], id: string) {
   return mediaItem.safeParse(items[id]).data?.kind.Media;
@@ -123,6 +124,7 @@ export const summary = z.object({
 type Source = {
   name: string;
   path: string;
+  snapshot: string;
   original: Project;
   links: MediaLinks;
 };
@@ -158,6 +160,7 @@ async function recheck(page: CraftPage, session: Session, source: Source) {
     // frames once the host revokes a grant or reports replacement media.
     session.blocked = true;
     session.rendering?.abort();
+    document.querySelector<HTMLDialogElement>("#filmcraft-job")?.close();
     useMedia(undefined);
     const canvas = canvasElement();
     canvas.inert = true;
@@ -291,6 +294,9 @@ function exportControl(page: CraftPage, session: Session, stage: HTMLElement) {
   action.textContent = "Export MP4";
   action.title = "Export the entire active sequence with captions and audio";
   row.append(status, action);
+  addQueueControls(row, page, () =>
+    session.blocked || session.rendering ? undefined : session.source,
+  );
   stage.before(row);
   action.onclick = async () => {
     if (session.rendering) {
@@ -457,7 +463,13 @@ export async function open(page: CraftPage, name: string, base64: string) {
     if (media) retained[itemId] = { kind: { Media: media } };
   }
   original.items = retained;
-  session.source = { name, path, original, links };
+  session.source = {
+    name,
+    path,
+    original,
+    links,
+    snapshot: await digest(new Blob([text])),
+  };
   useMedia(links);
   canvas.inert = false;
   if (canvas.style) canvas.style.visibility = "";
@@ -484,6 +496,7 @@ export async function save(page: CraftPage) {
       throw new Error("FilmCraft saved a different file.");
     const bytes = await window.filmcraft.readFile(source.path);
     const buffer = await projectBytes(bytes.slice().buffer, source, true);
+    const snapshot = await digest(new Blob([buffer]));
     const after = summary.parse(await page.docInspect());
     if (
       session.source !== source ||
@@ -491,6 +504,7 @@ export async function save(page: CraftPage) {
       result.bytes !== bytes.length
     )
       throw new Error("FilmCraft changed projects during save.");
+    source.snapshot = snapshot;
     verifiedSave = new CustomEvent("filmcraft:save", {
       detail: { name: source.name, bytes: buffer },
     });

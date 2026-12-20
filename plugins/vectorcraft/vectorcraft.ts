@@ -210,14 +210,19 @@ async function serialize(page: CraftPage) {
     current.compress,
     !!doc.path,
   );
-  const raw = atob(output.dataBase64);
-  const bytes = new Uint8Array(raw.length);
-  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
-  if (bytes.length !== output.bytes) throw Error("Incomplete drawing.");
+  const bytes = decoded(output);
   const after = await active(page);
   if (after.current !== current || after.doc.revision !== doc.revision)
     throw Error("Drawing changed while saving.");
   return { current, bytes, output, snapshot: doc };
+}
+
+function decoded(output: z.infer<typeof result>) {
+  const raw = atob(output.dataBase64);
+  const bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+  if (bytes.length !== output.bytes) throw Error("Incomplete drawing.");
+  return bytes;
 }
 
 export const vectorcraft: CraftAdapter = {
@@ -385,6 +390,29 @@ export const vectorcraft: CraftAdapter = {
     project = projectTools(page, host, workspace, images, enabled, () =>
       interacting.has(page),
     );
+  },
+  async print(page, name) {
+    const { current, doc } = await active(page);
+    if (current.name !== name || (await this.inspect(page)).busy)
+      throw Error("Finish the active drawing operation before printing.");
+    // Export to memory, with no path or embedded editable document.
+    const pdf = result.parse(
+      await page.execute("document.export", {
+        format: "pdf",
+        useArtboards: true,
+        preserveEditing: false,
+      }),
+    );
+    if (
+      pdf.format !== "pdf" ||
+      !pdf.dataBase64.startsWith("JVBERi") ||
+      pdf.files?.length
+    )
+      throw Error("VectorCraft could not render the drawing for printing.");
+    const after = await active(page);
+    if (after.current !== current || after.doc.revision !== doc.revision)
+      throw Error("The drawing changed while preparing to print.");
+    return decoded(pdf);
   },
   async save(page) {
     const { current, bytes, snapshot } = await serialize(page);

@@ -1,6 +1,6 @@
 {
   "name": "photocraft",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Edit PhotoCraft layers, place project images as Smart Objects, and export layered, PNG or JPEG copies.",
   "interface": {
     "displayName": "PhotoCraft",

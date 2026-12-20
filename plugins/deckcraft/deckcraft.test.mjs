@@ -96,7 +96,7 @@ test("all screens agree on formats and only matching writers can edit", () => {
   );
   const host = manifest.extensions["work-system"];
   assert.equal(manifest.name, deckcraft.id);
-  assert.equal(manifest.version, "0.2.0");
+  assert.equal(manifest.version, "0.3.0");
   assert.deepEqual(
     host.fileTypes.map((t) => t.extension),
     Object.keys(formats),
@@ -393,4 +393,20 @@ test("a missing or rejected font stops initialization", async () => {
       /Nanum Gothic/,
     );
   }
+});
+
+test("printing requires PDF bytes even if the engine falls back to a native deck", async () => {
+  const { printSlides } = await import("./print.ts");
+  const page = (content) => ({
+    execute: async (command, params) => {
+      assert.equal(command, "file.saveBytes");
+      assert.deepEqual(params, { format: "pdf" });
+      return { data: btoa(content) };
+    },
+  });
+  assert.deepEqual(
+    await printSlides(page("%PDF-1.7")),
+    new TextEncoder().encode("%PDF-1.7"),
+  );
+  await assert.rejects(printSlides(page("PK...")), /render/);
 });

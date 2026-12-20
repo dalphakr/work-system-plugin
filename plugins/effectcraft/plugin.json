@@ -1,6 +1,6 @@
 {
   "name": "effectcraft",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Edit motion graphics, animate layers and composite visual effects in EffectCraft projects.",
   "interface": {
     "displayName": "EffectCraft",

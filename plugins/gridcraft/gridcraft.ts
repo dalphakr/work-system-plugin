@@ -5,6 +5,7 @@ import type {
   Json,
 } from "@work-system/craft-plugin-kit/types";
 import { z } from "zod";
+import { printWorkbook } from "./print.ts";
 
 // GridCraft's page commands (gridcraft-cli commands) behind the kit's adapter.
 
@@ -187,6 +188,17 @@ export const gridcraft: CraftAdapter = {
   async save(page) {
     await checkDocument(page);
     await page.request("ui.dialog", { name: "saveAs", saveAs: false });
+  },
+
+  async print(page) {
+    await checkDocument(page);
+    if ((await workbookView(page)).busy)
+      throw new Error(
+        "Finish editing the cell or close the dialog before printing.",
+      );
+    const bytes = await printWorkbook(page);
+    await checkDocument(page);
+    return bytes;
   },
 
   async encode(page, format) {

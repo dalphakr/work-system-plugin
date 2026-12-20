@@ -105,7 +105,7 @@ function fixture() {
 test("File and Preview match the registered formats and icons", async () => {
   const ext = manifest.extensions["work-system"];
   assert.equal(manifest.name, app.id);
-  assert.equal(manifest.version, "0.2.0");
+  assert.equal(manifest.version, "0.3.0");
   for (const entry of ext.screens.filter((e) => e.type !== "global"))
     assert.deepEqual(entry.extensions, Object.keys(formats));
   assert.equal(

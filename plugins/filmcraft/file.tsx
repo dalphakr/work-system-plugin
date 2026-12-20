@@ -3,7 +3,7 @@ import "@work-system/craft-plugin-kit/style.css";
 import { startCraftFile } from "@work-system/craft-plugin-kit/file";
 import { filmcraft } from "./filmcraft.ts";
 
-// The desktop layout puts Program and Timeline in the middle. Show them
+// The upstream layout puts Program and Timeline in the middle. Show them
 // first in a narrow pane. Preserve manual scrolling between resizes.
 const stage = document.getElementById("craft-stage");
 const canvas = document.getElementById("filmcraft_canvas");

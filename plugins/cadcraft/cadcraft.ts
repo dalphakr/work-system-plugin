@@ -15,6 +15,7 @@ import {
 } from "./fonts.ts";
 import { notice, sendOutput, workspace } from "./outputs.ts";
 import { Preferences } from "./preferences.ts";
+import { printDrawing } from "./print.ts";
 import {
   type Host,
   linkFonts,
@@ -611,6 +612,35 @@ export const cadcraft: CraftAdapter = {
           .execute("document.switch", { index: active.index })
           .catch(() => {});
     }
+  },
+
+  async print(page, name) {
+    const file = files.get(page);
+    const shown = await inspectScreen(page);
+    const target = file && drawingOf(shown.session.documents, file.key);
+    if (!file || file.name !== name || !target?.active)
+      throw new Error("Return to the project drawing before printing.");
+    if (
+      shown.session.running ||
+      shown.ui.dialog ||
+      shown.closePrompt ||
+      target.blockEditor != null
+    )
+      throw new Error(
+        "Finish the current drawing command or close the editor before printing.",
+      );
+    const bytes = await printDrawing(page);
+    const current = drawingOf(
+      (await inspectScreen(page)).session.documents,
+      file.key,
+    );
+    if (
+      files.get(page) !== file ||
+      !current?.active ||
+      target.revision !== current.revision
+    )
+      throw new Error("The drawing changed during printing.");
+    return bytes;
   },
 
   async encode(page, format) {

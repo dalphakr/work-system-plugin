@@ -1,6 +1,6 @@
 # VectorCraft for Work System
 
-[VectorCraft](https://getartcraft.com/apps/vectorcraft) is [ArtCraft](https://getartcraft.com/)'s open-source vector illustration app. Plugin **0.2.0** runs the [upstream v0.26.0 web engine](https://github.com/storytold/vectorcraft/releases/tag/v0.26.0) on the Work System canvas. Draw with the pen and shape tools, combine paths, edit type, organize layers, and work across artboards with paint, effects and undo history. The editor and eight bundled fonts load from the installed package.
+[VectorCraft](https://getartcraft.com/apps/vectorcraft) is [ArtCraft](https://getartcraft.com/)'s open-source vector illustration app. Plugin **0.3.0** runs the [upstream v0.26.0 web engine](https://github.com/storytold/vectorcraft/releases/tag/v0.26.0) on the Work System canvas. Draw with the pen and shape tools, combine paths, edit type, organize layers, and work across artboards with paint, effects and undo history. The editor and eight bundled fonts load from the installed package.
 
 ## Install and open a drawing
 
@@ -8,7 +8,7 @@
 2. For manual installation, download [vectorcraft.zip](https://github.com/dalphakr/work-system-plugin/releases/latest/download/vectorcraft.zip) and select the unopened package in **Custom Apps → + → Add plugin… → Package**. Check the version before adding or updating the plugin.
 3. Open a drawing from its project or the **VectorCraft** file list. Use **Open with** if several apps handle that format. Preview fits the art without editor panels. In a narrow File view, open panel flyouts from the collapsed dock.
 
-Use a host with the file workspace bridge for separate outputs, local preferences, linked images and desktop handoff. The web editor requires WebAssembly SIMD and WebGPU or WebGL 2. Large drawings can use considerably more memory than their size on disk.
+Use a host with the file workspace bridge for separate outputs, local preferences and linked images. The web editor requires WebAssembly SIMD and WebGPU or WebGL 2. Large drawings can use considerably more memory than their size on disk.
 
 ## Edit the source or create another file
 
@@ -50,15 +50,15 @@ The plugin remembers selected editing preferences such as zoom behavior, anchor 
 
 Select artwork before adding a Work System comment. An anchor stores up to 128 object IDs. Returning to it selects and centers the artwork. Missing objects make the anchor outdated. Agent context includes the tool, units, color mode, artboards and details of up to 12 selected objects. The [Agent skill](skills/vectorcraft/SKILL.md) describes checked edits and exports using a separately pinned VectorCraft CLI. Its first use requires an official release download and a supported archive extractor.
 
-## Desktop workflow
+## Compare and print
 
-For native fonts, printing, desktop extensions, file-system links or desktop automation, use **Open in VectorCraft desktop** when offered for a writable local project. Work System flushes the current changes and asks before handing the source to the installed editor. Review the file there and save it back to the same project. Resolve any concurrent edit in Work System before continuing. The desktop application is installed separately. Native capabilities depend on that installation. The sandboxed web engine cannot run the external plug-in worker or access arbitrary local files.
+Choose **Print…** or press **⌘P** to print the drawing. Use **New tab** for a second view or **Split right** to compare views in Work System. The sandboxed drawing engine cannot access arbitrary local files.
 
 ## Build and verification
 
 From this folder in the plugin workspace, run `pnpm run check`, `pnpm run build` and `pnpm run pack`. The installable archive is `build/vectorcraft.zip`. The build verifies the upstream web archive's SHA-256 and embeds its compressed engine and fonts.
 
-Tests cover source eligibility, loss and revision checks, separate output routing, project image permissions, settings filtering, comments and CLI pins. Headless Chrome with a synthetic Work System host exercised the real engine's native, AI, EPS, PNG, SVG and PDF outputs and reopened each file. These samples do not establish full compatibility with every producer. Native launch, operating-system dialogs and third-party extensions require separate desktop verification.
+Tests cover source eligibility, loss and revision checks, separate output routing, project image permissions, settings filtering, comments and CLI pins. Headless Chrome with a synthetic Work System host exercised the real engine's native, AI, EPS, PNG, SVG and PDF outputs and reopened each file. These samples do not establish full compatibility with every producer.
 
 ## Upstream and licenses
 

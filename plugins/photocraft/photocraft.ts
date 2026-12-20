@@ -109,6 +109,9 @@ export const photocraft: CraftAdapter = {
   async open(_page, name, base64) {
     await window.photocraft.open(name, base64, preview, projectHost);
   },
+  async print(_page, name) {
+    return window.photocraft.print(name);
+  },
   async save() {
     await window.photocraft.save();
   },

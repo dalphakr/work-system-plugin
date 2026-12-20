@@ -1,6 +1,6 @@
 # CADCraft for Work System
 
-[CADCraft](https://getartcraft.com/apps/cadcraft) is [ArtCraft](https://getartcraft.com/)'s open-source CAD application, written in Rust by the ArtCraft team. It has the command line, object snaps, layers, dimensions, hatches, blocks, layouts and DXF drawings drafters already know. Plugin **0.2.0** runs the [upstream v0.22.1 web engine](https://github.com/storytold/cadcraft/releases/tag/v0.22.1) (`cadcraft-web-0.22.1.zip`) in Work System. Members open DXF drawings from a project, edit them with CADCraft's full interface, export copies, PDFs and images, and comment on objects. The Agent works on the same drawings with the matching CADCraft CLI.
+[CADCraft](https://getartcraft.com/apps/cadcraft) is [ArtCraft](https://getartcraft.com/)'s open-source CAD application, written in Rust by the ArtCraft team. It has the command line, object snaps, layers, dimensions, hatches, blocks, layouts and DXF drawings drafters already know. Plugin **0.3.0** runs the [upstream v0.22.1 web engine](https://github.com/storytold/cadcraft/releases/tag/v0.22.1) (`cadcraft-web-0.22.1.zip`) in Work System. Members open DXF drawings from a project, edit them with CADCraft's full interface, export copies, PDFs and images, and comment on objects. The Agent works on the same drawings with the matching CADCraft CLI.
 
 ## Install and open a drawing
 
@@ -8,7 +8,7 @@
 2. For manual installation, download [cadcraft.zip](https://github.com/dalphakr/work-system-plugin/releases/latest/download/cadcraft.zip) and select the unopened package in **Custom Apps → + → Add plugin… → Package**. Check the version before adding or updating the plugin.
 3. Open a `.dxf` drawing from its project or the **CADCraft** file list. Preview fits the drawing without toolbars or palettes. Below 960 pixels of width, such as in a Drawer, the screen hides the Tool Sets, Layers and Properties palettes and shows them again when the view is wide.
 
-The web engine needs WebAssembly and WebGL in the browser or desktop app.
+The web engine needs WebAssembly and WebGL in the Work System web view.
 
 ## Supported files
 
@@ -31,15 +31,17 @@ The web engine needs WebAssembly and WebGL in the browser or desktop app.
 
 **The Work System file stays connected after a Save As.** CADCraft then shows the copy's name and counts the drawing as saved, but the screen keeps the edits made before the copy as unsaved until it has written them to the original file. Until the screen next saves the original, CADCraft's own **Save** button writes to the copy's name and opens the Save dialog again. Work System Save and autosave always write the original. To edit the copy, open it from Work System. A file saved under the drawing's own name counts as a save of the drawing, so use another name for a copy. The Work System toolbar can also save a byte copy of the stored file where the host offers it.
 
+Use **Print…** in the Work System toolbar or press **⌘P** to send the drawing to the system print panel. The in-canvas PLOT command produces files. Choose **New tab** or **Split right** to compare Work System views of the drawing.
+
 ## Fonts, external references and images
 
-When a drawing opens, the screen reads the SHX fonts and big fonts its text styles name from the drawing's project. It looks in the drawing's folder first, else uses the only file of that name in the project, as desktop CADCraft looks beside the drawing. Text then draws in those fonts. The drawing itself is unchanged and stays saved. A font with no file, or with several files elsewhere in the project, is listed above the drawing, and CADCraft draws that text in its own font. Fonts are read with the member's current access each time the drawing opens, and never from another project. The screen remembers where it found the drawing and its fonts with this file.
+When a drawing opens, the screen reads the SHX fonts and big fonts its text styles name from the drawing's project. It looks in the drawing's folder first, else uses the only file of that name in the project. Text then draws in those fonts. The drawing itself is unchanged and stays saved. A font with no file, or with several files elsewhere in the project, is listed above the drawing, and CADCraft draws that text in its own font. Fonts are read with the member's current access each time the drawing opens, and never from another project. The screen remembers where it found the drawing and its fonts with this file.
 
-CADCraft's web engine can't read external references (xrefs) or raster images from any file. The screen lists the ones a drawing names above it and in the Agent context, and CADCraft shows them as not found. The Agent skill's CLI loads them from the drawing's folder. Desktop CADCraft does too, where the host offers to open the drawing there.
+CADCraft's web engine can't read external references (xrefs) or raster images from any file. The screen lists the ones a drawing names above it and in the Agent context, and CADCraft shows them as not found. The Agent skill's CLI loads them from the drawing's folder.
 
 ## Settings
 
-CADCraft settings the member changes stay with the member, workspace and plugin across sessions. They cover toolbar, palette, command line, status bar and ViewCube visibility, the panel layout, Tool Sets, command-line history lines, keyboard shortcuts, the Default Save Format, animations, OPTIONS profile settings such as object snaps, pick box, grips and selection, and the drawing area and selection colors. The theme and language follow Work System. Settings kept in the drawing (`SNAPUNIT`, `GRIDUNIT`), desktop paths, recent files and automatic save settings are left out. Preview neither restores nor saves settings.
+CADCraft settings the member changes stay with the member, workspace and plugin across sessions. They cover toolbar, palette, command line, status bar and ViewCube visibility, the panel layout, Tool Sets, command-line history lines, keyboard shortcuts, the Default Save Format, animations, OPTIONS profile settings such as object snaps, pick box, grips and selection, and the drawing area and selection colors. The theme and language follow Work System. Settings kept in the drawing (`SNAPUNIT`, `GRIDUNIT`), device paths, recent files and automatic save settings are left out. Preview neither restores nor saves settings.
 
 ## Comments and Agent
 
@@ -51,7 +53,7 @@ The Agent context has the file, the space or layout shown, object counts, extent
 
 From this folder in the plugin workspace, run `pnpm run check`, `pnpm run build` and `pnpm run pack`. The installable archive is `build/cadcraft.zip`. The build checks the web release against SHA-256 `822b417c3f4b176cdff55dbd35748d801ac70863cdfaf99ae61c6c3df490267c` and embeds its compressed engine.
 
-Unit tests cover DXF version and refusal rules, anchors, read-only keys, output names, SHX name lookup, font choice by folder and project, settings filtering, the font sample and CLI pins. Headless Chrome with a synthetic Work System host ran the packaged engine on synthetic drawings and a synthetic SHX font. It checked editing and autosave at the file's version, Save As copies at DXF 2004 and from a read-only R12 drawing, unsaved edits kept after a copy, EXPORT PDF and SVG, PLOT PNG, Batch Publish and Sheet Books PDFs, the WBLOCK notice, a refused export, project SHX fonts changing measured text width without changing the drawing, xref and image reporting, settings restored in a new session and kept in a narrow view, Preview and SHX font views. Desktop handoff, the host's real Save dialog and commercial AutoCAD fonts need separate checks in Work System.
+Unit tests cover DXF version and refusal rules, anchors, read-only keys, output names, SHX name lookup, font choice by folder and project, settings filtering, the font sample and CLI pins. Headless Chrome with a synthetic Work System host ran the packaged engine on synthetic drawings and a synthetic SHX font. It checked editing and autosave at the file's version, Save As copies at DXF 2004 and from a read-only R12 drawing, unsaved edits kept after a copy, EXPORT PDF and SVG, PLOT PNG, Batch Publish and Sheet Books PDFs, the WBLOCK notice, a refused export, project SHX fonts changing measured text width without changing the drawing, xref and image reporting, settings restored in a new session and kept in a narrow view, Preview and SHX font views. The host's real Save dialog and commercial AutoCAD fonts need separate checks in Work System.
 
 ## Upstream and licenses
 

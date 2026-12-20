@@ -66,7 +66,7 @@ test("manifest routes native projects and read-only imports to File and Preview"
   );
   const ws = json.extensions["work-system"];
   assert.equal(json.name, effectcraft.id);
-  assert.equal(json.version, "0.2.0");
+  assert.equal(json.version, "0.3.0");
   assert.deepEqual(
     ws.fileTypes.map((t) => t.extension),
     Object.keys(formats),

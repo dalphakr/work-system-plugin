@@ -125,6 +125,7 @@ export class Editor {
   private exporting = false;
   private drop?: DragEvent;
   private currentUri?: string;
+  private currentName?: string;
   readonly preferences = editorPreferences(
     window.workSystemCraft?.preferences,
     document.documentElement.classList.contains("dark"),
@@ -467,6 +468,7 @@ export class Editor {
     this.placing = this.delivered = undefined;
     const api = window.workSystemCraft;
     this.currentUri = api?.resourceUri;
+    this.currentName = undefined;
     this.opening = true;
     this.preview = preview;
     this.gated = true;
@@ -545,6 +547,7 @@ export class Editor {
           },
         );
       }
+      this.currentName = name;
       if (preview && number === 1) {
         this.key("Tab", false);
         await settle();
@@ -597,6 +600,57 @@ export class Editor {
     }
   }
 
+  // Shift+Alt+F8 is the pinned engine's full-size composite encoder.
+  // download() consumes its Blob inside the bridge, before any host handoff.
+  private async composite() {
+    const png = await this.download("png");
+    if (
+      png.blob.type !== "image/png" ||
+      !png.name.toLowerCase().endsWith(".png")
+    )
+      throw new Error("PhotoCraft didn’t return a PNG image.");
+    return png.blob;
+  }
+
+  async print(name: string) {
+    const generation = this.generation;
+    if (
+      name !== this.currentName ||
+      this.currentUri !== window.workSystemCraft?.resourceUri ||
+      this.opening ||
+      this.exporting ||
+      this.placing ||
+      this.input ||
+      this.output ||
+      this.checking ||
+      this.failed ||
+      this.pressed ||
+      this.composing
+    )
+      throw new Error("Finish the current operation before printing.");
+    // The engine only receives the composite shortcut while its canvas owns focus.
+    this.canvas.focus({ preventScroll: true });
+    await settle();
+    if (generation !== this.generation || this.opening) return undefined;
+    this.exporting = true;
+    try {
+      const png = await this.composite();
+      const bytes = new Uint8Array(await png.arrayBuffer());
+      if (
+        generation !== this.generation ||
+        this.currentUri !== window.workSystemCraft?.resourceUri ||
+        this.opening
+      )
+        return undefined;
+      if (!imageSize(bytes) || bytes[0] !== 0x89)
+        throw new Error("PhotoCraft could not render the image for printing.");
+      return bytes;
+    } finally {
+      this.exporting = false;
+      if (this.pending) this.activity();
+    }
+  }
+
   private async exportCopy(name: string, format: Output) {
     const api = window.workSystemCraft;
     const generation = this.generation;
@@ -633,13 +687,8 @@ export class Editor {
           throw new Error("A layered copy is unavailable for this file.");
         bytes = source.latest.rename(filename);
       } else {
-        const png = await this.download("png");
-        if (
-          png.blob.type !== "image/png" ||
-          !png.name.toLowerCase().endsWith(".png")
-        )
-          throw new Error("PhotoCraft didn’t return a PNG image.");
-        bytes = format === "png" ? png.blob : await jpeg(png.blob);
+        const png = await this.composite();
+        bytes = format === "png" ? png : await jpeg(png);
       }
     } finally {
       this.exporting = false;

@@ -37,9 +37,18 @@ const { zip } = await buildCraftPlugin({
     // so keep the OPFS snapshot and media writer off in page mode.
     const has = "Reflect.has(arg0, arg1)";
     const click = "arg0.click();";
+    const focus = "arg0.focus(arg1);";
     const readFiles = "const ret = arg0.files;";
+    // The engine consumes export commands on its next frame. A nonvisual
+    // job has no display refresh to wait for. Keep the editor on native RAF.
+    const raf = "arg0.requestAnimationFrame(arg1)";
+    const cancel = "arg0.cancelAnimationFrame(arg1)";
+    const background = `document.querySelector('meta[name="work-system-background"]')`;
     if (
+      glue.split(raf).length !== 2 ||
+      glue.split(cancel).length !== 2 ||
       glue.split(click).length !== 2 ||
+      glue.split(focus).length !== 2 ||
       glue.split(has).length !== 2 ||
       glue.split(readFiles).length !== 3
     )
@@ -47,9 +56,16 @@ const { zip } = await buildCraftPlugin({
     const patched = glue
       .replace(call, `arg0.addModule("${url}")`)
       .replace(
+        raf,
+        `(${background} ? arg0.setTimeout(() => arg1(performance.now()), 16) : ${raf})`,
+      )
+      .replace(cancel, `(${background} ? arg0.clearTimeout(arg1) : ${cancel})`)
+      .replace(
         has,
         `arg1 !== "showOpenFilePicker" && arg1 !== "getDirectory" && ${has}`,
       )
+      // A background render must never take focus from the current tab.
+      .replace(focus, `if(!${background})${focus}`)
       .replace(click, "void pickMedia(arg0);")
       .replaceAll(readFiles, "const ret = mediaFiles(arg0.files);");
     // Both entry points must share the current document and picker state.

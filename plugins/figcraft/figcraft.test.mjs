@@ -27,7 +27,7 @@ const save = {
 
 test("only native files have a save target, and both screens match the manifest", () => {
   assert.equal(manifest.name, figcraft.id);
-  assert.equal(manifest.version, "0.2.0");
+  assert.equal(manifest.version, "0.3.0");
   const ws = manifest.extensions["work-system"];
   assert.deepEqual(
     ws.fileTypes.map((t) => t.extension).sort(),

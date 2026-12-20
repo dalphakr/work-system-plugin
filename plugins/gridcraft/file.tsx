@@ -5,8 +5,8 @@ import { buttonVariants } from "../../packages/ui/src/components/ui/button.tsx";
 import { fromBase64 } from "../craft-kit/bytes.ts";
 import gothicA1 from "./fonts/GothicA1-Regular.ttf?inline";
 import { gridcraft } from "./gridcraft.ts";
-import { koreanPdf } from "./korean-pdf.ts";
 import { gridPreferences } from "./preferences.ts";
+import { setPrintFont, withPrintFont } from "./print.ts";
 import {
   exportWorkbook,
   insertPicture,
@@ -21,6 +21,8 @@ declare global {
     openai?: Picker;
   }
 }
+
+setPrintFont(() => fromBase64(gothicA1.slice(gothicA1.indexOf(",") + 1)));
 
 const preference = "gridcraft.output";
 let project = false;
@@ -137,9 +139,7 @@ startCraftFile({
       space.exportFile = (name, data) => {
         if (data instanceof Uint8Array && /\.pdf$/i.test(name)) {
           try {
-            data = koreanPdf(data, () =>
-              fromBase64(gothicA1.slice(gothicA1.indexOf(",") + 1)),
-            );
+            data = withPrintFont(data);
           } catch {
             space.notice(
               "GridCraft couldn't embed the Korean font. Try exporting the workbook instead.",

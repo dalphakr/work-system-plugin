@@ -1,6 +1,6 @@
 # EffectCraft for Work System
 
-[EffectCraft](https://getartcraft.com/apps/effectcraft) is the open-source motion graphics and visual effects editor in the [ArtCraft](https://getartcraft.com/) family. Composite footage, animate text and shapes, edit keyframes and expressions, set up 3D cameras and lights, and render a frame or a movie. Plugin **0.2.0** runs the [official EffectCraft 0.26.0 web engine](https://github.com/storytold/effectcraft/releases/tag/v0.26.0) inside the Work System file screen. The editor and its fonts are bundled in the package.
+[EffectCraft](https://getartcraft.com/apps/effectcraft) is the open-source motion graphics and visual effects editor in the [ArtCraft](https://getartcraft.com/) family. Composite footage, animate text and shapes, edit keyframes and expressions, set up 3D cameras and lights, and render a frame or a movie. Plugin **0.3.0** runs the [official EffectCraft 0.26.0 web engine](https://github.com/storytold/effectcraft/releases/tag/v0.26.0) inside the Work System file screen. The editor and its fonts are bundled in the package.
 
 ## Install
 
@@ -37,17 +37,17 @@ Native project saves keep project-relative references. When a file reopens, the 
 - Choose a PNG sequence, GIF, MP4, MOV or WebM preset and **Add to queue**. Review the checked jobs in **Render Queue**, set the output range and resolution, then choose **Render**. Each completed download goes to Work System. Multiple outputs from a single render, including image sequences, arrive in one ZIP. The presets choose distinct filenames. If you edit the queue manually, give each output a unique filename because the web engine drops duplicate names.
 - After a cancelled or unsuccessful output save, use **Retry save** before closing the tab. Pending output bytes are held in memory for that file. A render does not replace the linked project. Queue settings are part of the project.
 
-The MP4 presets use HEVC or AV1. The MOV presets use ProRes or uncompressed video. In the pinned web release, the native H.264 queue option failed to create its encoder thread pool during testing. Use a tested preset or the installed desktop editor for that workflow. Long renders share the editor thread. Some effects fall back to the CPU.
+The MP4 presets use HEVC or AV1. The MOV presets use ProRes or uncompressed video. In the pinned web release, the native H.264 queue option failed to create its encoder thread pool during testing. Long renders share the editor thread. Some effects fall back to the CPU.
 
 ## Work System integration
 
 Set the playhead and select layers to anchor a comment to a composition, time and layer IDs. The Agent receives a bounded summary of the active composition, selected layers, work area and missing footage. [The included skill](skills/effectcraft/SKILL.md) describes the pinned CLI. Its first use requires a verified release download. Narrow screens use a compact workspace and Preview maximizes the composition viewer.
 
-When available, **Open in EffectCraft desktop** asks Work System to save pending edits and hand the file to the trusted installed editor. The host controls availability and activation. System fonts, external helpers, optional model downloads and desktop extensions depend on the desktop installation. Inline previews, attachments and historical revisions do not grant additional media access.
+Choose **Print…** or press **⌘P** to print the current composition frame. Use **New tab** for a second view or **Split right** to compare views in Work System. Inline previews, attachments and historical revisions do not grant additional media access.
 
 ## Build and verification
 
-Run `pnpm run check`, `pnpm run build` and `pnpm run pack` in this package from a configured [plugin workspace](../../README.md). The build verifies the upstream web archive against SHA-256 `90a61a506926a33ea283c4949bbb3eb0856373e91dae989dd5ce2b213e663c9a` and produces `build/effectcraft.zip`. The adapter tests cover source identity, link scope, preservation of integer timestamps, retry behavior and comment anchors. Synthetic Chrome checks with the real engine and a local host fixture covered PNG, MP4, WAV and OBJ restoration, footage replacement, cancelled output retries, animated GIF, MP4 and a batch ZIP with a PNG sequence. Live workspace permissions and desktop activation require integration testing.
+Run `pnpm run check`, `pnpm run build` and `pnpm run pack` in this package from a configured [plugin workspace](../../README.md). The build verifies the upstream web archive against SHA-256 `90a61a506926a33ea283c4949bbb3eb0856373e91dae989dd5ce2b213e663c9a` and produces `build/effectcraft.zip`. The adapter tests cover source identity, link scope, preservation of integer timestamps, retry behavior and comment anchors. Synthetic Chrome checks with the real engine and a local host fixture covered PNG, MP4, WAV and OBJ restoration, footage replacement, cancelled output retries, animated GIF, MP4 and a batch ZIP with a PNG sequence.
 
 ## Licensing
 

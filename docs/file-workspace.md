@@ -45,8 +45,16 @@ On the next open, call `work-system/storage/read` with `{ scope: "document", key
 
 Both `document` and `preferences` store string values, with a 512 KiB UTF-8 limit per serialized store. A null value removes one key. A null key clears that scope. Settings are local to the current workspace, member and installation. Preferences can persist across updates. Document state is further scoped to the release and open file. Store small presentation settings and references here. Keep credentials, document contents and media in their appropriate stores.
 
-## Native tools
+## Print a document
 
-The host owns desktop handoff. Supported installations can ask to open the current writable file in a matching, verified Mac application. A directory entry cannot register a system command, executable path or custom arguments. Keep regular editing available when a native tool is missing.
+When `printPdf` is available, send `work-system/files/print` with `{ file }`. The file must contain a PDF, PNG or JPEG up to 100 MiB. Generate the document itself, without the editor controls. Work System checks the current file, asks for confirmation when the gesture has expired and opens the system print panel. Printing never overwrites the source.
 
-[Host implementation](https://github.com/dalphakr/work-system/pull/14) · [Package guide](catalog.md) · [Contributing](../CONTRIBUTING.md)
+## Compare views
+
+When `fileViews` is available, send `work-system/files/view` from a user action. Use `{ target: "tab" }` to open a second view or `{ target: "split" }` to open the same file on the right. The host chooses the document and checks access independently in each view. Hide the split action when `splitRight` is false.
+
+## Run a video job
+
+When `backgroundJobs` is available, send `work-system/jobs/start` with `{ name, task, payload }`. Use a new MP4 or MOV output name and a task of `render` or `proxy`. Supply a structured-clone snapshot of the document and authorized input media without credentials. Acceptance means Work System queued the job. It does not mean the output has been saved.
+
+Work System loads the same package in a separate sandbox. Detect `meta[name="work-system-background"]` before initializing the editor. Notify the host with `work-system/background-ready` and accept a single `run` message from the host window. Use its private message port for progress and the output Blob. The [kit implementation](../plugins/craft-kit/job.ts) handles the protocol. A job has no file grants. Work System checks access again before saving. Users can close the document tab, cancel pending work and save finished results during the same workspace session.

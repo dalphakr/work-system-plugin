@@ -1,6 +1,6 @@
 # PhotoCraft for Work System
 
-PhotoCraft 0.2.0 brings ArtCraft’s layer-based photo editor to a Work System project tab. Paint, retouch, adjust color, work with masks, and place project images as embedded Smart Objects. The plugin bundles the official PhotoCraft **0.24.6** WebAssembly application. Editing and rendering run locally in the isolated guest. [ArtCraft](https://github.com/storytold/artcraft) · [PhotoCraft source](https://github.com/storytold/photocraft/tree/v0.24.6) · [Upstream release](https://github.com/storytold/photocraft/releases/tag/v0.24.6)
+PhotoCraft 0.3.0 brings ArtCraft’s layer-based photo editor to a Work System project tab. Paint, retouch, adjust color, work with masks, and place project images as embedded Smart Objects. The plugin bundles the official PhotoCraft **0.24.6** WebAssembly application. Editing and rendering run locally in the isolated guest. [ArtCraft](https://github.com/storytold/artcraft) · [PhotoCraft source](https://github.com/storytold/photocraft/tree/v0.24.6) · [Upstream release](https://github.com/storytold/photocraft/releases/tag/v0.24.6)
 
 ## Install
 
@@ -46,8 +46,8 @@ Import fidelity depends on the upstream decoder, available fonts, document featu
 
 ## Host integration and limits
 
-- **Open in PhotoCraft desktop** is available when Work System offers the native handoff and a trusted installation is present. Use it for operating-system dialogs, native devices, folder-based work and external desktop tools.
-- The web editor embeds project images. A project reference tracks the source for refresh. Native filesystem links, browser preset databases and desktop automation depend on their own runtime.
+- Choose **Print…** or press **⌘P** to print the full-size composite image. Use **New tab** for a second view or **Split right** to compare views in Work System.
+- The web editor embeds project images. A project reference tracks the source for refresh. The project reference never grants access to local paths.
 - Comments refer to the image or canvas dimensions. The web build exposes no exact selection-mask or active-layer API. Native Agent context includes canvas size, color mode, depth and up to 24 top-level layers.
 - The web engine treats browser downloads as unconfirmed, so its internal tab may retain an asterisk after Work System has acknowledged a write. Use the host’s save status.
 

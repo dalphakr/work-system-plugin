@@ -18,7 +18,7 @@ test("Work System opens the same extensions from Global, File and Preview", asyn
   );
   const config = pkg.extensions["work-system"];
   assert.equal(pkg.name, lightcraft.id);
-  assert.equal(pkg.version, "0.2.0");
+  assert.equal(pkg.version, "0.3.0");
   const extensions = Object.keys(formats);
   assert.deepEqual(
     extensions,

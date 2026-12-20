@@ -1,12 +1,12 @@
 # PdfCraft for Work System
 
-**Plugin 0.2.0** brings [PdfCraft 0.23.2](https://github.com/storytold/pdfcraft/releases/tag/v0.23.2), the PDF editor in the [ArtCraft suite](https://github.com/storytold/artcraft), to a Work System file tab. It runs the upstream WebAssembly application and both OCR models locally. Use it to find text, review annotations, rearrange pages, fill forms and recognize scanned pages.
+**Plugin 0.3.0** brings [PdfCraft 0.23.2](https://github.com/storytold/pdfcraft/releases/tag/v0.23.2), the PDF editor in the [ArtCraft suite](https://github.com/storytold/artcraft), to a Work System file tab. It runs the upstream WebAssembly application and both OCR models locally. Use it to find text, review annotations, rearrange pages, fill forms and recognize scanned pages.
 
 ## Install and open
 
-1. In **Custom Apps → Browse plugins**, find **PdfCraft**, review the version and permissions, then choose **Install** and **Add**. For a manual install, get [pdfcraft.zip](https://github.com/dalphakr/work-system-plugin/releases/latest/download/pdfcraft.zip) and choose **Custom Apps → + → Add plugin… → Package**. Check that the package you select is version 0.2.0.
+1. In **Custom Apps → Browse plugins**, find **PdfCraft**, review the version and permissions, then choose **Install** and **Add**. For a manual install, get [pdfcraft.zip](https://github.com/dalphakr/work-system-plugin/releases/latest/download/pdfcraft.zip) and choose **Custom Apps → + → Add plugin… → Package**. Check that the package you select is version 0.3.0.
 2. Open a project PDF. If the built-in reader is the default, use **Open with → PdfCraft**. The plugin's Global screen lists accessible project PDFs.
-3. Use a Work System version that supports the Craft file export, settings and desktop actions. The editor needs WebAssembly SIMD, WebGL 2 and gzip decompression. The browser works offline after installation. The optional Agent CLI needs the pinned binary in its cache or permission to download it on first use.
+3. Use a Work System version that supports the Craft file export, settings and printing. The editor needs WebAssembly SIMD, WebGL 2 and gzip decompression. The browser works offline after installation. The optional Agent CLI needs the pinned binary in its cache or permission to download it on first use.
 
 ## Choose where to save
 
@@ -30,9 +30,9 @@ Export and Save As never grant access to a new project path. An engine progress 
 * The plugin filters the app's configuration before persisting it. Document bytes, passwords, saved signatures, certificates, recent files, custom actions and output paths are excluded.
 * [The Agent skill](skills/pdfcraft/SKILL.md) uses the matching macOS or Linux CLI. Work System shares bounded page, selection, tool and view metadata for the linked PDF. The skill explains how to inspect saved text, render pages and verify requested edits.
 
-## When to use the desktop editor
+## Printing and format support
 
-Choose **Open in PdfCraft desktop** for the linked project file on a supported host with PdfCraft installed. Work System handles this explicit handoff. Native printing, operating-system certificate stores, local cross-PDF links, external converters, Tesseract and native path pickers depend on the desktop environment. In the pinned web release, Office and XFDF exports require a path picker before the app supplies bytes. Adding or replacing an image on an existing page also needs desktop support. Creating a new PDF from images works in the browser.
+Choose **Print…** or press **⌘P** to print the latest saved PDF, including saved annotations. Use **New tab** for a second view or **Split right** to compare views in Work System. The web engine can make a new PDF from images. It cannot replace page images or provide Office and XFDF exports that require direct filesystem access.
 
 Embedded images and attachments are part of the PDF. The web engine has no automatic external media relinking API. The plugin does not fetch arbitrary URLs or local paths named by a document. Browser OCR uses the bundled in-thread fallback and may be slow on large scans.
 
@@ -40,6 +40,6 @@ Embedded images and attachments are part of the PDF. The web engine has no autom
 
 Run `pnpm run check`, `pnpm run build` and `pnpm run pack` in this folder. The shared kit verifies the pinned [web archive](https://github.com/storytold/pdfcraft/releases/download/v0.23.2/pdfcraft-web-0.23.2.zip) and writes `build/pdfcraft.zip`. The WASM is unchanged. The loader binds the Work System canvas, restricted settings store and packaged OCR resources.
 
-Headless Chrome checks with synthetic PDFs and a simulated host covered conditional writes, saving blank and image-based PDFs, separate PDF copies, cancellation and retry, text, PNG, JPEG and TIFF exports, annotation reopening and preference restoration. Extracting the embedded PNG returned the same bytes as the imported image. **Save a copy** returned an exact copy of the clean source. The desktop request was intercepted in the test host. No native application was launched.
+Headless Chrome checks with synthetic PDFs and a simulated host covered conditional writes, saving blank and image-based PDFs, separate PDF copies, cancellation and retry, text, PNG, JPEG and TIFF exports, annotation reopening and preference restoration. Extracting the embedded PNG returned the same bytes as the imported image. **Save a copy** returned an exact copy of the clean source.
 
 The upstream [source](https://github.com/storytold/pdfcraft/tree/v0.23.2) is available under [MIT](https://github.com/storytold/pdfcraft/blob/v0.23.2/LICENSE-MIT) or [Apache-2.0](https://github.com/storytold/pdfcraft/blob/v0.23.2/LICENSE-APACHE). The package includes upstream notices, attribution, third-party licenses and OCR model licenses in `licenses`. App and document icon credits are in `assets`.

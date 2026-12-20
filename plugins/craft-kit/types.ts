@@ -44,7 +44,19 @@ export type CraftContext = {
  * A Craft app's web build, described for the kit. Everything that names an
  * app command lives here, so another Craft app is another adapter.
  */
+export type BackgroundKind = "render" | "proxy";
+
 export interface CraftAdapter {
+  /** Produce the current document for the host's print panel. */
+  print?(page: CraftPage, name: string): Promise<Uint8Array | undefined>;
+  /** Runs on a fresh engine with no access to the editing session. */
+  background?(
+    page: CraftPage,
+    task: BackgroundKind,
+    payload: unknown,
+    progress: (message: string) => void,
+    signal: AbortSignal,
+  ): Promise<Uint8Array | Blob>;
   /**
    * The app id of its page messages and of window[id], such as "gridcraft".
    * It is also the plugin name, which the host matches against comment anchors.
@@ -108,7 +120,16 @@ export interface CraftWorkspace {
   readonly preferences: Storage;
   projectFile(uri: string): Promise<File>;
   notice(message: string): void;
-  desktop(): Promise<boolean>;
+  flush(): Promise<boolean>;
+  printPdf(
+    name: string,
+    bytes: Uint8Array | Blob | ArrayBuffer,
+  ): Promise<boolean>;
+  background(
+    name: string,
+    task: BackgroundKind,
+    payload: Record<string, unknown>,
+  ): Promise<boolean>;
 }
 declare global {
   interface Window {

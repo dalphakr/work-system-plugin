@@ -50,14 +50,47 @@ export function allowExport(name: string, enabled: boolean) {
   source = name;
 }
 
+// app.export delivers encoded bytes synchronously via lightcraft:save.
+// Match only our own in-memory target, including late events after failure.
+let printSerial = 0;
+type PrintJob = { name: string; bytes?: Uint8Array };
+let printing: PrintJob | undefined;
+const printPrefix = `ws-print-${crypto.getRandomValues(new Uint32Array(2)).join("-")}-`;
+
+export async function printPhoto(page: CraftPage, id: number) {
+  if (printing) throw new Error("A photo is already being prepared.");
+  const job: PrintJob = {
+    name: `${printPrefix}${++printSerial}.jpg`,
+  };
+  printing = job;
+  try {
+    await page.execute("app.export", {
+      ids: [id],
+      path: job.name,
+      quality: 100,
+      metadata: "none",
+    });
+    const bytes = job.bytes;
+    if (!bytes || bytes[0] !== 0xff || bytes[1] !== 0xd8)
+      throw new Error("LightCraft could not render the photo for printing.");
+    return bytes;
+  } finally {
+    printing = undefined;
+  }
+}
+
 export function deliver(name: string, bytes: ArrayBuffer) {
+  const leaf = name.split(/[\\/]/).pop();
+  if (leaf?.startsWith(printPrefix)) {
+    if (printing?.name === leaf) printing.bytes = new Uint8Array(bytes);
+    return;
+  }
   if (!allowed || !bytes.byteLength) return;
   const io = window.workSystemCraft;
   if (!io?.exportFile) {
     notice("Export requires a Work System host with file saving enabled.");
     return;
   }
-  const leaf = name.split(/[\\/]/).pop();
   if (!leaf || leaf === "." || leaf === "..") return;
   // Even a menu export using the original file name suggests a new path.
   const suggested =

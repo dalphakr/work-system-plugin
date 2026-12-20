@@ -563,3 +563,27 @@ test("project picker accepts individually authorized assets outside the document
     selectedFiles([{ ...item, fileId: "file:///cover.PNG" }], [], true),
   );
 });
+
+test("printing captures only its own export without stealing Save As", async () => {
+  const { capturePrint, printDocument } = await import("./print.ts");
+  const bytes = new TextEncoder().encode("%PDF-1.7");
+  const page = {
+    async request(method, { command, doc, params: { path } }) {
+      assert.equal(method, "engine.execute");
+      assert.equal(doc, 7);
+      assert.equal(command, "file.exportPdf");
+      assert.equal(capturePrint("other.pdf", bytes.buffer), false);
+      assert.equal(capturePrint(path, bytes.buffer), true);
+      return { downloaded: path, bytes: bytes.length };
+    },
+  };
+  assert.deepEqual(await printDocument(page, 7), bytes);
+  await assert.rejects(
+    printDocument(
+      { request: async () => ({ downloaded: "other.pdf", bytes: 1 }) },
+      7,
+    ),
+    /complete/,
+  );
+  assert.deepEqual(await printDocument(page, 7), bytes);
+});

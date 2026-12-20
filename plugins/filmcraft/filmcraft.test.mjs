@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { parseJob } from "./background.ts";
 import { filmcraft } from "./filmcraft.ts";
 import { digest, MediaLinks, mapPaths, relativePath } from "./links.ts";
 import { movie } from "./mp4.ts";
 import { savedProject } from "./project.ts";
+import { jobName, outputName, prepareJob } from "./queue.ts";
+import { matchesFrameTime, outputDimension } from "./render.ts";
 
 const ticks = 254016000000;
 function example() {
@@ -421,4 +424,183 @@ test("a detached proxy cannot block use of its original, and restoration checks 
   await links.validate(api);
   status.proxy = { path: "/files/video (2).mp4" };
   await assert.rejects(links.validate(api), /revoked/);
+});
+
+test("background settings keep the extension, reject paths and require smaller proxies", () => {
+  assert.equal(
+    outputName("cuts/title.v2.fcproj", "mp4", "render"),
+    "title.v2 render.mp4",
+  );
+  assert.equal(outputName("media/a.mp4", "mov", "proxy"), "a proxy.mov");
+  assert.equal(jobName(" Review Q2 ", "mov"), "Review Q2.mov");
+  for (const stem of [
+    "",
+    "..",
+    "../bad",
+    "a\\b",
+    "a\u202ehidden",
+    "한".repeat(101),
+  ])
+    assert.throws(() => jobName(stem, "mp4"));
+  assert.equal(outputDimension(1920, 1), 1920);
+  assert.equal(outputDimension(480, 0.5), 240);
+  assert.equal(outputDimension(480, 0.25), 120);
+  assert.equal(outputDimension(270, 0.5) % 2, 0);
+  assert.throws(() => outputDimension(2, 0.25));
+  const source = { item: 5, extension: "mp4", bytes: new Blob(["data"]) };
+  const proxy = { format: "mp4", scale: 0.5, source };
+  assert.equal(parseJob("proxy", structuredClone(proxy)).source.bytes.size, 4);
+  for (const invalid of [
+    { ...proxy, scale: 1 },
+    { ...proxy, scale: -1 },
+    { ...proxy, token: "private" },
+    { ...proxy, source: { ...source, bytes: new Blob() } },
+    { ...proxy, source: { ...source, extension: "../name" } },
+  ])
+    assert.throws(() => parseJob("proxy", invalid));
+});
+
+test("the queue snapshots saved originals, never a proxy or a same-name sibling, and honors denied reads", async (t) => {
+  const uri = "ws-file://qa/edit/cut.fcproj";
+  const fileRef = (path) => ({ File: { path } });
+  const clip = (path) => ({
+    kind: { Media: { media: fileRef(path), proxy: fileRef("p.mp4") } },
+  });
+  const text = JSON.stringify({
+    project: {
+      items: { 8: clip("../red/take.mp4"), 9: clip("../blue/take.mp4") },
+    },
+  });
+  const doc = new File([text], "cut.fcproj");
+  let flush = true;
+  const media = new Map([[uri, doc]]);
+  const reads = [];
+  const host = {
+    resourceUri: uri,
+    flush: async () => flush,
+    projectFile: async (key) => {
+      reads.push(key);
+      if (!media.has(key)) throw Error("Denied");
+      return media.get(key);
+    },
+  };
+  globalThis.window = { workSystemCraft: host };
+  t.after(() => {
+    delete globalThis.window;
+  });
+  const links = new MediaLinks(host);
+  const rows = [];
+  for (const [folder, item] of [
+    ["red", 8],
+    ["blue", 9],
+  ]) {
+    const file = new File([folder], "take.mp4");
+    const uri = `ws-file://qa/${folder}/take.mp4`;
+    media.set(uri, file);
+    const path = `/files/${item}.mp4`;
+    links.picked(path, { uri, sha256: await digest(file) });
+    rows.push({ item, path, status: "online" });
+  }
+  const source = {
+    name: doc.name,
+    path: "/projects/test/cut.fcproj",
+    snapshot: await digest(doc),
+    links,
+  };
+  const current = {
+    path: source.path,
+    revision: 4,
+    dirty: false,
+    activeSequence: 1,
+    root: {
+      children: rows.map(({ item }) => ({
+        item,
+        type: "Movie",
+        name: "take.mp4",
+      })),
+    },
+  };
+  const page = {
+    docInspect: async () => current,
+    execute: async (cmd) => {
+      assert.equal(cmd, "media.status");
+      return rows;
+    },
+  };
+  const prepare = (setup) =>
+    prepareJob(
+      page,
+      source,
+      setup,
+      () => true,
+      () => {},
+    );
+  const render = {
+    task: "render",
+    item: 1,
+    format: "mp4",
+    scale: 1,
+    path: "",
+    output: "cut.mp4",
+  };
+  const job = await prepare(render);
+  assert.deepEqual(
+    await Promise.all(job.assets.map((asset) => asset.bytes.text())),
+    ["red", "blue"],
+  );
+  assert.equal(await job.project.text(), text);
+  assert.equal(JSON.stringify(job).includes("ws-file"), false);
+  assert.equal(reads.length, 3);
+  const proxy = {
+    task: "proxy",
+    item: 9,
+    path: "../blue/take.mp4",
+    format: "mov",
+    scale: 0.5,
+    output: "proxy.mov",
+  };
+  const only = await prepare(proxy);
+  assert.equal(await only.source.bytes.text(), "blue");
+  assert.equal(reads.length, 5);
+  assert.equal(only.project, undefined);
+  await assert.rejects(
+    prepare({ ...proxy, path: "../red/take.mp4" }),
+    /changed/,
+  );
+  await assert.rejects(prepare({ ...render, output: "p.mp4" }), /linked media/);
+  flush = false;
+  await assert.rejects(prepare(render), /conflicts/);
+  flush = true;
+  media.set(uri, new File(["unexpected"], doc.name));
+  await assert.rejects(prepare(render), /changed/);
+  media.set(uri, doc);
+  media.delete("ws-file://qa/blue/take.mp4");
+  await assert.rejects(prepare(proxy), /unavailable/);
+  current.dirty = true;
+  await assert.rejects(prepare(render), /changed/);
+});
+
+test("the isolated adapter cancels before reading a snapshot or starting an engine command", async () => {
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(
+    filmcraft.background(
+      {},
+      "proxy",
+      {},
+      () => assert.fail(),
+      controller.signal,
+    ),
+    { name: "AbortError" },
+  );
+});
+
+test("WebKit one-microsecond rounding is safe, dropped and reordered AVC frames are rejected", () => {
+  assert.equal(matchesFrameTime(125124, 125125), true);
+  assert.equal(matchesFrameTime(250249, 250250), true);
+  assert.equal(matchesFrameTime(125126, 125125), true);
+  assert.equal(matchesFrameTime(125123, 125125), false);
+  assert.equal(matchesFrameTime(83417, 125125), false);
+  assert.equal(matchesFrameTime(166833, 125125), false);
+  assert.equal(matchesFrameTime(Number.NaN, 125125), false);
 });

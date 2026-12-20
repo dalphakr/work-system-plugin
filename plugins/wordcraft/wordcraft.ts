@@ -8,6 +8,7 @@ import type {
 } from "@work-system/craft-plugin-kit/types";
 import { z } from "zod";
 import { lastExport, opened as openedAgain } from "./outputs.ts";
+import { printDocument } from "./print.ts";
 import { bindProjectFiles, restoreFonts } from "./project-files.ts";
 import { screen, screenId } from "./screen.ts";
 
@@ -347,6 +348,24 @@ export const wordcraft: CraftAdapter = {
             screen.switching = false;
           });
     }
+  },
+
+  async print(page, name) {
+    const doc = screenId(page);
+    const shown = await inspectScreen(page);
+    if (
+      doc === undefined ||
+      name !== screen.name ||
+      screen.switching ||
+      !shown.documents.some((item) => item.active && item.id === doc)
+    )
+      throw new Error("Return to the project document before printing.");
+    if (shown.dialogs.length)
+      throw new Error("Close the WordCraft dialog before printing.");
+    const bytes = await printDocument(page, doc);
+    if (screenId(page) !== doc)
+      throw new Error("The document changed during printing.");
+    return bytes;
   },
 
   async encode(_page, format) {

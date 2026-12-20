@@ -299,3 +299,30 @@ test("an SHX font opens as a sample drawing whose text uses it", () => {
   assert.equal(Buffer.from(base64Text("ü"), "base64").toString("utf8"), "ü");
   assert.deepEqual([...new Uint8Array(fromBase64("AAH/"))], [0, 1, 255]);
 });
+
+test("printing never sends a partial drawing or a mislabeled export", async () => {
+  const { printDrawing } = await import("./print.ts");
+  const pdf = "%PDF-1.7";
+  const page = {
+    execute: async (command, params) => {
+      assert.equal(command, "document.bytes");
+      assert.deepEqual(params, { format: "pdf" });
+      return { data: btoa(pdf), bytes: pdf.length };
+    },
+  };
+  assert.deepEqual(await printDrawing(page), new TextEncoder().encode(pdf));
+  await assert.rejects(
+    printDrawing({
+      execute: async () => ({
+        data: btoa(pdf),
+        bytes: pdf.length,
+        warnings: ["missing layer"],
+      }),
+    }),
+    /missing layer/,
+  );
+  await assert.rejects(
+    printDrawing({ execute: async () => ({ data: btoa("DXF"), bytes: 3 }) }),
+    /complete/,
+  );
+});
