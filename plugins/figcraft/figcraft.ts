@@ -9,7 +9,9 @@ import { ext, fonts, type Host, ProjectAssets, specimen } from "./assets.ts";
 import { attachTools } from "./controls.ts";
 import { decode, handoffOutput, printDesign } from "./output.ts";
 import { preferences } from "./preferences.ts";
+import { previewDesign } from "./preview.ts";
 import { restCopy } from "./rest.ts";
+import { thumbnail } from "./thumbnail.ts";
 
 // The web loader in cmd/file/load.rs reads these formats. Foreign formats and
 // JSON (also used for REST imports) are not lossless document save targets.
@@ -200,9 +202,12 @@ async function open(page: CraftPage, name: string, data: string) {
   current.tools = undefined;
   current.assets = undefined;
   current.source = undefined;
-  editableName = undefined;
+  if (!current.preview) editableName = undefined;
   const epoch = ++current.epoch;
-  const io = typeof window !== "undefined" ? window.workSystemCraft : undefined;
+  const io =
+    !current.preview && typeof window !== "undefined"
+      ? window.workSystemCraft
+      : undefined;
   const uri = io?.resourceUri;
   const live = () => current.epoch === epoch && io?.resourceUri === uri;
   const project =
@@ -297,7 +302,13 @@ async function bind(
           () => current.source === source && io.resourceUri === uri,
         );
       }
-      if (current.preview) await page.execute("view.toggleUi", { on: true });
+      // A preview renderer has no controls or project access. Normal panels
+      // respond to the viewport in egui and never rename the linked file.
+      if (current.preview) {
+        await page.execute("view.toggleUi", { on: true });
+      } else {
+        await page.execute("view.minimize", { on: false });
+      }
       await page.execute("view.zoomFit", {});
       return;
     }
@@ -324,6 +335,37 @@ async function resolve(page: CraftPage, place: Place, document: number) {
   );
 }
 
+async function renderPage(page: CraftPage, name: string) {
+  const current = session(page);
+  const source = current.source;
+  const doc = await inspect(page);
+  if (!source || source.name !== name || doc.id !== source.id)
+    throw new Error("Return to the linked design before printing.");
+  // A selection is an editing detail. Render the whole active page
+  // without clearing the selection or changing the active tab.
+  const outline = pageOutline.parse(
+    await page.request("node.get", {
+      document: doc.id,
+      id: doc.currentPage,
+      depth: 1,
+      fields: ["id", "name", "type", "visible"],
+    }),
+  );
+  const ids = outline.children
+    ?.filter((n) => n.visible !== false)
+    .map((n) => n.id);
+  if (!ids?.length) throw new Error("This page has no visible layers.");
+  const bytes = await printDesign(page, doc.id, ids);
+  const after = await inspect(page);
+  if (
+    source !== current.source ||
+    doc.id !== after.id ||
+    doc.currentPage !== after.currentPage
+  )
+    throw new Error("The design changed while rendering.");
+  return bytes;
+}
+
 export const figcraft: CraftAdapter = {
   id: "figcraft",
   title: "FigCraft",
@@ -346,18 +388,12 @@ export const figcraft: CraftAdapter = {
   },
   async ready(page, { preview }) {
     const current: Session = { preview, epoch: 0 };
-    running = current;
     sessions.set(page, current);
     if (preview) {
-      // view.toggleUi hides the panels but leaves the web release's 40pt
-      // Home / New / Close tab strip. Keep it outside the Preview viewport.
-      const editor = canvas();
-      if (editor.parentElement) {
-        editor.parentElement.style.overflow = "hidden";
-        editor.style.top = "-40px";
-        editor.style.height = "calc(100% + 40px)";
-      }
+      await page.execute("pref.language", { language: "en" });
+      return;
     }
+    running = current;
     // Exports also say saveAs:false. Only a managed, same-name document
     // save is eligible for the kit's acknowledgement and guarded write.
     canvas().addEventListener(
@@ -365,7 +401,6 @@ export const figcraft: CraftAdapter = {
       (event) => {
         if (
           event instanceof CustomEvent &&
-          !preview &&
           current.source &&
           typeof window !== "undefined" &&
           window.workSystemCraft
@@ -389,7 +424,6 @@ export const figcraft: CraftAdapter = {
           !(event instanceof CustomEvent) ||
           !current.source ||
           current.source.name !== editableName ||
-          preview ||
           readOnly ||
           !isSourceSave(event.detail, current.source.name)
         ) {
@@ -402,11 +436,7 @@ export const figcraft: CraftAdapter = {
       true,
     );
     await page.execute("pref.language", { language: "en" });
-    if (
-      !preview &&
-      typeof window !== "undefined" &&
-      window.workSystemCraft?.preferences
-    )
+    if (typeof window !== "undefined" && window.workSystemCraft?.preferences)
       await preferences(page, window.workSystemCraft.preferences).catch(() =>
         window.workSystemCraft.notice("Couldn't restore FigCraft preferences."),
       );
@@ -415,30 +445,65 @@ export const figcraft: CraftAdapter = {
     await page.request("ui.set", { theme });
   },
   open,
-  async print(page, name) {
+  async preview({ name, bytes, signal, engine }) {
+    signal.throwIfAborted();
+
+    if (
+      (/\.png$/i.test(name) &&
+        bytes.length >= 8 &&
+        [137, 80, 78, 71, 13, 10, 26, 10].every((n, i) => bytes[i] === n)) ||
+      (/\.jpe?g$/i.test(name) &&
+        bytes[0] === 255 &&
+        bytes[1] === 216 &&
+        bytes[2] === 255)
+    )
+      return bytes;
+    const page = await engine();
+    signal.throwIfAborted();
     const current = session(page);
     const source = current.source;
+    if (!current.preview || !source || name !== source.name)
+      throw new Error("Preview unavailable for this file.");
     const doc = await inspect(page);
-    if (!source || source.name !== name || doc.id !== source.id)
-      throw new Error("Return to the linked design before printing.");
-    // A selection is an editing detail. Render the whole active page
-    // without clearing the selection or changing the active tab.
+    if (doc.id !== source.id) throw Error("The design changed.");
     const outline = pageOutline.parse(
       await page.request("node.get", {
         document: doc.id,
         id: doc.currentPage,
         depth: 1,
-        fields: ["id", "name", "type", "visible"],
+        fields: ["id", "name", "type", "visible", "width", "height"],
       }),
     );
-    const ids = outline.children
-      ?.filter((n) => n.visible !== false)
-      .map((n) => n.id);
-    if (!ids?.length) throw new Error("This page has no visible layers.");
-    const bytes = await printDesign(page, doc.id, ids);
-    if (source !== current.source) return undefined;
-    return bytes;
+    signal.throwIfAborted();
+    const rows = outline.children ?? [];
+    const title = doc.pages.find((p) => p.id === doc.currentPage)?.name ?? name;
+    try {
+      const result = await previewDesign(
+        page,
+        doc.id,
+        title,
+        rows,
+        doc.kind === "board",
+        signal,
+      );
+      signal.throwIfAborted();
+      if (current.source !== source) throw Error("The design changed.");
+      return result;
+    } catch (error) {
+      signal.throwIfAborted();
+      // Large canvases can exceed the engine's PNG limits. Use the archive's
+      // own validated cover only while still bound to this exact document.
+      const cover =
+        current.source === source &&
+        /\.figcraft$/i.test(name) &&
+        thumbnail(bytes);
+      if (cover) return cover;
+      throw error;
+    }
   },
+  print: renderPage,
+  // This editor has no independently editable document. Explicit Save and
+  // automatic flush share the same version-conditional native archive path.
   async save(page) {
     const current = session(page);
     const source = current.source;

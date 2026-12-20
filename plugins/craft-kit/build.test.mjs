@@ -63,8 +63,10 @@ test("a screen page escapes its title and keeps script and style inline", () => 
   );
   assert.match(
     html,
-    /<script src="data:text\/javascript;base64,c2NyaXB0"><\/script><\/body>/,
+    /<script type="application\/octet-stream">c2NyaXB0<\/script><script>/,
   );
+  assert.doesNotMatch(html, /src="data:text\/javascript/);
+  assert.match(html, /new TextDecoder/);
 });
 
 test("alternate wasm-bindgen glue uses the same query contract", () => {

@@ -1,6 +1,6 @@
 {
   "name": "filmcraft",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Edit video timelines, audio, titles and effects in FilmCraft projects.",
   "interface": {
     "displayName": "FilmCraft",

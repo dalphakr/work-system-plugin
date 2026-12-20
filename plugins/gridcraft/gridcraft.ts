@@ -5,6 +5,7 @@ import type {
   Json,
 } from "@work-system/craft-plugin-kit/types";
 import { z } from "zod";
+import { previewWorkbook } from "./preview.ts";
 import { printWorkbook } from "./print.ts";
 
 // GridCraft's page commands (gridcraft-cli commands) behind the kit's adapter.
@@ -36,7 +37,14 @@ export async function checkDocument(page: CraftPage) {
   const active = list.find((item) => item.active);
   if (!active || active.doc !== documents.get(page))
     throw new Error("Return to the project workbook first.");
+  return active.doc;
 }
+export async function displayAccess(page: CraftPage, readOnly: boolean) {
+  const doc = documents.get(page);
+  if (doc !== undefined)
+    await page.request("ui.workSystemAccess", { doc, readOnly });
+}
+
 const commands = z.array(
   z.object({ id: z.string(), shortcut: z.string().nullish() }),
 );
@@ -154,13 +162,10 @@ export const gridcraft: CraftAdapter = {
     return `?${query.toString()}`;
   },
 
-  async ready(page, { preview }) {
+  preview: previewWorkbook,
+
+  async ready(page) {
     await page.execute("app.language.set", { language: "en" });
-    if (preview)
-      await page.request("ui.set", {
-        ribbonCollapsed: true,
-        formulaBar: false,
-      });
   },
 
   async theme(page, theme) {

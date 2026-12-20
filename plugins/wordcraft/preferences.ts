@@ -1,4 +1,4 @@
-import { notice } from "./screen.ts";
+import { notice, screen } from "./screen.ts";
 
 // WordCraft's web build keeps its preferences (wordcraft/config.toml) and the
 // Normal template (wordcraft.normal, Normal.dotx as base64) in localStorage,
@@ -73,6 +73,7 @@ export function keptConfig(config: string) {
 }
 
 function prefs() {
+  if (screen.preview) return undefined;
   const host = globalThis.window?.workSystemCraft;
   try {
     return host?.preferences;
@@ -83,6 +84,22 @@ function prefs() {
 
 function quota(message: string) {
   return new DOMException(message, "QuotaExceededError");
+}
+
+// Set the page host's defaults before the first frame, including on upgrades.
+// Only replace top-level UI fields. Keep every document and proofing setting.
+function editorConfig(config: string | null) {
+  const text = config ?? "schema_version = 1";
+  const start = text.search(/^\s*\[/m);
+  const header = start < 0 ? text : text.slice(0, start);
+  return (
+    "showDiscord = false\nquickAccessToolbar = false\n" +
+    header.replace(
+      /^[ \t]*(?:showDiscord|quickAccessToolbar)\s*=.*(?:\n|$)/gm,
+      "",
+    ) +
+    text.slice(header.length)
+  );
 }
 
 /** The Storage WordCraft's glue gets for window.localStorage. */
@@ -109,9 +126,9 @@ export class WordStorage {
     if (value !== undefined) return value;
     if (key === CONFIG) {
       const kept = prefs()?.getItem(KEPT.config) ?? null;
-      if (kept === null || kept.length > CONFIG_LIMIT) return null;
-      this.lastConfig = kept;
-      return kept;
+      const config = kept && kept.length <= CONFIG_LIMIT ? kept : null;
+      this.lastConfig = config ?? undefined;
+      return screen.preview ? null : editorConfig(config);
     }
     if (key === NORMAL) {
       const kept = prefs()?.getItem(KEPT.normal) ?? null;

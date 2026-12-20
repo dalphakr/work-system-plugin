@@ -132,18 +132,29 @@ export function watchOutputs(
   preview: boolean,
   canWrite: () => boolean,
 ) {
-  let intent: Promise<boolean> | undefined;
+  let intent: Promise<"print" | "export" | undefined> | undefined;
   // An Export to PPTX can have the very same name and flags as the
   // presentation's own Save. Check the active File page before it closes.
   function rememberIntent() {
     if (preview || !getSource()) return;
+    const source = getSource();
     intent = page
       .uiInspect({})
       .then((value) => {
         const s = screen.parse(value);
-        return s.dialog === "export";
+        if (s.dialog === "export") return "export" as const;
+        if (
+          source &&
+          !source.detached &&
+          s.backstage === "print" &&
+          !s.dialog &&
+          s.documents.length === 1 &&
+          s.documents[0]?.path === source.path
+        )
+          return "print" as const;
+        return undefined;
       })
-      .catch(() => false);
+      .catch(() => undefined);
   }
   canvas.addEventListener("pointerdown", rememberIntent, true);
   canvas.addEventListener(
@@ -191,7 +202,7 @@ export function watchOutputs(
             .uiInspect({})
             .then(async (raw) => {
               const info = screen.parse(raw);
-              if (info.backstage === "export" || (await before))
+              if (info.backstage === "export" || (await before) === "export")
                 await io.exportFile(
                   copyName(data.name, source.name),
                   data.bytes,
@@ -202,6 +213,41 @@ export function watchOutputs(
       }
       event.stopImmediatePropagation();
       if (!io || !webTypes.has(extension(data.name))) return;
+      // The web engine reports Print and PDF export with identical flags.
+      // Only the File > Print page identifies a print request unambiguously.
+      // Preserve its selected range, handouts and notes in the panel PDF.
+      if (
+        intent &&
+        extension(data.name) === "pdf" &&
+        io.printPdf &&
+        new TextDecoder().decode(
+          new Uint8Array(data.bytes, 0, Math.min(5, data.bytes.byteLength)),
+        ) === "%PDF-"
+      ) {
+        const before = intent;
+        intent = undefined;
+        void before
+          .then(async (kind) => {
+            if (getSource() !== source || source.detached) return;
+            if (kind === "print") {
+              const s = screen.parse(await page.uiInspect({}));
+              if (
+                getSource() !== source ||
+                source.detached ||
+                s.documents.length !== 1 ||
+                s.documents[0]?.path !== source.path
+              )
+                return;
+              if (s.backstage === "print" && !s.dialog) {
+                await io.printPdf(data.name, data.bytes);
+                return;
+              }
+            }
+            await io.exportFile(copyName(data.name, source.name), data.bytes);
+          })
+          .catch(() => io.notice("Couldn't deliver this PDF."));
+        return;
+      }
       // The kit queues the numbered slide files in the order received.
       void io
         .exportFile(copyName(data.name, source.name), data.bytes)

@@ -1,7 +1,8 @@
 import "./wordcraft.css";
 import "@work-system/craft-plugin-kit/style.css";
 import { startCraftFile } from "@work-system/craft-plugin-kit/file";
-import { showCopies } from "./copies.ts";
+import { restoreAccess } from "./actions.ts";
+import { registerCopies, showCopies } from "./copies.ts";
 import { withDocumentFonts } from "./document-fonts.ts";
 import nanumGothic from "./fonts/NanumGothic-Regular.ttf?inline";
 import { watchEngine } from "./outputs.ts";
@@ -13,7 +14,14 @@ import { wordcraft } from "./wordcraft.ts";
 // save and dirty listeners run ahead of the kit's.
 installStorage();
 installPicker();
-watchEngine(document.getElementById("wordcraft_canvas"), showCopies);
+watchEngine(
+  document.getElementById("wordcraft_canvas"),
+  showCopies,
+  async (page, name) => {
+    await registerCopies(page, name);
+    restoreAccess();
+  },
+);
 startCraftFile(
   withDocumentFonts(wordcraft, { "NanumGothic-Regular.ttf": nanumGothic }),
 );

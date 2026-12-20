@@ -49,3 +49,54 @@ export function imageSize(bytes: Uint8Array): Size | null {
   }
   return null;
 }
+
+// Keep previews outside PhotoCraft's file picker and keyboard loop. A browser
+// image decoder can handle common originals without instantiating WebAssembly.
+export async function originalImage(
+  name: string,
+  bytes: Uint8Array<ArrayBuffer>,
+  signal: AbortSignal,
+) {
+  const ext = name.split(".").at(-1)?.toLowerCase();
+  if (ext === "png" && bytes[0] === 0x89 && imageSize(bytes)) return bytes;
+  if (
+    (ext === "jpg" || ext === "jpeg") &&
+    bytes[0] === 0xff &&
+    imageSize(bytes)
+  )
+    return bytes;
+
+  const mime = new Map([
+    ["gif", "image/gif"],
+    ["webp", "image/webp"],
+    ["bmp", "image/bmp"],
+    ["ico", "image/x-icon"],
+    ["tiff", "image/tiff"],
+    ["tif", "image/tiff"],
+    ["heif", "image/heif"],
+    ["heic", "image/heic"],
+    ["hif", "image/heif"],
+    ["svg", "image/svg+xml"],
+  ]).get(ext ?? "");
+  if (!mime || !bytes.length)
+    throw new Error("PhotoCraft preview unavailable for this image.");
+  const image = new Image();
+  image.alt = name;
+  image.style.cssText =
+    "display:block;width:100%;height:100%;object-fit:contain";
+  const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
+  const abort = () => image.removeAttribute("src");
+  signal.addEventListener("abort", abort, { once: true });
+  try {
+    image.src = url;
+    await image.decode();
+    signal.throwIfAborted();
+    return image;
+  } catch {
+    signal.throwIfAborted();
+    throw new Error("PhotoCraft preview unavailable for this image.");
+  } finally {
+    signal.removeEventListener("abort", abort);
+    URL.revokeObjectURL(url);
+  }
+}

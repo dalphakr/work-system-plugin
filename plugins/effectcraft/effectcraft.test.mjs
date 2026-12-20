@@ -1,14 +1,23 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { effectcraft, formats, workspace } from "./effectcraft.ts";
+import { fileActions } from "../craft-kit/menu.ts";
+import { installActions } from "./actions.ts";
+import { showComments } from "./comments.ts";
+import { effectcraft, formats, previewTimes } from "./effectcraft.ts";
 import { importCommand, importDocument } from "./formats.ts";
 import { available, ProjectMedia, relativeUri, storedPath } from "./media.ts";
 import { mediaPaths } from "./media-paths.ts";
 import { createOutput, Outputs } from "./outputs.ts";
 
 import { verifyRoundTrip } from "./preserve.ts";
-import { bindFiles, checkOpen, checkSource, observe } from "./project.ts";
+import {
+  bindFiles,
+  checkOpen,
+  checkSource,
+  observe,
+  readyActions,
+} from "./project.ts";
 
 const bytes = (s) => new TextEncoder().encode(s);
 const doc = {
@@ -66,7 +75,7 @@ test("manifest routes native projects and read-only imports to File and Preview"
   );
   const ws = json.extensions["work-system"];
   assert.equal(json.name, effectcraft.id);
-  assert.equal(json.version, "0.3.0");
+  assert.equal(json.version, "0.3.1");
   assert.deepEqual(
     ws.fileTypes.map((t) => t.extension),
     Object.keys(formats),
@@ -265,11 +274,16 @@ test("a save uses only bytes from the same verified virtual path and acknowledge
   assert.equal(events.length, 3);
 });
 
-test("workspace reserves a usable viewer for narrow frames", () => {
-  assert.equal(workspace(1424), "Default");
-  assert.equal(workspace(890), "Small Screen");
-  assert.equal(workspace(710), "Minimal");
-  assert.equal(workspace(480), "Minimal");
+test("preview samples are frame-aligned, distinct and stay inside the clip", () => {
+  for (const fps of [24, 29.97, 60]) {
+    const sample = previewTimes(5, fps);
+    assert.equal(new Set(sample).size, 6);
+    assert.equal(sample[0], 0);
+    assert.ok(sample.at(-1) < 5);
+    for (const t of sample)
+      assert.ok(Math.abs(Math.round(t * fps) - t * fps) < 1e-6);
+  }
+  assert.deepEqual(previewTimes(0.03, 24), []);
 });
 
 test("a preflight rejects removed fields and rebased footage without changing bytes", () => {
@@ -530,4 +544,300 @@ test("outputs serialize, keep cancelled bytes for retry and never rebind a proje
     ["renderQueue.add", { comp: 1, format: "hevc", output: "/Main_3.mp4" }],
     ["ui.panel.show", { panel: "Render Queue" }],
   ]);
+});
+
+test("the file menu dispatches only enabled native commands on the current editable project", async () => {
+  const { page, summary } = fixture();
+  const source = {
+    path: doc.path,
+    uri: "ws-file://project/Main.ecproj",
+    imported: false,
+    media: {},
+  };
+  let current = source,
+    editable = true;
+  const calls = [],
+    errors = [];
+  page.request = async (method, params) => calls.push([method, params]);
+  const space = {
+    resourceUri: source.uri,
+    notice: (message) => errors.push(message),
+  };
+  const menu = installActions(page, space, {
+    source: () => current,
+    editable: () => editable,
+    host: {},
+  });
+  const item = (id) => fileActions().find((a) => a.id === id);
+  try {
+    menu.selection(true, false, false);
+    const all = fileActions();
+    assert.equal(new Set(all.map((a) => a.id)).size, all.length);
+    assert.deepEqual(
+      [
+        ...new Set(
+          all
+            .filter((a) => a.placement === "toolbar")
+            .map((a) => a.menu ?? a.label),
+        ),
+      ],
+      ["Import", "New layer", "Render queue"],
+    );
+    assert.equal(item("layer-parent").disabled, true);
+    await item("layer-parent").run();
+    assert.deepEqual(calls, []);
+    menu.selection(true, true, true);
+    await item("new-text").run();
+    await item("layer-parent").run();
+    await item("queue-show").run();
+    await item("commands").run();
+    assert.deepEqual(calls, [
+      ["ui.workSystem", { action: "layer.newText", path: doc.path }],
+      ["ui.workSystem", { surface: "Parent to", path: doc.path }],
+      ["ui.workSystem", { panel: "Render Queue", path: doc.path }],
+      ["ui.workSystem", { surface: "Commands", path: doc.path }],
+    ]);
+    const action = item("layer-split");
+    summary.path = "/Other.ecproj";
+    await action.run();
+    assert.match(errors[0], /linked project/);
+    summary.path = doc.path;
+    editable = false;
+    await action.run();
+    menu.refresh();
+    assert.equal(item("new-text"), undefined);
+    assert.equal(item("commands"), undefined);
+    assert.equal(item("hevc"), undefined);
+    assert.equal(item("png").group, "export");
+    editable = true;
+    current = { ...source };
+    await action.run();
+    assert.equal(calls.length, 4);
+    space.resourceUri = `${source.uri}?ref=version`;
+    menu.refresh();
+    assert.deepEqual(fileActions(), []);
+  } finally {
+    current = undefined;
+    menu.refresh();
+  }
+});
+
+test("attachment image previews avoid the engine and printing renders only the linked playhead frame", async () => {
+  const png = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10);
+  const preview = await effectcraft.preview({
+    name: "Plate.png",
+    bytes: png,
+    engine: () => assert.fail("preview requested an extra resource"),
+    signal: new AbortController().signal,
+  });
+  assert.equal(preview, png);
+  const { page } = fixture();
+  const requests = [];
+  page.request = async (...args) => {
+    requests.push(args);
+    return { png: btoa(String.fromCharCode(...png)) };
+  };
+  assert.deepEqual(await effectcraft.print(page, "Main.ecproj"), png);
+  assert.deepEqual(requests, [
+    ["render.frame", { comp: 1, time: doc.time, base64: true }],
+  ]);
+  await assert.rejects(effectcraft.print(page, "Other.ecproj"), /linked/);
+  assert.equal(requests.length, 1);
+});
+
+function rulerFixture() {
+  class Element {
+    style = {};
+    children = [];
+    isConnected = true;
+    addEventListener(event, handler) {
+      assert.equal(event, "click");
+      this.click = handler;
+    }
+    append(child) {
+      this.children.push(child);
+    }
+    contains(child) {
+      return this.children.includes(child);
+    }
+    replaceChildren() {
+      this.children = [];
+    }
+    remove() {
+      this.isConnected = false;
+    }
+    setAttribute(name, value) {
+      this[name] = value;
+    }
+    getBoundingClientRect() {
+      return { left: 154, top: 287, right: 174, bottom: 307 };
+    }
+  }
+  const canvas = new EventTarget();
+  canvas.ownerDocument = {
+    createElement: () => new Element(),
+    createElementNS: () => new Element(),
+    hidden: false,
+  };
+  canvas.after = (layer) => {
+    canvas.layer = layer;
+  };
+  const watches = [];
+  const watch = (...args) => watches.push(args);
+  const requests = [];
+  const open = async (...args) => requests.push(args);
+  const click = (button, overrides = {}) =>
+    button.click({
+      isTrusted: true,
+      clientX: 162,
+      clientY: 295,
+      detail: 1,
+      button: 0,
+      preventDefault() {},
+      stopPropagation() {},
+      ...overrides,
+    });
+  const data = { comp: 1, time: 2.5, layers: [4] };
+  const places = [
+    { id: "one", data, author: "Ada" },
+    { id: "two", data: { ...data, layers: [] }, author: "" },
+  ];
+  const frame = [
+    [0, 0.25, 0.75, "2:12"],
+    [1, 0.25, 0.75, "2:12"],
+  ];
+  return { canvas, watches, watch, requests, open, click, places, frame };
+}
+
+test("only engine-projected ruler points get click targets and coincident threads share a bubble", () => {
+  const { canvas, watches, watch, requests, open, click, places, frame } =
+    rulerFixture();
+  const clear = showComments(
+    canvas,
+    watch,
+    doc.path,
+    [{ id: "unrelated", data: { row: 1 }, author: "" }, ...places],
+    open,
+    () => true,
+  );
+  const [points, path, draw] = watches[0];
+  assert.deepEqual(points, [
+    [1, 2.5, [4]],
+    [1, 2.5, []],
+  ]);
+  assert.equal(path, doc.path);
+  const layer = canvas.layer;
+  assert.equal(layer.children.length, 0);
+  for (const invalid of [
+    [],
+    [[3, 0.3, 0.5, "2:12"]],
+    [[0, -0.1, 0.5, "2:12"]],
+    [[0, 0.4, 1.01, "2:12"]],
+  ]) {
+    draw(invalid);
+    assert.equal(layer.children.length, 0);
+  }
+  draw([...frame, frame[0]]);
+  assert.equal(layer.children.length, 1);
+  const button = layer.children[0];
+  assert.equal(button.title, "2 comments at 2:12");
+  assert.deepEqual(button.style, { left: "25%", top: "75%" });
+  for (const event of [
+    { isTrusted: false },
+    { detail: 0 },
+    { button: 2 },
+    { clientY: 40 },
+  ])
+    click(button, event);
+  canvas.ownerDocument.hidden = true;
+  click(button);
+  canvas.ownerDocument.hidden = false;
+  assert.equal(requests.length, 0);
+  click(button);
+  assert.deepEqual(requests, [[["one", "two"], 162, 295]]);
+  draw([[1, 0.125, 0.75, "2:12"]]);
+  assert.equal(layer.children[0].style.left, "12.5%");
+  click(button);
+  draw([]);
+  assert.equal(layer.children.length, 0);
+  assert.equal(requests.length, 1);
+  clear();
+  draw(frame);
+  assert.equal(layer.children.length, 0);
+  assert.equal(layer.isConnected, false);
+  assert.deepEqual(watches[1], [[]]);
+});
+
+test("clearing access, replacing the file and entering preview retire the previous comment callback", async (t) => {
+  const { canvas, watches, watch, requests, open, click, places, frame } =
+    rulerFixture();
+  const { page } = fixture();
+  globalThis.window = new EventTarget();
+  const space = { resourceUri: "ws-file://example/a/Main.ecproj" };
+  window.workSystemCraft = space;
+  t.after(() => {
+    delete window.workSystemCraft;
+    readyActions(page, false);
+    Reflect.deleteProperty(globalThis, "window");
+  });
+  bindFiles(
+    { workerFile() {}, removeStored() {}, watchTimeline: watch },
+    canvas,
+  );
+  const load = () =>
+    effectcraft.open(page, "Main.ecproj", btoa('{"schema":2}'));
+  await load();
+  effectcraft.comments(page, [], open);
+  effectcraft.comments(fixture().page, places, open);
+  assert.equal(watches.length, 0);
+  const show = () => {
+    effectcraft.comments(page, places, open);
+    const draw = watches.at(-1)[2];
+    draw(frame);
+    return canvas.layer.children[0];
+  };
+  const first = show();
+  effectcraft.comments(page, [], open);
+  click(first);
+  assert.equal(canvas.layer.isConnected, false);
+  const second = show();
+  space.resourceUri = "ws-file://example/b/Main.ecproj";
+  click(second);
+  await load();
+  click(second);
+  const third = show();
+  click(third);
+  assert.equal(requests.length, 1);
+  readyActions(page, true);
+  click(third);
+  const count = watches.length;
+  effectcraft.comments(page, places, open);
+  assert.equal(watches.length, count);
+  assert.equal(requests.length, 1);
+  assert.equal(canvas.layer.isConnected, false);
+});
+
+test("a rejected comment open drops only its own ruler subscription", async () => {
+  const { canvas, watches, watch, click, places, frame, open } = rulerFixture();
+  const rejected = async () => {
+    throw Error("No longer available");
+  };
+  const subscribe = (fn) => {
+    const clear = showComments(canvas, watch, doc.path, places, fn, () => true);
+    watches.at(-1)[2](frame);
+    return clear;
+  };
+  const first = subscribe(rejected);
+  click(canvas.layer.children[0]);
+  first();
+  const second = subscribe(open);
+  await Promise.resolve();
+  assert.equal(canvas.layer.isConnected, true);
+  assert.equal(watches.length, 3);
+  second();
+  subscribe(rejected);
+  click(canvas.layer.children[0]);
+  await Promise.resolve();
+  assert.equal(canvas.layer.isConnected, false);
+  assert.deepEqual(watches.at(-1), [[]]);
 });

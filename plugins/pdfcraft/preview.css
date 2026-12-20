@@ -1,0 +1,63 @@
+/* Preview uses the kit's actual PDF pages. No editor or clipped app surface. */
+#craft-preview:has(> .craft-pages) {
+  background: var(--muted);
+}
+#craft-preview > .craft-pages {
+  padding: 20px 16px;
+  gap: 20px;
+  grid-template-columns: minmax(0, 1fr);
+}
+#craft-preview > .craft-pages > [data-page] {
+  max-width: 576px;
+  box-shadow: 0 0 0 1px var(--border);
+}
+
+/* A sibling of the editor canvas, never a PDF annotation or a print layer. */
+#craft-stage > .pdf-threads {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+.pdf-thread {
+  position: absolute;
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--popover);
+  color: var(--popover-foreground);
+  box-shadow:
+    0 0 0 1px var(--border),
+    0 1px 3px color-mix(in oklab, var(--foreground) 10%, transparent);
+  cursor: pointer;
+}
+.pdf-thread:hover {
+  background: var(--accent);
+}
+.pdf-thread:focus-visible {
+  outline: 2px solid var(--ring);
+}
+.pdf-thread > span {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  font-size: 10px;
+  line-height: 1;
+  font-weight: 500;
+  background: var(--secondary);
+  color: var(--secondary-foreground);
+  border-radius: 999px;
+  box-shadow: 0 0 0 2px var(--popover);
+}
+.pdf-thread > span + span {
+  margin-left: -4px;
+}
+@media print {
+  .pdf-threads {
+    display: none;
+  }
+}

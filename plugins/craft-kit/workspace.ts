@@ -1,4 +1,7 @@
 import { z } from "zod";
+import formatPolicy from "../../formats/project-export.json" with {
+  type: "json",
+};
 import { fromBase64 } from "./bytes.ts";
 import type { HostConnection } from "./host.ts";
 import type { CraftWorkspace } from "./types.ts";
@@ -110,7 +113,11 @@ export async function attachWorkspace(
         type: data instanceof Blob ? data.type : "application/octet-stream",
       });
       const result = ok.parse(
-        await host.request("work-system/files/export", { file }, signal),
+        await host.request(
+          "work-system/files/export",
+          { file, formatPolicy },
+          signal,
+        ),
       );
       return result.accepted;
     } catch (e) {
@@ -167,7 +174,12 @@ export async function attachWorkspace(
       return ok.parse(
         await host.request(
           "work-system/jobs/start",
-          { name: outputName(name), task, payload },
+          {
+            name: outputName(name),
+            task,
+            label: task === "proxy" ? "Create proxy" : "Render video",
+            payload,
+          },
           signal,
         ),
       ).accepted;

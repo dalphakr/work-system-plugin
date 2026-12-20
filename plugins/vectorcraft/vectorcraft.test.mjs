@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { fileActions } from "../craft-kit/menu.ts";
+import {
+  boardActions,
+  editorMenu,
+  matchesMenu,
+  sections,
+} from "./editor-menu.ts";
 import { captureSettings, restoreSettings } from "./editor-settings.ts";
 import { outputName, outputQueue } from "./outputs.ts";
 import manifest from "./plugin.json" with { type: "json" };
@@ -105,7 +112,7 @@ function fixture() {
 test("File and Preview match the registered formats and icons", async () => {
   const ext = manifest.extensions["work-system"];
   assert.equal(manifest.name, app.id);
-  assert.equal(manifest.version, "0.3.0");
+  assert.equal(manifest.version, "0.3.1");
   for (const entry of ext.screens.filter((e) => e.type !== "global"))
     assert.deepEqual(entry.extensions, Object.keys(formats));
   assert.equal(
@@ -542,4 +549,297 @@ test("permission loss, manual replacement, dirty and concurrent changes cannot o
       assert.equal(state.reads, 1);
     assert.equal(state.edits, 0);
   }
+});
+
+test("all nine editor roots have a complete command list without host window commands", () => {
+  const { page } = fixture();
+  const menu = editorMenu(page, { notice: assert.fail }, 1, () => true);
+  const ids = new Set(menu.commands.map((row) => row.id));
+  assert.equal(ids.size, menu.commands.length);
+  assert.deepEqual(sections.map((row) => row.root).sort(), [
+    "Edit",
+    "Effect",
+    "File",
+    "Help",
+    "Object",
+    "Select",
+    "Type",
+    "View",
+    "Window",
+  ]);
+  for (const { root, menu: label } of sections) {
+    assert.equal(
+      menu.commands.find((row) => row.id === `vc-${root.toLowerCase()}-all`)
+        .menu,
+      label,
+    );
+    assert.equal(
+      matchesMenu(
+        { path: [root, "Nested", "Another level"], command: "dynamic" },
+        root,
+      ),
+      true,
+    );
+  }
+  for (const action of menu.commands) {
+    assert.match(action.id, /^[a-zA-Z0-9][-a-zA-Z0-9_.:]{0,79}$/);
+    assert.doesNotMatch(
+      action.label,
+      /^(Print|Open in|Save now|Save a copy|Open comments|New tab|Split view)(…)?$/i,
+    );
+  }
+  const glyph = sections
+    .find((g) => g.root === "Type")
+    .items.find((t) => t.title === "Glyphs");
+  assert.equal(
+    matchesMenu(
+      {
+        path: ["Type"],
+        command: "window.panel",
+        params: { panel: "glyphs", toggle: true },
+      },
+      "Type",
+      glyph,
+    ),
+    true,
+  );
+  assert.equal(
+    matchesMenu(
+      { path: ["Type"], command: "window.panel", params: { panel: "layers" } },
+      "Type",
+      glyph,
+    ),
+    false,
+  );
+  const blur = sections
+    .find((g) => g.root === "Effect")
+    .items.find((t) => t.title === "Blur");
+  assert.equal(
+    matchesMenu(
+      { path: ["Effect", "Blur"], command: "effect.dialog" },
+      "Effect",
+      blur,
+    ),
+    true,
+  );
+});
+
+test("menu choices recheck selection, access and source identity, then use the native command row", async (t) => {
+  const { page, docs } = fixture();
+  await app.open(page, "Badge.vectorcraft", "QQ==");
+  const notices = [],
+    calls = [];
+  const row = {
+    path: ["Effect", "Stylize"],
+    command: "effect.dialog",
+    params: { effect: "stylize.dropShadow" },
+    label: "Drop Shadow…",
+    enabled: true,
+    shortcut: "",
+  };
+  let permitted = true;
+  const menu = editorMenu(
+    page,
+    { notice: (m) => notices.push(m) },
+    docs[0].uid,
+    () => permitted,
+  );
+  const shadow = menu.commands.find((c) => c.label === "Drop shadow…");
+  const saved = globalThis.document;
+  t.after(() => {
+    if (saved) globalThis.document = saved;
+    else delete globalThis.document;
+  });
+  globalThis.document = { getElementById: () => null };
+  page.request = async (method, input) => {
+    if (method === "ui.menu.list") return [row];
+    calls.push([method, input]);
+  };
+  await shadow.run();
+  assert.deepEqual(calls, [
+    ["ui.workSystem.choose", { ...row, uid: 1, revision: 1 }],
+  ]);
+  row.enabled = false;
+  await shadow.run();
+  assert.match(notices[0], /selection/);
+  row.enabled = true;
+  docs[0].uid++;
+  await shadow.run();
+  assert.match(notices[1], /linked drawing/);
+  docs[0].uid--;
+  permitted = false;
+  await shadow.run();
+  assert.equal(calls.length, 1);
+  assert.equal(menu.busy(), false);
+});
+
+test("artboard navigation is bounded and strips control characters from host labels", async () => {
+  const visited = [];
+  const actions = boardActions(
+    { names: [`A\n\u202e${"🌱".repeat(80)}`, "B", "B"], current: 0 },
+    async (index) => visited.push(index),
+    () => {},
+  );
+  assert.equal(actions.length, 5);
+  assert.equal(actions[0].disabled, true);
+  assert.equal(new Set(actions.map((c) => c.id)).size, 5);
+  for (const a of actions) {
+    assert.equal(a.placement, "toolbar");
+    assert.ok(a.menu.length <= 32 && a.label.length <= 80);
+    assert.doesNotMatch(a.menu + a.label, /[\p{Cc}\p{Cf}\p{Cs}]/u);
+  }
+  await actions[2].run();
+  await actions.at(-1).run();
+  assert.deepEqual(visited, [1, "next"]);
+  const large = boardActions(
+    { names: Array(400).fill("Main"), current: 399 },
+    async () => {},
+    () => {},
+  );
+  assert.equal(large.length, 3);
+  assert.equal(large[2].disabled, true);
+  assert.equal(large[1].label, "Choose artboard…");
+});
+
+test("Preview returns content only and print targets all artboards with no source write", async () => {
+  const pdf = new TextEncoder().encode("%PDF-1.7\n%%EOF");
+  const signal = new AbortController().signal;
+  const source = await app.preview({
+    name: "Proof.pdf",
+    bytes: pdf,
+    signal,
+    engine: () => assert.fail("PDF preview should use original bytes"),
+  });
+  assert.deepEqual(source, pdf);
+  const { page, commands } = fixture();
+  await app.ready(page, { preview: true });
+  await app.open(page, "Badge.vectorcraft", "QQ==");
+  page.output = {
+    ...page.output,
+    dataBase64: Buffer.from(pdf).toString("base64"),
+    bytes: pdf.length,
+    format: "pdf",
+  };
+  assert.deepEqual(
+    await app.preview({
+      name: "Badge.vectorcraft",
+      bytes: new Uint8Array([0]),
+      signal,
+      engine: async () => page,
+    }),
+    pdf,
+  );
+  assert.deepEqual(commands.at(-1), {
+    command: "document.export",
+    params: { format: "pdf", useArtboards: true, preserveEditing: false },
+  });
+  await assert.rejects(app.save(page), /read-only/);
+  assert.deepEqual(await app.print(page, "Badge.vectorcraft"), pdf);
+  assert.equal(
+    commands.some(
+      (c) => c.command === "document.save" || c.command === "document.setSaved",
+    ),
+    false,
+  );
+});
+
+test("the actual File registry separates encoding, image placement and host-only commands", async (t) => {
+  class Control extends EventTarget {
+    open = false;
+    add() {}
+    append() {}
+    setAttribute() {}
+    close() {
+      this.open = false;
+    }
+    remove() {}
+  }
+  const outputs = [],
+    notices = [];
+  const workspace = {
+    resourceUri: "ws-file://Q/Art.vectorcraft",
+    notice: (message) => notices.push(message),
+    exportFile: async (name, data) => {
+      outputs.push([name, Buffer.from(data).toString()]);
+      return true;
+    },
+  };
+  const media = Object.assign(new EventTarget(), { matches: false });
+  globalThis.document = Object.assign(new EventTarget(), {
+    body: new Control(),
+    createElement: () => new Control(),
+    getElementById: () => null,
+  });
+  globalThis.window = Object.assign(new EventTarget(), {
+    workSystemCraft: workspace,
+    matchMedia: () => media,
+  });
+  globalThis.Option = Control;
+  t.after(() => {
+    delete globalThis.window;
+    delete globalThis.document;
+    delete globalThis.Option;
+  });
+  app.bindHost({ request: async () => ({ items: [] }) });
+  const { page, commands } = fixture();
+  await app.open(page, "Art.vectorcraft", "QQ==");
+  app.readOnly(false);
+  const action = (id) => fileActions().find((x) => x.id === id);
+  assert.equal(action("project-images").placement, "toolbar");
+  assert.equal(action("vc-board-0").menu, "A 1/1");
+  const byId = fileActions().map((a) => a.id);
+  assert.equal(new Set(byId).size, byId.length);
+  assert.ok(byId.length <= 256);
+  assert.deepEqual(
+    fileActions()
+      .filter((a) => a.id.startsWith("export-") && a.id !== "export-options")
+      .map((a) => a.id.slice(7)),
+    [
+      "vectorcraft",
+      "drawcraft",
+      "ai",
+      "eps",
+      "svg",
+      "pdf",
+      "png",
+      "jpg",
+      "webp",
+    ],
+  );
+  for (const { label } of fileActions())
+    assert.doesNotMatch(
+      label,
+      /^(?:open in|print|save now|save a copy|open comments|new tab|split right)(?:…)?$/i,
+    );
+  await action("export-drawcraft").run();
+  assert.deepEqual(commands.at(-1), {
+    command: "document.export",
+    params: { format: "vectorcraft" },
+  });
+  assert.deepEqual(outputs, [["Art.drawcraft", "abc"]]);
+  const prior = action("export-svg");
+  media.matches = true;
+  media.dispatchEvent(new Event("change"));
+  assert.equal(action("vc-board-0"), undefined);
+  assert.ok(action("project-images"));
+  app.readOnly(true);
+  assert.equal(action("project-images"), undefined);
+  assert.equal(action("vc-setup"), undefined);
+  assert.ok(action("export-svg"));
+  workspace.resourceUri = "ws-file://Q/Art.svg";
+  page.opened = { format: "svg" };
+  await app.open(page, "Art.svg", "PHN2Zy8+");
+  await prior.run();
+  assert.equal(outputs.length, 1);
+  assert.equal(app.canSaveOpened("Art.svg"), false);
+  await action("export-vectorcraft").run();
+  assert.deepEqual(outputs.at(-1), ["Art.vectorcraft", "abc"]);
+  assert.equal(outputs.length, 2);
+  assert.equal(
+    commands.some((c) => c.command === "document.save"),
+    false,
+  );
+  assert.deepEqual(notices, []);
+  await assert.rejects(app.open(page, "Art.svg", "bad"));
+  assert.equal(fileActions().length, 0);
 });

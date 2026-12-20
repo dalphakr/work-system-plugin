@@ -1,12 +1,3 @@
-.fig-tools {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 0.25rem;
-  padding: 0.25rem 0.5rem;
-  border-bottom: 1px solid var(--border);
-  font-size: 0.8125rem;
-}
 .fig-dialog {
   margin: auto;
   width: min(25rem, calc(100% - 1rem));
@@ -55,7 +46,6 @@
   justify-content: end;
   gap: 0.5rem;
 }
-.fig-tools button,
 .fig-dialog button,
 .fig-dialog select {
   max-width: 100%;
@@ -66,13 +56,6 @@
   background: var(--background);
   color: var(--foreground);
 }
-.fig-tools button {
-  border-color: transparent;
-}
-.fig-tools button:last-child {
-  margin-inline-start: auto;
-  border-color: var(--input);
-}
 .fig-dialog select {
   width: 100%;
 }
@@ -80,7 +63,6 @@
 .fig-dialog select:disabled {
   opacity: 0.5;
 }
-.fig-tools button:hover,
 .fig-dialog button:not(:disabled):hover {
   background: var(--accent);
 }
@@ -89,8 +71,52 @@
   color: var(--primary-foreground);
   background: var(--primary);
 }
-.fig-tools :focus-visible,
 .fig-dialog :focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: 1px;
+}
+
+#craft-preview {
+  background: var(--muted);
+}
+.fig-preview {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 24%;
+  grid-template-rows: minmax(0, 1fr);
+  gap: 16px;
+  width: 100%;
+  height: 100%;
+  padding: 12px 16px;
+}
+.fig-preview figure {
+  display: grid;
+  grid-template-rows: 20px minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+}
+.fig-preview figcaption {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  text-align: center;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  line-height: 16px;
+}
+.fig-preview figure:first-child figcaption {
+  color: var(--foreground);
+  font-weight: 500;
+}
+.fig-preview img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+@media (max-width: 740px), (max-height: 264px) {
+  .fig-preview {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) 34%;
+    padding: 8px 12px;
+    gap: 8px;
+  }
 }

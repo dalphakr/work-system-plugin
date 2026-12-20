@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { fileActions } from "../craft-kit/menu.ts";
+import { syncEditingTools } from "./actions.ts";
 import { copyFormat, copyName, exportFormats } from "./copies.ts";
 import { withDocumentFonts } from "./document-fonts.ts";
 import { lastExport, outputName, saveKind, watchEngine } from "./outputs.ts";
@@ -11,6 +13,7 @@ import {
   asksForFonts,
   selectedFiles,
 } from "./project-files.ts";
+import { readingView, segments } from "./reading.ts";
 import {
   anchorPlace,
   clip,
@@ -209,6 +212,10 @@ function fakePage(path, others = []) {
     async execute(command, params) {
       calls.push([command, params]);
       if (command === "file.open") return { id: 7 };
+      if (command === "ui.workSystem" && params.action === "access")
+        return { readOnly: params.readOnly };
+      if (command === "ui.workSystem" && params.action === "mount")
+        return { linked: params.doc };
       if (command === "view.switchWindows") page.shown = params.id;
       if (command === "file.closeDocument")
         page.others = page.others.filter((doc) => doc.id !== params.id);
@@ -431,6 +438,7 @@ test("opening shows the file alone, off File › Home", async () => {
   assert.deepEqual(page.calls, [
     ["file.open", { path: "Report.docx", data: "UEs=" }],
     ["ui.backstage", { value: false }],
+    ["ui.workSystem", { action: "mount", doc: 7 }],
   ]);
 });
 
@@ -474,7 +482,10 @@ test("the store keeps preferences once and refuses a Normal template too large",
   preferences.values.set(KEPT.config, 'units = "points"');
   const storage = new WordStorage();
   const config = "wordcraft/config.toml";
-  assert.equal(storage.getItem(config), 'units = "points"');
+  assert.equal(
+    storage.getItem(config),
+    'showDiscord = false\nquickAccessToolbar = false\nunits = "points"',
+  );
   storage.setItem(config, 'author = "Ann"\nunits = "points"');
   storage.flush();
   assert.deepEqual(preferences.writes, []);
@@ -586,4 +597,239 @@ test("printing captures only its own export without stealing Save As", async () 
     /complete/,
   );
   assert.deepEqual(await printDocument(page, 7), bytes);
+});
+
+const action = (id) => fileActions().find((item) => item.id === id);
+const requests = (page) =>
+  page.calls
+    .filter(([command]) => command === "ui.workSystem")
+    .map(([, params]) => params);
+
+test("the host dispatches each document action only to its linked editor", async () => {
+  const page = fakePage("Report.docx");
+  await wordcraft.open(page, "Report.docx", "");
+  assert.equal(action("track").disabled, true);
+  wordcraft.readOnly(false);
+  await settle();
+  const menu = fileActions();
+  const primary = menu.filter((item) => item.placement === "toolbar");
+  assert.deepEqual(
+    [...new Set(primary.map((item) => item.menu ?? item.id))],
+    ["undo", "redo", "Insert", "Format", "Review"],
+  );
+  assert.equal(new Set(menu.map(({ id }) => id)).size, menu.length);
+  assert.equal(menu.filter((item) => item.group === "export").length, 14);
+  assert.equal(
+    menu.some((item) => item.menu === "Tools"),
+    false,
+  );
+  assert.ok(
+    menu.every(
+      (item) =>
+        !["Print…", "Save now", "Open in", "Save a copy…"].includes(item.label),
+    ),
+  );
+  const commands = menu.filter((item) => item.group !== "export");
+  for (const item of commands) await item.run();
+  assert.deepEqual(
+    requests(page).slice(2),
+    commands.map(({ id }) => ({ action: id, doc: 7 })),
+  );
+  const previous = action("accept-all");
+  const before = requests(page).length;
+  page.shown = 9;
+  await previous.run();
+  page.shown = 7;
+  const inspect = page.uiInspect;
+  page.uiInspect = async () => ({ ...(await inspect()), dialogs: ["font"] });
+  await previous.run();
+  page.uiInspect = inspect;
+  await wordcraft.open(fakePage("Report.docx"), "Report.docx", "");
+  await previous.run();
+  assert.equal(requests(page).length, before);
+});
+
+test("revoking access while checking the active document cancels queued edits", async () => {
+  const page = fakePage("Review.docx");
+  await wordcraft.open(page, "Review.docx", "");
+  wordcraft.readOnly(false);
+  await settle();
+  const command = action("reject-all");
+  assert.equal(command.disabled, false);
+  const pending = command.run();
+  wordcraft.readOnly(true);
+  await pending;
+  await command.run();
+  assert.equal(action("reject-all").disabled, true);
+  assert.equal(action("export-docx").disabled, undefined);
+  await action("find").run();
+  assert.equal(requests(page).at(-1).action, "find");
+  assert.equal(
+    requests(page).some(({ action }) => action === "reject-all"),
+    false,
+  );
+});
+
+test("export uses the inspected page and the two Word XML codecs never write the source", async () => {
+  const page = fakePage("Report.docx");
+  await wordcraft.open(page, "Report.docx", "");
+  const outputs = [];
+  page.request = async (_method, { command, params, doc }) => {
+    assert.equal(doc, 7);
+    if (command === "document.layout") return { caret: { page: 2 } };
+    outputs.push({ command, params });
+    post(params.path, false);
+    return {};
+  };
+  for (const id of [
+    "export-png",
+    "export-flatopc",
+    "export-wordml2003",
+    "export-docx",
+  ])
+    await action(id).run();
+  assert.deepEqual(outputs, [
+    { command: "file.exportPng", params: { path: "Report.png", page: 3 } },
+    {
+      command: "file.saveAs",
+      params: { path: "Report.xml", format: "flatopc", copy: true },
+    },
+    {
+      command: "file.saveAs",
+      params: { path: "Report.xml", format: "wordml2003", copy: true },
+    },
+    {
+      command: "file.saveAs",
+      params: { path: "Report copy.docx", copy: true },
+    },
+  ]);
+});
+
+test("inline reading preserves UTF-8 run positions and refuses incomplete or hidden content", () => {
+  const text = "서울🍂 June";
+  assert.deepEqual(
+    segments(text, [{ start: 11, end: 15, props: { bold: true } }]),
+    [{ text: "서울🍂 " }, { text: "June", bold: true }],
+  );
+  assert.equal(
+    segments(text, [{ start: 0, end: 6, props: { hidden: true } }]),
+    null,
+  );
+  assert.equal(segments(text, [{ start: 0, end: 16, props: {} }]), null);
+  assert.equal(
+    readingView({
+      trackChanges: true,
+      blocks: [{ type: "paragraph", style: "Normal", text }],
+    }),
+    undefined,
+  );
+  assert.equal(
+    readingView({
+      trackChanges: false,
+      blocks: [{ type: "paragraph", style: "Normal", text, objects: [{}] }],
+    }),
+    undefined,
+  );
+});
+
+test("preview unregisters commands, reads real content and sends no editing requests", async () => {
+  const page = fakePage("Report.docx");
+  await wordcraft.open(page, "Report.docx", "");
+  const previous = action("track");
+  wordcraft.readOnly(false);
+  await settle();
+  const saved = globalThis.document;
+  class Element {
+    constructor(tag) {
+      this.tag = tag;
+      this.style = {};
+      this.children = [];
+    }
+    append(child) {
+      this.children.push(child);
+    }
+    set textContent(value) {
+      this.text = value;
+    }
+    get textContent() {
+      return (
+        this.text ?? this.children.map((item) => item.textContent).join("")
+      );
+    }
+  }
+  try {
+    globalThis.document = { createElement: (tag) => new Element(tag) };
+    await wordcraft.ready(page, { preview: true });
+    await wordcraft.open(page, "Report.docx", "");
+    await previous.run();
+    assert.deepEqual(fileActions(), []);
+    page.request = async (_method, { command, doc }) => {
+      assert.equal(command, "document.inspect");
+      assert.equal(doc, 7);
+      return {
+        trackChanges: false,
+        blocks: [
+          { type: "paragraph", style: "Title", text: "서울 캠페인 June" },
+          { type: "paragraph", style: "Normal", text: "<img src=foo>" },
+        ],
+      };
+    };
+    const output = await wordcraft.preview({
+      name: "Report.docx",
+      signal: new AbortController().signal,
+      engine: async () => page,
+    });
+    assert.deepEqual(
+      output.children.map((item) => item.tag),
+      ["h1", "p"],
+    );
+    assert.equal(output.textContent, "서울 캠페인 June<img src=foo>");
+    assert.equal(
+      requests(page).some(({ action }) => action === "track"),
+      false,
+    );
+  } finally {
+    globalThis.document = saved;
+    wordcraft.query({ preview: false });
+  }
+});
+
+test("the expanded native tools replace the compact menus until Close tools", async () => {
+  const page = fakePage("Campaign.docx");
+  const execute = page.execute;
+  page.execute = async (command, params) => {
+    if (
+      command === "ui.workSystem" &&
+      ["insert-tools", "review-tools", "tools"].includes(params.action)
+    )
+      return { expanded: true };
+    return execute(command, params);
+  };
+  await wordcraft.open(page, "Campaign.docx", "");
+  wordcraft.readOnly(false);
+  await settle();
+  for (const id of ["insert-tools", "review-tools", "tools"]) {
+    assert.ok(action(id));
+    await action(id).run();
+    assert.deepEqual(
+      fileActions()
+        .filter((item) => item.placement === "toolbar")
+        .map((item) => item.id),
+      ["undo", "redo"],
+    );
+    assert.equal(action("tools"), undefined);
+    assert.ok(action("export-pdf"));
+    assert.ok(action("find"));
+    syncEditingTools(page, 6, true);
+    assert.equal(action("tools"), undefined);
+    syncEditingTools(page, 7, true);
+    assert.ok(action("table"));
+    assert.ok(action("font"));
+    assert.ok(action("track"));
+  }
+  syncEditingTools(page, 7, false);
+  assert.equal(action("table"), undefined);
+  wordcraft.readOnly(true);
+  assert.equal(action("table").disabled, true);
+  assert.equal(action("find").disabled, false);
 });

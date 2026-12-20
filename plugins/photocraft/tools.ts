@@ -1,4 +1,6 @@
 import type { CraftWorkspace } from "@work-system/craft-plugin-kit/types";
+import { type FileAction, setFileActions } from "../craft-kit/menu.ts";
+import { commandItems, layerSources } from "./commands.ts";
 import {
   type Embedded,
   images,
@@ -16,7 +18,10 @@ import {
 
 type Actions = {
   exportCopy: (format: Output) => Promise<void>;
-  place: (picked: Picked, replace: boolean) => Promise<void>;
+  place: (picked: Picked, replace: boolean, target?: string) => Promise<void>;
+  command: (id: string) => void;
+  selection: () => string;
+  access: (editable: boolean, sources: string) => void;
   cancel: () => void;
 };
 
@@ -57,19 +62,18 @@ function panel(title: string, accept: string) {
 }
 
 export class FileTools {
-  private readonly bar = document.createElement("div");
-  private readonly exportButton = button("Export copy…", () =>
-    this.exportDialog(),
-  );
-  private readonly add = button("Place image…", () => this.choose());
-  private readonly prompt = document.createElement("span");
-  private readonly cancel = button("Cancel", () => this.actions.cancel());
+  private unregister?: () => void;
+  private placing = false;
+  private exporting = false;
+  private nested = false;
   private panel?: HTMLDialogElement;
   private active = true;
   private editable = false;
   private records: Recent[] = [];
   private refs: Reference[] = [];
   private revision = 0;
+  private available = new Set<string>();
+  private lastSources?: string;
   private loading?: Promise<void>;
   private readonly refreshOnFocus = () => {
     if (this.active && this.editable && !document.hidden && !this.panel?.open)
@@ -83,12 +87,7 @@ export class FileTools {
     private readonly embedded: () => Embedded[],
     private readonly actions: Actions,
   ) {
-    this.bar.className = "photo-tools";
-    this.prompt.role = "status";
-    this.prompt.hidden = this.cancel.hidden = true;
-    this.add.hidden = true;
-    this.bar.append(this.prompt, this.cancel, this.add, this.exportButton);
-    document.getElementById("craft-stage")?.before(this.bar);
+    this.updateMenu();
     window.addEventListener("focus", this.refreshOnFocus);
     document.addEventListener("visibilitychange", this.refreshOnFocus);
   }
@@ -96,7 +95,7 @@ export class FileTools {
   dispose() {
     this.active = false;
     this.panel?.close();
-    this.bar.remove();
+    this.unregister?.();
     window.removeEventListener("focus", this.refreshOnFocus);
     document.removeEventListener("visibilitychange", this.refreshOnFocus);
   }
@@ -104,23 +103,136 @@ export class FileTools {
   allowEditing(active: boolean) {
     if (this.editable === active) return;
     this.editable = active;
-    this.add.hidden = !active;
+    this.available.clear();
+    this.lastSources = undefined;
+    this.syncSources();
+    this.placing = false;
     if (active) void this.refresh();
     else {
       this.revision++;
       this.panel?.close();
-      this.prompt.hidden = this.cancel.hidden = true;
       this.refs = [];
     }
+    this.updateMenu();
   }
 
   placement(name?: string) {
-    this.prompt.hidden = this.cancel.hidden = !name;
-    this.add.hidden = !this.editable || !!name;
-    this.exportButton.hidden = !!name;
-    this.prompt.textContent = name
-      ? `Click the image to place ${name}, then press Enter.`
-      : "";
+    if (!this.active || this.placing === !!name) return;
+    this.placing = !!name;
+    this.updateMenu();
+    if (name)
+      this.api.notice(`Click the image to place ${name}, then press Enter.`);
+  }
+
+  child(active: boolean) {
+    this.nested = active;
+    if (active) this.panel?.close();
+    this.updateMenu();
+  }
+
+  enabled(value: string) {
+    if (!this.active || !this.editable) return;
+    this.available = new Set(value.split(" ").filter(Boolean));
+    this.updateMenu();
+  }
+
+  replace(target: string) {
+    if (target && this.actions.selection() === target) this.choose(target);
+  }
+
+  syncSources() {
+    if (!this.active) return;
+    const sources = JSON.stringify(
+      this.editable
+        ? layerSources(this.embedded(), this.records, this.refs)
+        : [],
+    );
+    if (sources === this.lastSources) return;
+    this.lastSources = sources;
+    this.actions.access(this.editable, sources);
+  }
+
+  private updateMenu() {
+    if (!this.active) return;
+    const items: FileAction[] = [];
+    if (this.placing) {
+      items.push({
+        id: "cancel-placement",
+        label: "Cancel placement",
+        icon: "cancel",
+        run: () => {
+          if (this.active && this.placing) this.actions.cancel();
+        },
+      });
+    } else {
+      if (this.editable) {
+        const commands = commandItems(this.available, (id) => {
+          if (
+            !this.active ||
+            !this.editable ||
+            this.placing ||
+            this.exporting ||
+            this.panel?.open ||
+            !this.available.has(id)
+          )
+            return;
+          this.actions.command(id);
+        });
+        if (this.exporting) for (const item of commands) item.disabled = true;
+        items.push(...commands.filter((item) => item.placement === "toolbar"));
+        items.push({
+          id: "place-image",
+          label: "Place image…",
+          placement: "toolbar",
+          icon: "image",
+          disabled: this.exporting || this.nested,
+          run: () => this.choose(),
+        });
+        items.push(...commands.filter((item) => !item.placement));
+      }
+      const formats: [Output, string][] = [
+        ["png", "PNG with alpha (.png)"],
+        ["jpg", "JPEG on white (.jpg)"],
+      ];
+      if (this.native) formats.push(["pcraft", "Layered copy (.pcraft)"]);
+      for (const [format, label] of formats) {
+        items.push({
+          id: `export-${format}`,
+          label,
+          group: "export",
+          icon: format === "pcraft" ? "file" : "image",
+          disabled: this.exporting || this.nested,
+          run: () => this.export(format),
+        });
+      }
+    }
+    this.unregister = setFileActions("photocraft", items);
+  }
+
+  private async export(format: Output) {
+    if (
+      !this.active ||
+      this.nested ||
+      this.exporting ||
+      this.placing ||
+      this.panel?.open
+    )
+      return;
+    this.exporting = true;
+    this.updateMenu();
+    try {
+      await this.actions.exportCopy(format);
+    } catch (error) {
+      if (this.active)
+        this.api.notice(
+          error instanceof Error
+            ? error.message
+            : "Couldn’t export this image.",
+        );
+    } finally {
+      this.exporting = false;
+      this.updateMenu();
+    }
   }
 
   private refresh() {
@@ -131,14 +243,12 @@ export class FileTools {
         if (!this.active || !this.editable || id !== this.revision) return;
         this.records = links;
         this.refs = accessible;
-        const changed = accessible.filter((r) => r.changed).length;
-        this.add.textContent = changed
-          ? `Project images (${changed} updated)…`
-          : "Place image…";
+        this.syncSources();
       })
       .catch(() => {
+        if (!this.active || !this.editable || id !== this.revision) return;
         this.refs = [];
-        this.add.textContent = "Place image…";
+        this.syncSources();
       })
       .finally(() => {
         this.loading = undefined;
@@ -150,58 +260,28 @@ export class FileTools {
     this.revision++;
     const { next, write } = rememberImage(this.api, this.records, reference);
     this.records = next;
-    this.add.textContent = "Place image…";
-    void write.catch(() =>
-      this.api.notice("Couldn’t remember the project image on this device."),
+    this.refs = this.refs.filter(
+      (ref) => ref.item.resourceUri !== reference.uri,
     );
+    this.syncSources();
+    void write
+      .then(() => this.refresh())
+      .catch(() =>
+        this.api.notice("Couldn’t remember the project image on this device."),
+      );
   }
 
-  private exportDialog() {
-    if (this.panel?.open) return;
-    const { dialog, body, note, confirm } = panel("Export a copy", "Export");
-    this.panel = dialog;
-    const format = select("Format");
-    if (this.native)
-      format.add(new Option("PhotoCraft · editable layers", "pcraft"));
-    format.add(new Option("PNG · transparency", "png"));
-    format.add(new Option("JPEG · white background", "jpg"));
-    const last = this.api.preferences.getItem("photocraft.exportFormat");
-    if (last && Array.from(format.options).some((o) => o.value === last))
-      format.value = last;
-    body.append(field("Format", format));
-    const update = () => {
-      note.textContent =
-        format.value === "pcraft"
-          ? "Preserve layers and embedded Smart Objects."
-          : format.value === "jpg"
-            ? "Flatten the image on white at 92% quality."
-            : "Flatten visible layers and preserve transparency.";
-    };
-    update();
-    format.onchange = update;
-    confirm.onclick = () => {
-      const choice = format.value;
-      if (choice !== "pcraft" && choice !== "png" && choice !== "jpg") return;
-      dialog.close();
-      this.exportButton.disabled = true;
-      void this.actions
-        .exportCopy(choice)
-        .catch((error) =>
-          this.api.notice(
-            error instanceof Error
-              ? error.message
-              : "Couldn’t export this image.",
-          ),
-        )
-        .finally(() => {
-          this.exportButton.disabled = false;
-        });
-    };
-    dialog.showModal();
-  }
-
-  private choose() {
-    if (!this.editable || this.panel?.open) return;
+  private choose(requestedLayer?: string) {
+    if (
+      !this.active ||
+      !this.editable ||
+      this.nested ||
+      this.placing ||
+      this.exporting ||
+      this.panel?.open
+    )
+      return;
+    const selected = requestedLayer ?? this.actions.selection();
     const { dialog, body, note, confirm } = panel(
       "Project image",
       "Place image",
@@ -211,7 +291,9 @@ export class FileTools {
     const file = select("Project file");
     const action = select("Action");
     action.add(new Option("Place as a new Smart Object", "place"));
-    action.add(new Option("Replace selected Smart Object", "replace"));
+    if (selected)
+      action.add(new Option("Replace selected Smart Object", "replace"));
+    if (requestedLayer) action.value = "replace";
     const describeAction = () => {
       confirm.textContent =
         action.value === "replace" ? "Replace selected" : "Place image";
@@ -272,7 +354,7 @@ export class FileTools {
         const picked = await readImage(this.api, item);
         if (!this.active || !this.editable || !dialog.open) return;
         dialog.close();
-        await this.actions.place(picked, replace);
+        await this.actions.place(picked, replace, selected);
       } catch (error) {
         if (!this.active || !this.editable) return;
         if (dialog.open) {

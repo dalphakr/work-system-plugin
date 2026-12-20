@@ -1,12 +1,20 @@
 # WordCraft for Work System
 
-Write a proposal, review a teammate’s edits and export a PDF from the same project tab. WordCraft 0.3.0 uses the [WordCraft 0.21.0 web engine](https://github.com/storytold/wordcraft/releases/tag/v0.21.0) from [ArtCraft](https://getartcraft.com/). The editor and its fonts run locally in the plugin screen.
+Write a proposal, review a teammate’s edits and export a PDF from the same project tab. WordCraft 0.3.1 uses an embedded version of the [WordCraft 0.21.0 web engine](https://github.com/storytold/wordcraft/releases/tag/v0.21.0) from [ArtCraft](https://getartcraft.com/). The editor and its fonts run locally in the plugin screen.
 
 ## Install and open
 
 1. Go to **Custom Apps → Browse plugins** and search for **WordCraft** or `.docx`. Choose **Install**, review the package and select **Add**. For manual installation, select the unopened [wordcraft.zip](https://github.com/dalphakr/work-system-plugin/releases/latest/download/wordcraft.zip) under **Custom Apps → + → Add plugin… → Package**.
 2. Open WordCraft to browse documents or use **Open with → WordCraft** on a project file. Working with project assets and separate outputs requires [file workspace support](https://github.com/dalphakr/work-system/pull/14) in the client and server.
 3. Edit text, apply styles, insert tables and images or review tracked changes. Work System saves edits to the linked file when you have write access. If another copy changes, resolve the conflict before continuing.
+
+## Editing and review
+
+Use **Undo**, **Redo**, **Insert**, **Format** and **Review** in the Work System header. Narrow panes move actions into **⋮ → Tools**. Select text to see formatting controls. Select a picture, a chart or a table to open tools for that object.
+
+Choose **⋮ → Tools → All editing tools** for the complete ribbon, including drawing, layout, references, mail merge and developer controls. While the ribbon is open it replaces the three editing menus. **Close tools** restores those menus. **Search commands…** looks up editing commands. **Find and replace** searches the document.
+
+**Review → Document comments** shows comments stored in the document. The file header’s comment button opens Work System discussions. Tracked changes stay in the document.
 
 ## Files and output
 
@@ -17,9 +25,9 @@ Write a proposal, review a teammate’s edits and export a PDF from the same pro
 | Share a rendered document | PDF or a PNG of the current page |
 | Export a separate editable copy | Word, Word XML, OpenDocument, RTF, HTML, Markdown, LaTeX or plain text |
 
-Use **File → Export** to choose a format. Work System asks where the result should go. **Save to project** creates a new file in a writable local checkout. Choose **Download** for a different location, an unsupported project format or a large output. A canceled export leaves the original in place. Open the resulting copy separately to work on it.
+Use **⋮ → Export** to choose a format. Work System asks where the result should go. **Save to project** creates a new file in a writable local checkout. Choose **Download** for a different location, an unsupported project format or a large output. A canceled export leaves the original in place. Open the resulting copy separately to work on it.
 
-**Save a copy** at the top of the tab copies the saved project file. **File → Save As** inside the editor can choose another format. New documents and separate outputs do not replace the file linked to the tab. Edits made to the linked original still follow normal autosave. Attachment previews and past revisions are read-only.
+**⋮ → Save a copy** copies the saved project file. Choose **Export** for a different format, including a Word template or the current page as a PNG. New documents and separate outputs do not replace the file linked to the tab. Edits made to the linked original still follow normal autosave. Attachment previews and past revisions are read-only.
 
 A conversion can change pagination, fonts, macros and format-specific features. Keep the original when fidelity matters. A macro-enabled extension describes the file format and does not imply VBA execution.
 
@@ -35,6 +43,6 @@ Choose **Print…** or press **⌘P** to print the linked document with its page
 
 Work System comments can point to selected text. A changed or removed passage can make the original quote outdated. The Agent can use the current selection and its surrounding text as context. The optional [WordCraft skill](skills/wordcraft/SKILL.md) uses a separate CLI. On first use its Node launcher downloads the pinned release for macOS or Linux on x86-64 or arm64 and verifies the archive digest.
 
-Follow the [repository setup](../../CONTRIBUTING.md#test-your-plugin), then run `pnpm run check` and `pnpm run pack` in this folder. The output is `build/wordcraft.zip`. For a round trip, edit a paragraph, reopen the project document and export it as PDF. Check the text in another viewer and confirm exporting left the linked file intact.
+Follow the [repository setup](../../CONTRIBUTING.md#test-your-plugin) and the [engine build instructions](../craft-kit/engine-build.md) for the included engine.patch, then run `pnpm run check` and `pnpm run pack` in this folder. The output is `build/wordcraft.zip`. For a round trip, edit a paragraph, reopen the project document and export it as PDF. Check the text in another viewer and confirm exporting left the linked file intact.
 
 The integration follows the [repository license](../../LICENSE). The [upstream engine](https://github.com/storytold/wordcraft/tree/v0.21.0) retains its MIT or Apache-2.0 terms. The package includes upstream notices, font licenses and source information in `licenses/`. Report issues with the plugin and host versions in the [issue tracker](https://github.com/dalphakr/work-system-plugin/issues).

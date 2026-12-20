@@ -1,12 +1,16 @@
 import type {
   CraftAdapter,
+  CraftComment,
   CraftPage,
   CraftPlace,
 } from "@work-system/craft-plugin-kit/types";
 import { z } from "zod";
+import { setFileActions } from "../craft-kit/menu.ts";
+import { pdfActions } from "./actions.ts";
 import { OutputQueue, workspace } from "./output.ts";
 import { PdfPreferences } from "./preferences.ts";
 import { printPdf } from "./print.ts";
+import { PdfThreads } from "./threads.ts";
 
 // PdfCraft 0.23.2 exposes ui.state through docInspect, and ui.command through
 // execute. Page numbers are physical and one-based, including in ui.set.
@@ -21,6 +25,7 @@ const documentInfo = z.object({
 });
 const stateSchema = z.object({
   documents: z.array(documentInfo),
+  disabled_commands: z.array(z.string()).optional(),
   active: z
     .object({
       doc: id,
@@ -55,7 +60,11 @@ const place = z.strictObject({
 });
 const commands = z.object({
   commands: z.array(
-    z.object({ id: z.string(), shortcut: z.string().nullish() }),
+    z.object({
+      id: z.string(),
+      enabled: z.boolean().optional(),
+      shortcut: z.string().nullish(),
+    }),
   ),
 });
 const message = z.object({
@@ -63,6 +72,7 @@ const message = z.object({
   bytes: z.instanceof(ArrayBuffer),
   saveAs: z.boolean(),
   export: z.boolean().optional(),
+  id: z.string().optional(),
 });
 
 const stateOf = async (page: CraftPage) => {
@@ -84,6 +94,7 @@ export function checkedSave(detail: unknown, name: string) {
     saved.name !== name ||
     saved.saveAs ||
     saved.export ||
+    saved.id !== undefined ||
     !pdfHeader(saved.bytes) ||
     !new TextDecoder().decode(saved.bytes.slice(-1024)).includes("%%EOF")
   )
@@ -159,6 +170,7 @@ function blocked(s: State) {
 // before letting the kit count those bytes as the source's saved state.
 class Bridge {
   source?: Source;
+  readonly threads: PdfThreads;
   private capture?: { result?: unknown; duplicate?: boolean };
   private forwarding?: Event;
   private deferClean = false;
@@ -169,6 +181,11 @@ class Bridge {
   private lastOutput?: Promise<boolean>;
   private explicit?: Promise<boolean>;
   private unavailable?: string;
+  private unregister?: () => void;
+  private invoking = false;
+  private revision = 0;
+  private menuKey = "";
+  private refreshTicket = 0;
   private readonly outputs = new OutputQueue(
     () => !!this.source && !this.preview && !this.protectedView,
   );
@@ -178,6 +195,7 @@ class Bridge {
     readonly preview: boolean,
     private readonly page: CraftPage,
   ) {
+    this.threads = new PdfThreads(canvas, page);
     canvas.addEventListener(
       "pdfcraft:save",
       (event) => {
@@ -189,6 +207,36 @@ class Bridge {
         const detail = message.safeParse((event as CustomEvent).detail);
         if (!detail.success) return;
         const output = detail.data;
+        if (output.id === "pdf-xfdf") {
+          // XFDF is a new file, independent of the document save handshake.
+          if (
+            output.saveAs &&
+            /\.xfdf$/i.test(output.name) &&
+            output.bytes.byteLength
+          ) {
+            void this.outputs.deliver({
+              name: output.name,
+              bytes: output.bytes,
+              mime: "application/vnd.adobe.xfdf",
+            });
+          }
+          return;
+        }
+        if (output.id !== undefined) {
+          // Distinct ids prevent derived PDFs from detaching the source, even
+          // when they share its name or arrive during a conditional write.
+          const extraction = /^pdf-extract-\d+-\d+$/.test(output.id);
+          if (
+            (extraction || output.id === "pdf-output") &&
+            output.saveAs &&
+            pdfHeader(output.bytes)
+          ) {
+            const job = this.outputs.deliver(output);
+            if (extraction)
+              void this.confirmExtraction(this.source, output.id, job);
+          }
+          return;
+        }
         if (output.export || !/\.pdf$/i.test(output.name)) {
           if (!this.capture && (output.export || output.saveAs))
             void this.outputs.deliver(output);
@@ -202,8 +250,10 @@ class Bridge {
           // example after applying redactions. A timer cannot open a picker.
           if (output.saveAs || output.name !== this.source.name) {
             this.detached = true;
+            this.threads.clear();
+            this.updateActions();
             workspace()?.notice(
-              "This PDF needs a separate file. Choose Save As to select its destination.",
+              "This PDF needs a separate file. Choose Export → PDF to select its destination.",
             );
           }
           return;
@@ -235,6 +285,30 @@ class Bridge {
     );
   }
 
+  private async confirmExtraction(
+    source: Source,
+    extraction: string,
+    job: Promise<boolean>,
+  ) {
+    const saved = await job;
+    if (
+      mounted?.connection !== this ||
+      source !== this.source ||
+      this.protectedView ||
+      this.preview
+    )
+      return;
+    try {
+      await this.page.request("ui.workspace", { extraction, saved });
+      await this.refresh();
+    } catch {
+      if (saved && source === this.source)
+        workspace()?.notice(
+          "The PDF changed. Check the original pages before continuing.",
+        );
+    }
+  }
+
   // The editor's Save sets saveAs:false even on newly created documents.
   // Resolve the document id after the synchronous event, outside wasm.
   private async routePdf(output: z.output<typeof message>, source: Source) {
@@ -256,7 +330,7 @@ class Bridge {
       this.deferClean = false;
       if (!linked(state, source))
         workspace()?.notice(
-          "Close the other PdfCraft tabs to save the linked PDF.",
+          "Save and close the separate PDFs before saving the original.",
         );
       return false;
     }
@@ -270,7 +344,11 @@ class Bridge {
     if (!output.saveAs && active?.name !== output.name) return false;
     // Save As changes the editor's own clean baseline. It cannot acquire a
     // new project URI. Continue saving this tab as independent copies.
-    if (original && output.saveAs) this.detached = true;
+    if (original && output.saveAs) {
+      this.detached = true;
+      this.threads.clear();
+      this.updateActions();
+    }
     this.unconfirmed = true;
     const done = await this.outputs.deliver(output);
     if (!done || this.source !== source || this.protectedView) return false;
@@ -333,7 +411,7 @@ class Bridge {
     if (state.active?.doc === source.doc && !this.detached) {
       if (this.unconfirmed) {
         workspace()?.notice(
-          "Return to the unsaved PdfCraft tab and save it before saving the original.",
+          "Save the separate PDF before saving the original.",
         );
         return false;
       }
@@ -357,7 +435,169 @@ class Bridge {
     }
   }
 
+  clearActions() {
+    ++this.revision;
+    this.unregister?.();
+    this.unregister = undefined;
+    this.menuKey = "";
+  }
+
+  updateActions() {
+    this.clearActions();
+    void this.refresh();
+  }
+
+  async refresh() {
+    const source = this.source;
+    if (!source || this.preview || mounted?.connection !== this) return;
+    const rev = this.revision;
+    const ticket = ++this.refreshTicket;
+    try {
+      const state = await stateOf(this.page);
+      if (
+        source !== this.source ||
+        mounted?.connection !== this ||
+        rev !== this.revision ||
+        this.refreshTicket !== ticket
+      )
+        return;
+      this.explainNativeAction(state.notice);
+      this.publish(state, source);
+    } catch {
+      // An unavailable frame must not keep serving the previous document's menu.
+      if (rev === this.revision && ticket === this.refreshTicket)
+        this.clearActions();
+    }
+  }
+
+  private publish(state: State, source: Source) {
+    const view = state.active;
+    const target = state.documents.find((d) => d.active && view?.doc === d.doc);
+    if (
+      !view ||
+      !target ||
+      !state.documents.some(
+        (d) => d.doc === source.doc && d.name === source.name,
+      )
+    ) {
+      this.clearActions();
+      return;
+    }
+    const width = this.canvas.clientWidth || 0;
+    const writable = !this.protectedView;
+    const key = JSON.stringify([
+      target.doc,
+      target.pages,
+      view.page,
+      view.selected_pages,
+      view.selected_comment,
+      view.zoom_percent,
+      width > 600,
+      width >= 900,
+      writable,
+      state.disabled_commands,
+    ]);
+    if (key === this.menuKey) return;
+    this.menuKey = key;
+    const revision = ++this.revision;
+    const current = () =>
+      mounted?.connection === this &&
+      this.source === source &&
+      !this.preview &&
+      revision === this.revision &&
+      writable === !this.protectedView;
+    const invoke = async (command: string) => {
+      if (
+        !current() ||
+        this.invoking ||
+        this.capture ||
+        this.delivering ||
+        this.explicit
+      )
+        return;
+      this.invoking = true;
+      try {
+        const latest = await stateOf(this.page);
+        if (!current() || this.capture || this.delivering || this.explicit)
+          return;
+        if (
+          blocked(latest) ||
+          latest.active?.doc !== target.doc ||
+          latest.active.page !== view.page ||
+          latest.documents.find((d) => d.active)?.pages !== target.pages ||
+          JSON.stringify(latest.active.selected_pages) !==
+            JSON.stringify(view.selected_pages) ||
+          JSON.stringify(latest.active.selected_comment) !==
+            JSON.stringify(view.selected_comment) ||
+          latest.disabled_commands?.includes(command) ||
+          !latest.documents.some(
+            (d) => d.doc === source.doc && d.name === source.name,
+          )
+        ) {
+          workspace()?.notice(
+            "The PDF changed or is busy. Return to the page and try again.",
+          );
+          return;
+        }
+        this.canvas.focus?.({ preventScroll: true });
+        await this.page.request("ui.workspace", {
+          id: command,
+          doc: target.doc,
+        });
+      } catch {
+        if (current())
+          workspace()?.notice("Couldn’t run this command on the current PDF.");
+      } finally {
+        this.invoking = false;
+        await this.refresh();
+      }
+    };
+    this.unregister = setFileActions(
+      "pdfcraft",
+      pdfActions({
+        page: view.page,
+        pages: target.pages,
+        zoom: view.zoom_percent,
+        width,
+        writable,
+        disabled: new Set(state.disabled_commands),
+        invoke,
+      }),
+    );
+  }
+
+  comments(
+    places: CraftComment[],
+    open: Parameters<NonNullable<CraftAdapter["comments"]>>[2],
+  ) {
+    const source = this.source;
+    const uri = workspace()?.resourceUri;
+    const current = () =>
+      mounted?.connection === this &&
+      this.source === source &&
+      !this.detached &&
+      !this.preview &&
+      !this.protectedView &&
+      uri === workspace()?.resourceUri;
+    if (!source || !current() || !places.length) {
+      this.threads.clear();
+      return;
+    }
+    this.threads.replace(
+      source.doc,
+      places.flatMap(({ id, author, data }) => {
+        // The engine checks the current page count and /Annots slot on every pass.
+        const location = targetFor(data, 0xffffffff);
+        return location ? [{ id, author, ...location }] : [];
+      }),
+      open,
+      current,
+    );
+  }
+
   async open(page: CraftPage, name: string, base64: string) {
+    this.threads.clear();
+    this.clearActions();
     if (!/\.pdf$/i.test(name)) throw new Error("Choose a PDF file.");
     const raw = atob(base64);
     const bytes = new Uint8Array(raw.length);
@@ -433,19 +673,15 @@ class Bridge {
         const source = { doc: s.active.doc, name, snapshot: bytes };
         if (!linked(s, source))
           throw new Error("PdfCraft opened a different document.");
-        this.source = source;
-        if (this.preview) {
-          await set(page, "mode", "read");
-          await set(page, "left", "closed");
-          await set(page, "panel", "none");
-          await page.execute("view.fit_one_page", {});
-        } else if (
-          this.canvas.clientWidth > 0 &&
-          this.canvas.clientWidth < 760
-        ) {
-          // Leave room for the document in a narrow host frame.
-          await set(page, "left", "closed");
+        if (!this.preview) {
+          await page.request("ui.workspace", {
+            id: "bind",
+            doc: source.doc,
+            writable: !this.protectedView,
+          });
         }
+        this.source = source;
+        await this.refresh();
         return;
       }
       if (s.notice && s.notice !== old.notice)
@@ -562,6 +798,12 @@ export const pdfcraft: CraftAdapter = {
   title: "PdfCraft",
   emptyTitle: "No PDFs yet",
   formats: { pdf: { save: "app" } },
+  async preview({ name, bytes, signal }) {
+    signal.throwIfAborted();
+    if (!/\.pdf$/i.test(name) || !pdfHeader(bytes.slice(0, 1024).buffer))
+      throw new Error("This file cannot be previewed as a PDF.");
+    return bytes;
+  },
   query({ author, preview }) {
     globalThis.__pdfcraftSettings = new PdfPreferences(
       preview ? undefined : workspace()?.preferences,
@@ -577,17 +819,9 @@ export const pdfcraft: CraftAdapter = {
       throw new Error("Missing PdfCraft canvas.");
     const connection = new Bridge(canvas, preview, page);
     bridges.set(page, connection);
+    mounted?.connection.threads.clear();
+    mounted?.connection.clearActions();
     mounted = { page, connection };
-    if (!preview && typeof ResizeObserver !== "undefined") {
-      let narrow = canvas.clientWidth < 760;
-      new ResizeObserver(() => {
-        if (!canvas.clientWidth) return;
-        const next = canvas.clientWidth < 760;
-        if (next && !narrow && connection.source)
-          void set(page, "left", "closed").catch(() => {});
-        narrow = next;
-      }).observe(canvas);
-    }
     if (!globalThis.__pdfcraftSettings?.language)
       await set(page, "language", "en");
     if (!preview && typeof window !== "undefined" && window.addEventListener) {
@@ -595,14 +829,21 @@ export const pdfcraft: CraftAdapter = {
       const refresh = () => {
         clearTimeout(timer);
         timer = setTimeout(() => {
-          if (canvas.isConnected)
-            void stateOf(page)
-              .then((s) => connection.explainNativeAction(s.notice))
-              .catch(() => {});
-        }, 250);
+          if (canvas.isConnected) void connection.refresh();
+        }, 120);
       };
-      for (const type of ["keyup", "pointerup"])
+      for (const type of ["keyup", "pointerup", "paste", "drop"])
         window.addEventListener(type, refresh, true);
+      window.addEventListener(
+        "wheel",
+        (event) => {
+          if (event.isTrusted && (event.deltaX || event.deltaY)) refresh();
+        },
+        { passive: true, capture: true },
+      );
+      canvas.addEventListener("pdfcraft:dirty", refresh, true);
+      if (typeof ResizeObserver !== "undefined")
+        new ResizeObserver(refresh).observe(canvas);
     }
     if (preview) await set(page, "default-mode", "read");
   },
@@ -611,8 +852,18 @@ export const pdfcraft: CraftAdapter = {
     const { connection, page } = mounted;
     if (connection.protectedView === active) return;
     connection.protectedView = active;
-    if (active && connection.source && !connection.preview)
-      void set(page, "mode", "read").catch(() => {});
+    if (active) connection.threads.clear();
+    if (connection.source && !connection.preview) {
+      void page
+        .request("ui.workspace", {
+          id: "permission",
+          doc: connection.source.doc,
+          writable: !active,
+        })
+        .catch(() => {});
+      void set(page, "mode", active ? "read" : "all").catch(() => {});
+    }
+    connection.updateActions();
   },
   async theme(page, theme) {
     await set(page, "theme", theme);
@@ -678,6 +929,9 @@ export const pdfcraft: CraftAdapter = {
           : [],
       );
   },
+  comments(page, places, open) {
+    bridge(page).comments(places, open);
+  },
   async selection(page) {
     const doc = await current(page);
     return doc ? anchor(doc.view, doc.file.pages) : null;
@@ -691,6 +945,7 @@ export const pdfcraft: CraftAdapter = {
       await set(page, "select", target.pages?.join(",") ?? "");
     if (target.annotation)
       await set(page, "comment", `${target.page}:${target.annotation}`);
+    await bridge(page).refresh();
   },
   async missing(page, places) {
     const doc = await current(page);

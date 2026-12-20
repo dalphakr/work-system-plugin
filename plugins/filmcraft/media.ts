@@ -223,7 +223,7 @@ async function importSelection(
   const [entry] = added;
   if (added.length !== 1 || !entry || entry.size !== file.size) {
     notice(
-      "Couldn’t identify the replacement media. Check Link Media before saving.",
+      "Couldn’t identify the replacement media. Check Relink media before saving.",
     );
     return;
   }

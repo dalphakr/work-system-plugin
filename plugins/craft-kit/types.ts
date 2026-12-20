@@ -34,6 +34,7 @@ export type CraftDocument = {
 
 /** A place in the document a Work System comment points at. */
 export type CraftPlace = { data: Json; label: string };
+export type CraftComment = { id: string; author: string; data: Json };
 
 export type CraftContext = {
   text: string;
@@ -47,6 +48,13 @@ export type CraftContext = {
 export type BackgroundKind = "render" | "proxy";
 
 export interface CraftAdapter {
+  /** Read-only content for messages. Only request the engine if native bytes cannot be shown directly. */
+  preview?(input: {
+    name: string;
+    bytes: Uint8Array<ArrayBuffer>;
+    engine: () => Promise<CraftPage>;
+    signal: AbortSignal;
+  }): Promise<HTMLElement | Blob | Uint8Array>;
   /** Produce the current document for the host's print panel. */
   print?(page: CraftPage, name: string): Promise<Uint8Array | undefined>;
   /** Runs on a fresh engine with no access to the editing session. */
@@ -100,6 +108,12 @@ export interface CraftAdapter {
   fileShortcuts(page: CraftPage): Promise<string[]>;
   /** Whether a key edits the document; the default suits grid and canvas apps. */
   editsOnKey?(event: KeyboardEvent): boolean;
+  /** Draw only matching, current file threads. Empty on switch or loss of access. */
+  comments?(
+    page: CraftPage,
+    places: CraftComment[],
+    open: (ids: string[], x: number, y: number) => Promise<void>,
+  ): void;
   /** The selection as a comment place, or null without one. */
   selection(page: CraftPage): Promise<CraftPlace | null>;
   /** Shows a comment's place. */

@@ -1,4 +1,14 @@
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { buildCraftPlugin } from "@work-system/craft-plugin-kit/build";
+
+import fonts from "./licenses/document-fonts.json" with { type: "json" };
+
+for (const [path, digest] of Object.entries(fonts.sha256)) {
+  const bytes = await readFile(new URL(path, import.meta.url));
+  if (createHash("sha256").update(bytes).digest("hex") !== digest)
+    throw Error(`Unexpected FigCraft font: ${path}`);
+}
 
 const licenses = {
   "LICENSE-MIT": "figcraft-LICENSE-MIT.txt",
@@ -40,6 +50,14 @@ const { zip } = await buildCraftPlugin({
         ),
       ),
     );
+    for (const [name, digest] of Object.entries(fonts.notices)) {
+      const notice = files.get(name);
+      if (
+        !notice ||
+        createHash("sha256").update(notice).digest("hex") !== digest
+      )
+        throw Error(`Missing or changed font notice: ${name}`);
+    }
     for (const name of files.keys())
       if (/^OFL-[\w-]+\.txt$/.test(name)) licenses[name] = name;
   },

@@ -109,6 +109,7 @@ export class LightSession {
   private catalog?: CatalogState;
   private preferences?: Preferences;
   private switching = false;
+  private workspace = false;
   private sample?: Photo;
   private onSelect?: (index: number) => void;
   private readonly references = new Map<number, Reference>();
@@ -141,6 +142,7 @@ export class LightSession {
 
     const stats = z.object({
       storage: z.literal("memory"),
+      workSystem: z.number().optional(),
       workers: z.object({ alive: z.literal(0) }),
     });
     const [runtime, demo] = await Promise.all([
@@ -149,7 +151,20 @@ export class LightSession {
       page.execute("app.language.english"),
       page.execute("map.tileSource", { offline: true }),
     ]);
-    stats.parse(runtime);
+    this.workspace = stats.parse(runtime).workSystem === 1 && !this.preview;
+    if (this.workspace) {
+      canvas().addEventListener("lightcraft:request", (event) => {
+        if (!(event instanceof CustomEvent) || typeof event.detail !== "string")
+          return;
+        // Dispatch after the eframe pass has returned to the browser.
+        queueMicrotask(
+          () =>
+            void this.request(event.detail).catch((e) =>
+              notice(e instanceof Error ? e.message : "Couldn't change photo."),
+            ),
+        );
+      });
+    }
     if (!this.preview && this.host && window.workSystemCraft?.preferences) {
       this.preferences = new Preferences(
         page,
@@ -164,6 +179,7 @@ export class LightSession {
     this.sample = demo.find(
       (row) => row.path === null && !row.edited && row.id === 1,
     );
+    if (this.preview) return;
     window.addEventListener(
       "pointerdown",
       () => {
@@ -189,11 +205,74 @@ export class LightSession {
       window.addEventListener(type, () => this.changed(), true);
   }
 
+  private async request(text: string) {
+    const request = z
+      .object({
+        generation: z.number().int(),
+        photo: z.literal(true).optional(),
+        follow: z.number().int().positive().optional(),
+        preset: z.number().int().nonnegative().optional(),
+      })
+      .strict()
+      .parse(JSON.parse(text));
+    if (
+      request.generation !== this.document ||
+      this.opening ||
+      this.protectedView ||
+      this.switching ||
+      document.querySelector(".lightcraft-photos[open]")
+    )
+      return;
+    if (request.follow !== undefined) {
+      // Grid, filmstrip and keyboard navigation can select a previously
+      // bound virtual copy. Track its recipe without changing zoom or view.
+      for (const [index, ref] of this.references) {
+        if (ref.id !== request.follow) continue;
+        this.index = index;
+        this.onSelect?.(index);
+        this.changed();
+        return;
+      }
+    } else if (request.photo) {
+      this.choosePhoto?.();
+    } else if (
+      request.preset !== undefined &&
+      this.recipes?.items[request.preset]
+    ) {
+      this.switching = true;
+      try {
+        await this.choose(request.preset);
+      } finally {
+        this.switching = false;
+      }
+      this.changed();
+    }
+  }
+
+  private async syncWorkspace() {
+    if (!this.workspace || !(this.recipes || this.catalog)) return;
+    await this.page.execute("workSystem.document", {
+      generation: this.document,
+      name: this.name,
+      presets: this.recipes?.items.map((item) => item.name || item.id) || [],
+      index: this.index,
+      bound: this.id,
+      bindings: Array.from(this.references, ([index, ref]) => [ref.id, index]),
+      linked: this.catalog?.linkedIds || [],
+      protected: this.protectedView,
+    });
+  }
+
   protect(active: boolean) {
+    const previous = this.protectedView;
     this.protectedView =
       active || this.preview || !(this.recipes || this.catalog);
     allowExport(this.name, !this.opening && !this.protectedView);
     setProtected(this.protectedView);
+    if (previous !== this.protectedView && !this.opening)
+      void this.syncWorkspace().catch(() =>
+        notice("Couldn't refresh the photo controls."),
+      );
   }
 
   private changed() {
@@ -246,7 +325,7 @@ export class LightSession {
     this.recipes = recipes;
     this.index = 0;
     this.onSelect = undefined;
-    resetView();
+    if (!this.preview) resetView();
     const page = this.page;
     try {
       if (this.fullscreen) {
@@ -304,6 +383,7 @@ export class LightSession {
         if (!this.preview) {
           this.onSelect = recipeTools(
             page,
+            this.workspace,
             recipes.items,
             (i) => this.choose(i),
             this.choosePhoto,
@@ -312,7 +392,7 @@ export class LightSession {
         }
       } else if (this.photo) {
         await focus(page, this.catalog?.active ?? this.photo.id);
-        if (this.catalog) libraryTools(this.photo, page, this.choosePhoto);
+        if (this.catalog) libraryTools(page, this.workspace, this.choosePhoto);
         else if (!this.preview) photoTools(this.photo, page);
       }
       // The startup dialog opens during the first *drawn* UI pass, which
@@ -321,10 +401,11 @@ export class LightSession {
         page.execute("view.back"),
         page.execute("view.detail"),
       ]);
-      if (this.preview || (!recipes && !this.catalog)) {
+      if (!this.preview && !recipes && !this.catalog) {
         await page.execute("view.fullScreenPreview");
         this.fullscreen = true;
       }
+      await this.syncWorkspace();
       this.saved = (await this.snapshot()).token;
     } finally {
       this.opening = false;
@@ -351,7 +432,10 @@ export class LightSession {
         await this.choose(this.index, id);
         const preset = this.recipes.items[this.index];
         if (preset) this.catalog?.bind(preset.id, link.uri);
-      } else await focus(this.page, id);
+      } else {
+        await focus(this.page, id);
+        await this.syncWorkspace();
+      }
     } catch (error) {
       if (old !== undefined && this.document === doc)
         await focus(this.page, old);
@@ -395,6 +479,7 @@ export class LightSession {
     }
     this.index = index;
     this.onSelect?.(index);
+    if (!this.opening) await this.syncWorkspace();
     this.changed();
   }
 

@@ -174,6 +174,10 @@ export class CatalogState {
     return !this.disposed && this.io.resourceUri === this.documentUri;
   }
 
+  get linkedIds() {
+    return [...this.members.keys()];
+  }
+
   get selected() {
     return this.saved.selected;
   }

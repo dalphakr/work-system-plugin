@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { fileActions } from "../craft-kit/menu.ts";
 import { deckcraft, formats } from "./deckcraft.ts";
 import { withDocumentFonts } from "./document-font.ts";
+import { fileTools, removeTools, updateTools } from "./file-tools.ts";
 import { checkPackage } from "./package-format.ts";
 
 // Saved by the 0.20.0 web engine from a blank slide and one synthetic rounded rectangle.
@@ -64,6 +66,8 @@ function engine() {
     uiInspect: async () => screen,
     commands: async () => [
       { id: "file.save", shortcut: "Cmd+S" },
+      { id: "file.saveAs", shortcut: "Cmd+Shift+S" },
+      { id: "app.backstage", shortcut: "Alt+F" },
       { id: "file.close", shortcut: "Cmd+W" },
       { id: "app.closePresentation", shortcut: "Cmd+W" },
       { id: "app.print", shortcut: "Cmd+P" },
@@ -80,7 +84,12 @@ function engine() {
           screen.documents.pop();
           break;
         case "file.saveBytes":
-          return { data: native.toString("base64") };
+          return {
+            data:
+              params.format === "pdf"
+                ? btoa("%PDF-fixture")
+                : native.toString("base64"),
+          };
       }
     },
     async request(method, params) {
@@ -96,7 +105,7 @@ test("all screens agree on formats and only matching writers can edit", () => {
   );
   const host = manifest.extensions["work-system"];
   assert.equal(manifest.name, deckcraft.id);
-  assert.equal(manifest.version, "0.3.0");
+  assert.equal(manifest.version, "0.3.1");
   assert.deepEqual(
     host.fileTypes.map((t) => t.extension),
     Object.keys(formats),
@@ -200,13 +209,32 @@ test("host opening replaces the start deck and refuses saves after switching or 
     deckcraft.open(page, "Shape.deckcraft", office.toString("base64")),
   );
   await assert.rejects(deckcraft.save(page));
+  const previewStart = calls.length;
   await deckcraft.ready(page, { preview: true });
-  assert.deepEqual(calls.at(-1), [
-    "ui.set",
-    { ribbonCollapsed: true, notes: false, pane: null },
-  ]);
   await open();
-  assert.deepEqual(calls.at(-1), ["view.reading", {}]);
+  const input = {
+    engine: async () => page,
+    signal: new AbortController().signal,
+    name: "Shape.deckcraft",
+  };
+  assert.equal(
+    new TextDecoder().decode(await deckcraft.preview(input)),
+    "%PDF-fixture",
+  );
+  assert.deepEqual(calls.at(-1), ["file.saveBytes", { format: "pdf" }]);
+  assert.equal(
+    calls
+      .slice(previewStart)
+      .some(([id]) =>
+        ["view.tab", "view.reading", "ui.set", "app.qat"].includes(id),
+      ),
+    false,
+  );
+  assert.equal(fileActions().length, 0);
+  await assert.rejects(deckcraft.preview({ ...input, name: "Other.pptx" }));
+  await assert.rejects(
+    deckcraft.preview({ ...input, signal: AbortSignal.abort() }),
+  );
   await assert.rejects(deckcraft.save(page));
 });
 
@@ -409,4 +437,108 @@ test("printing requires PDF bytes even if the engine falls back to a native deck
     new TextEncoder().encode("%PDF-1.7"),
   );
   await assert.rejects(printSlides(page("PK...")), /render/);
+});
+
+test("the host header opens native tools, presentation and export presets on the current deck", async (t) => {
+  const { page, calls, doc } = engine();
+  let allowed = true,
+    current = true;
+  const status = {
+    undo: false,
+    redo: true,
+    slides: true,
+    master: false,
+    selected: true,
+    blocked: false,
+  };
+  const notices = [];
+  const options = {
+    page,
+    io: { notice: (text) => notices.push(text) },
+    host: {},
+    name: "Shape.pptx",
+    links: [],
+    current: () => current,
+    snapshot: async () => ({ ...status }),
+    linked: async () => current,
+    writable: async () => allowed,
+    canInsert: () => allowed,
+  };
+  t.after(removeTools);
+  await fileTools(options);
+  const items = fileActions();
+  assert.equal(new Set(items.map((a) => a.id)).size, items.length);
+  assert.deepEqual(
+    [
+      ...new Set(
+        items
+          .filter((a) => a.placement === "toolbar")
+          .map((a) => a.menu ?? a.label),
+      ),
+    ],
+    ["Undo", "Redo", "New slide", "Insert", "Present"],
+  );
+  const get = (id) => fileActions().find((a) => a.id === id);
+  assert.equal(get("undo").disabled, true);
+  assert.equal(get("redo").disabled, false);
+  assert.equal(get("reconnect-media").disabled, true);
+  assert.equal(get("forget-media").disabled, true);
+  assert.equal(get("comments").menu, "Review");
+  assert.equal(get("insert-media").menu, "Project media");
+  assert.equal(get("export-handouts").group, "export");
+  doc.selection.slide = 4;
+  for (const [id, command, params] of [
+    ["redo", "edit.redo", {}],
+    ["new-slide", "slide.new", {}],
+    ["insert-tools", "view.tab", { tab: "Insert" }],
+    ["present", "show.start", { from: 4 }],
+    ["layout", "view.tab", { tab: "Slide layout" }],
+    ["format", "view.tab", { tab: "Selection" }],
+    ["slide-master", "view.slideMaster", {}],
+    ["show-settings", "app.dialog", { id: "setupShow" }],
+    ["record", "view.tab", { tab: "Record" }],
+    ["comments", "view.pane", { pane: "comments", toggle: true }],
+    ["find-replace", "app.replace", {}],
+    ["view", "view.tab", { tab: "View" }],
+    ["properties", "app.backstage", { page: "info" }],
+    ["starter", "app.backstage", { page: "new" }],
+    ["print-options", "app.backstage", { page: "print" }],
+    [
+      "export-handouts",
+      "ui.dialog.open",
+      { id: "export", fields: { fmt: "pdf", pdfLayout: "h3" } },
+    ],
+    [
+      "export-png-all",
+      "ui.dialog.open",
+      { id: "export", fields: { fmt: "pngAll" } },
+    ],
+    [
+      "export-jpg-all",
+      "ui.dialog.open",
+      { id: "export", fields: { fmt: "jpegAll" } },
+    ],
+  ]) {
+    await get(id).run();
+    assert.deepEqual(calls.pop(), [command, params]);
+  }
+  const stale = get("new-slide");
+  allowed = false;
+  updateTools();
+  await stale.run();
+  assert.equal(get("new-slide").disabled, true);
+  assert.equal(get("export-pdf").disabled, false);
+  assert.equal(get("present").disabled, false);
+  await get("new-slide").run();
+  allowed = true;
+  status.blocked = true;
+  await stale.run();
+  assert.equal(get("present").disabled, true);
+  status.blocked = false;
+  current = false;
+  removeTools();
+  await stale.run();
+  assert.deepEqual(fileActions(), []);
+  assert.deepEqual(calls, []);
+  assert.deepEqual(notices, []);
 });

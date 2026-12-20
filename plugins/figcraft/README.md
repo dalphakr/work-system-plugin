@@ -1,6 +1,6 @@
 # FigCraft for Work System
 
-Design interfaces, build interactive prototypes and run whiteboard sessions in a Work System project. This community plugin **0.3.0** packages the official Rust/WebAssembly engine of [FigCraft](https://getartcraft.com/apps/figcraft), part of [ArtCraft](https://getartcraft.com/). It uses [Storytold’s v0.21.0 source](https://github.com/storytold/figcraft/tree/v0.21.0) and [web release](https://github.com/storytold/figcraft/releases/tag/v0.21.0). The editor, renderer and bundled fonts run locally in the plugin screen.
+Design interfaces, build interactive prototypes and run whiteboard sessions in a Work System project. This community plugin **0.3.1** adapts the Rust/WebAssembly engine of [FigCraft](https://getartcraft.com/apps/figcraft), part of [ArtCraft](https://getartcraft.com/). It uses [Storytold’s v0.21.0 source](https://github.com/storytold/figcraft/tree/v0.21.0) and [web release](https://github.com/storytold/figcraft/releases/tag/v0.21.0). The editor, renderer and bundled fonts run locally in the plugin screen.
 
 ## Install and start
 
@@ -9,6 +9,12 @@ Design interfaces, build interactive prototypes and run whiteboard sessions in a
 3. Draw a frame, add text, then try auto layout, vector networks, components, variants, reusable styles, variables and prototype flows. Work System saves changes to the linked design. Use FigCraft’s version history and branches to explore alternatives within that archive.
 
 The screen requires WebAssembly SIMD and WebGPU or WebGL 2. Use a Work System build that supports packaged WebAssembly screens, file exports and plugin storage. The editor runs inside Work System.
+
+## Design tools
+
+Choose Move, Frame, Rectangle, Pen or Text in the file header. The first four menus include related tools. In compact tabs these controls live above the canvas. Select a tool again or right-click it to see its variants. Open Layers or Design to switch panels. The zoom menu sits at the bottom right.
+
+Find **Editor commands**, **Quick actions**, the mode switcher, **Version history** and **Preferences** under **⋮ → Tools**. The editor uses a single linked file. The branch selector in Layers switches between internal branches of that archive. **Rename design** changes the embedded title. Use Work System to rename the project file.
 
 ## What opens
 
@@ -32,7 +38,7 @@ Work System checks the linked resource, revision, ETag and permission before wri
 
 ## Save and export
 
-Use **Save a copy** for the source file in its existing format. Use **Export** for an engine-generated result. **Cmd/Ctrl+Shift+S** opens Export with **FigCraft copy** selected. Work System handles the destination. Canceling the separate output leaves the original binding in place.
+Use **Save a copy** for the source file in its existing format. Use **Export** for an engine-generated result. **Cmd/Ctrl+Shift+S** sends a **FigCraft copy** to the destination picker. Work System handles the destination. Canceling the separate output leaves the original binding in place.
 
 | Goal | Export |
 | --- | --- |
@@ -47,7 +53,7 @@ Select layers to anchor a Work System comment to a page and up to 32 layers. Reo
 
 Choose **Print…** or press **⌘P** to print the active design page. To compare views, open the Work System file menu (⋮) and choose **Open in → New tab** or **Open in → Split view**. The web engine does not support Sketch or Penpot conversion. PDF is an output format here.
 
-The sandbox has no general file-system access, external plugin service, publishing, live collaboration or network library fetching. Project links refresh at the events above. There is no background file watcher. Use the Work System controls for copies and exports. FigCraft’s own internal Save As can request a change of document ownership that the host cannot confirm. An extra internal tab must be closed before saving the linked design.
+The sandbox has no general file-system access, external plugin service, publishing, live collaboration or network library fetching. Project links refresh at the events above. There is no background file watcher. Use the Work System controls for copies and exports. To edit a version separately, export a copy from Version history and open it in Work System.
 
 ## Build and verification
 
@@ -59,8 +65,8 @@ pnpm run build
 pnpm run pack
 ```
 
-The last command produces `build/figcraft.zip`. [The build](build.mjs) verifies the official web ZIP against SHA-256 `d67f3efca648206a0c986edb2a23f1fecb8cab4ec7539682abadf1acdad20be9`. It adapts the web loader and routes a limited set of browser preferences to Work System storage. Tests cover save isolation, stale edits and links, read-only behavior, comments, context and CLI release pins. Headless Chrome checks with synthetic files and a simulated host exercised the bundled engine, guarded writes, reopen, font and image linking, REST assets and separate outputs.
+The last command produces `build/figcraft.zip`. [The build](build.mjs) verifies the official web ZIP against SHA-256 `d67f3efca648206a0c986edb2a23f1fecb8cab4ec7539682abadf1acdad20be9`. It rebuilds the engine with [the Work System patch](engine.patch) and the [shared toolchain](../craft-kit/engine-build.md), adapts the web loader and routes a limited set of browser preferences to Work System storage. Tests cover save isolation, stale edits and links, read-only behavior, comments, context and CLI release pins. Use a synthetic project for checks against the packaged engine.
 
 ## Licenses
 
-FigCraft and its [icon](licenses/figcraft-icon.txt) are available under [MIT](https://github.com/storytold/figcraft/blob/v0.21.0/LICENSE-MIT) or [Apache-2.0](https://github.com/storytold/figcraft/blob/v0.21.0/LICENSE-APACHE). The package includes both licenses, upstream NOTICE, [asset attribution](licenses/figcraft-ATTRIBUTION.md) and the 40 bundled font license files. See the [repository license](../../LICENSE) and [notice](../../NOTICE) for Work System code.
+FigCraft and its [icon](licenses/figcraft-icon.txt) are available under [MIT](https://github.com/storytold/figcraft/blob/v0.21.0/LICENSE-MIT) or [Apache-2.0](https://github.com/storytold/figcraft/blob/v0.21.0/LICENSE-APACHE). The package includes both licenses, upstream NOTICE, [asset attribution](licenses/figcraft-ATTRIBUTION.md) and the upstream font license files. [Inter Regular and Nanum Gothic Regular](licenses/document-fonts.json) are bundled under the SIL Open Font License and loaded before File and Preview open a document. See the [repository license](../../LICENSE) and [notice](../../NOTICE) for Work System code.

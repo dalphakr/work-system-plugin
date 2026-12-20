@@ -36,10 +36,6 @@ export default async function init(options: { module_or_path: BufferSource }) {
     new Response(font).arrayBuffer(),
   ]);
   routeEvents();
-  const status = document.createElement("div");
-  status.id = "lightcraft_status";
-  status.setAttribute("aria-live", "polite");
-  document.body.append(status);
   Reflect.set(window, "lightcraft", {
     command,
     request: run,

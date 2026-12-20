@@ -1,6 +1,6 @@
 # GridCraft for Work System
 
-GridCraft 0.3.0 brings [ArtCraft](https://getartcraft.com/) spreadsheets to a Work System file tab. It runs the [GridCraft 0.20.0 web engine](https://github.com/storytold/gridcraft/releases/tag/v0.20.0) locally inside the sandboxed screen. The package includes WebAssembly and needs a web view with WebGL 2 or WebGPU. Editing in the tab does not require a network download of the engine.
+GridCraft 0.3.1 brings [ArtCraft](https://getartcraft.com/) spreadsheets to a Work System file tab. It runs the [GridCraft 0.20.0 web engine](https://github.com/storytold/gridcraft/releases/tag/v0.20.0) locally inside the sandboxed screen. The package includes WebAssembly and needs a web view with WebGL 2 or WebGPU. Editing in the tab does not require a network download of the engine.
 
 ## Install
 
@@ -16,7 +16,11 @@ Choose **Print…** or press **⌘P** to print all visible sheets with their pag
 
 ## Work with a workbook
 
-Edit cells and formulas, format ranges, switch sheets, create charts and undo edits in the GridCraft ribbon. Work System saves edits to writable project files and handles conflicts. Comments point to a sheet and a range. The Agent can see sheet names and used ranges, the active cell and formula, and up to 20 rows by 10 columns of the selected area. Attachment previews and historical versions stay read-only.
+Use **Undo**, **Redo**, **Insert**, **Format** and **Data** in the Work System file header. In narrow tabs, open **⋮** for commands that do not fit. Choose **Tools → Spreadsheet tools** to open the full tool groups, including Draw, Page Layout, Formulas, Review, View and Automate. Select a table or chart to reveal its design group. Close the tools with **×**.
+
+Use the name box to go to a range, enter formulas beside **fx** and use **Σ** for AutoSum. Switch worksheets at the bottom. Right-click a sheet for sheet operations. The underlined sheet is active.
+
+Work System saves edits to writable project files and handles conflicts. Comments point to a sheet and a range. The Agent can see sheet names and used ranges, the active cell and formula, and up to 20 rows by 10 columns of the selected area. Attachment previews and historical versions stay read-only.
 
 | Action | Formats and scope |
 | --- | --- |
@@ -28,17 +32,17 @@ Edit cells and formulas, format ranges, switch sheets, create charts and undo ed
 
 **Export a separate file**
 
-Finish the cell edit, choose an **Export format**, then click **Export**. For example, select B2:D8 and choose **PDF · selection**. Choose a new project path or **Download** in Work System. Cancelling discards the export. The original tab stays linked to the same file. Normal edits continue to autosave independently. The last export format and display and editing preferences, such as the collapsed ribbon and formula bar, are stored for this member and workspace on this device.
+Finish the cell edit. For example, select B2:D8 and choose **⋮ → Export → PDF · selection**. Choose a new project path or **Download** in Work System. Cancelling discards the export. The original tab stays linked to the same file. Normal edits continue to autosave independently. Work System keeps display and editing preferences on this device for the current member and workspace. The spreadsheet tools start closed.
 
 PDF export embeds a subset of Gothic A1 Regular for Korean text. You can read, select and copy Hangul without installing a Korean font on the viewing device. GridCraft keeps the original cell positions, Latin fonts and images. This applies to the file tab's PDF exports. The CLI uses its own exporter.
 
 **Insert a project picture**
 
-In a writable Excel workbook or template, select the anchor cell and click **Insert project picture**. Choose one PNG or JPEG up to 64 MiB in the same project. GridCraft embeds the image over the cells. The original image stays unchanged and the workbook can be reopened without that image file. A later change to the source picture does not update the embedded copy. The engine's own picture picker can also import a picture from the device.
+In a writable Excel workbook or template, select the anchor cell and choose **Insert → Project picture…**. Choose one PNG or JPEG up to 64 MiB in the same project. GridCraft embeds the image over the cells. The original image stays unchanged and the workbook can be reopened without that image file. A later change to the source picture does not update the embedded copy. The engine's own picture picker can also import a picture from the device.
 
 ## Review an attachment
 
-Open an attached workbook in the thread to check the sheet without changing the posted file. To edit, work on a copy in a project.
+In the thread preview, read the sheet and switch between visible worksheets with the bottom tabs or the arrow keys. The preview has no editing or file commands. To edit, work on a copy in a project.
 
 ![Spreadsheet attachment in a Work System thread](docs/thread.png)
 
@@ -53,7 +57,7 @@ Open an attached workbook in the thread to check the sheet without changing the 
 
 The optional [GridCraft skill](skills/gridcraft/SKILL.md) uses a Node launcher on macOS or Linux (x86-64 or arm64). Its first run downloads the pinned upstream CLI from GitHub, verifies its SHA-256 and caches it. For example, run `node skills/gridcraft/scripts/gridcraft-cli.mjs info Budget.xlsx` from this directory with a workbook you can read.
 
-With the [repository setup](../../docs/catalog.md) complete, run `pnpm run check` and `pnpm run pack` here. The build checks the pinned web archive, redirects the engine's storage binding to Work System preferences and packages the original WebAssembly in `build/gridcraft.zip`.
+With the [repository setup](../../docs/catalog.md) complete, run `pnpm run check` and `pnpm run pack` here. Follow the [engine build instructions](../craft-kit/engine-build.md) for Rust and wasm-bindgen. The build verifies the pinned web archive, applies `engine.patch` to the matching GridCraft source and packages the rebuilt WebAssembly with the Work System preference binding in `build/gridcraft.zip`.
 
 ## Licenses
 

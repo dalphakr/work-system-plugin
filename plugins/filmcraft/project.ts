@@ -1,8 +1,14 @@
-import type { CraftPage } from "@work-system/craft-plugin-kit/types";
+import type {
+  CraftComment,
+  CraftPage,
+} from "@work-system/craft-plugin-kit/types";
 import { z } from "zod";
+import { type FileAction, setFileActions } from "../craft-kit/menu.ts";
+import { closeCommands, editingActions } from "./commands.ts";
+import { type OpenThreads, watchThreads } from "./comments.ts";
 import { digest, MediaLinks, notice } from "./links.ts";
 import { importingMedia, useMedia } from "./media.ts";
-import { addQueueControls } from "./queue.ts";
+import { queueActions } from "./queue.ts";
 import { render } from "./render.ts";
 
 const file = z.object({ File: z.object({ path: z.string() }) });
@@ -79,6 +85,7 @@ export function savedProject(bytes: ArrayBuffer, original: Project) {
 }
 
 interface FilmCraftWeb {
+  request(method: string, params: Record<string, unknown>): Promise<unknown>;
   docInspect(): Promise<{ path: string | null; revision: number }>;
   execute(id: string, params: Record<string, unknown>): Promise<unknown>;
   uiInspect(params: Record<string, unknown>): Promise<unknown>;
@@ -136,6 +143,9 @@ type Session = {
   blocked: boolean;
   rendering?: AbortController;
   scratch: string;
+  refresh?: () => void;
+  clearThreads?: () => void;
+  frame?: { name: string; png?: Uint8Array };
 };
 const sessions = new WeakMap<CraftPage, Session>();
 
@@ -159,6 +169,9 @@ async function recheck(page: CraftPage, session: Session, source: Source) {
     // The release has no blob eviction API. Don't display or deliver stale
     // frames once the host revokes a grant or reports replacement media.
     session.blocked = true;
+    session.clearThreads?.();
+    session.clearThreads = undefined;
+    session.refresh?.();
     session.rendering?.abort();
     document.querySelector<HTMLDialogElement>("#filmcraft-job")?.close();
     useMedia(undefined);
@@ -226,6 +239,7 @@ async function exportVideo(
     return notice("Wait for the project and its media to finish loading.");
   const control = new AbortController();
   session.rendering = control;
+  session.refresh?.();
   try {
     const doc = summary.parse(await linkedProject(page));
     if (doc.activeSequence === null)
@@ -279,47 +293,169 @@ async function exportVideo(
     if (!control.signal.aborted)
       notice(e instanceof Error ? e.message : "Couldn’t export the movie.");
   } finally {
-    session.rendering = undefined;
+    if (session.rendering === control) session.rendering = undefined;
   }
 }
 
-// Leave the engine's export panel intact. This separate action produces an
-// SDR MP4 of the active sequence with its exact frame rate and audio mix.
-function exportControl(page: CraftPage, session: Session, stage: HTMLElement) {
-  const row = document.createElement("div");
-  row.id = "filmcraft-export";
-  const status = document.createElement("output");
-  const action = document.createElement("button");
-  action.type = "button";
-  action.textContent = "Export MP4";
-  action.title = "Export the entire active sequence with captions and audio";
-  row.append(status, action);
-  addQueueControls(row, page, () =>
-    session.blocked || session.rendering ? undefined : session.source,
-  );
-  stage.before(row);
-  action.onclick = async () => {
-    if (session.rendering) {
-      session.rendering.abort();
+let editor: Session | undefined;
+
+export function setReadOnly(active: boolean) {
+  const canvas = document.getElementById("filmcraft_canvas");
+  if (!canvas || canvas.dataset.readOnly === String(active)) return;
+  canvas.dataset.readOnly = String(active);
+  if (active) {
+    editor?.rendering?.abort();
+    document.querySelector<HTMLDialogElement>("#filmcraft-job")?.close();
+  }
+  editor?.refresh?.();
+}
+
+function installActions(
+  page: CraftPage,
+  session: Session,
+  canvas: HTMLElement,
+) {
+  const current = () =>
+    !session.blocked && !session.rendering && canvas.dataset.readOnly !== "true"
+      ? session.source
+      : undefined;
+  const jobs = queueActions(page, current);
+  let clear: (() => void) | undefined;
+  let status = "";
+  let last = 0;
+  function refresh() {
+    const source = session.source;
+    if (session.blocked || !source || canvas.dataset.readOnly === "true") {
+      closeCommands();
+      clear?.();
+      clear = undefined;
       return;
     }
-    if (canvasElement().dataset.readOnly === "true") return;
-    status.textContent = "Preparing MP4…";
-    action.textContent = "Cancel";
-    action.title = "Cancel MP4 export";
-    try {
-      await exportVideo(page, session, (label) => {
-        status.textContent = label;
-        if (label === "Saving MP4…") action.disabled = true;
-      });
-    } finally {
-      action.disabled = false;
-      action.textContent = "Export MP4";
-      action.title =
-        "Export the entire active sequence with captions and audio";
-      status.textContent = "";
-    }
-  };
+    const control = session.rendering;
+    const actions: FileAction[] = control
+      ? [
+          {
+            id: "cancel-mp4",
+            label: status ? `Cancel MP4 · ${status}` : "Cancel MP4 export",
+            icon: "cancel",
+            disabled: status === "Saving MP4…" || control.signal.aborted,
+            run: () => {
+              if (control !== session.rendering || status === "Saving MP4…")
+                return;
+              control.abort();
+              refresh();
+            },
+          },
+        ]
+      : [
+          ...editingActions(
+            page,
+            () => current() === source && !importingMedia(),
+            async () => {
+              await linkedProject(page);
+            },
+            jobs,
+          ),
+          {
+            id: "mp4",
+            group: "export",
+            icon: "video",
+            label: "MP4 video (.mp4)",
+            run: async () => {
+              if (current() !== source) return;
+              try {
+                await exportVideo(page, session, (label) => {
+                  status = label;
+                  const now = performance.now();
+                  if (!label.startsWith("Frame ") || now - last > 750) {
+                    last = now;
+                    refresh();
+                  }
+                });
+              } finally {
+                status = "";
+                refresh();
+              }
+            },
+          },
+          ...(["mov", "wav", "srt"] as const).map(
+            (format): FileAction => ({
+              id: format,
+              group: "export",
+              icon: format === "mov" ? "video" : "download",
+              label: {
+                mov: "MOV video (.mov)",
+                wav: "Audio mix (.wav)",
+                srt: "Captions (.srt)",
+              }[format],
+              run: async () => {
+                if (current() !== source || importingMedia()) return;
+                const doc = summary.parse(await linkedProject(page));
+                if (doc.activeSequence === null)
+                  throw new Error("Open a sequence before exporting.");
+                if (
+                  !(await recheck(page, session, source)) ||
+                  current() !== source
+                )
+                  return;
+                if (format !== "srt") {
+                  const media = z
+                    .array(z.object({ status: z.string() }))
+                    .parse(await page.execute("media.status", {}));
+                  if (
+                    media.some(
+                      (m) => m.status !== "online" && m.status !== "generated",
+                    )
+                  )
+                    throw new Error(
+                      "Reconnect offline sources before exporting.",
+                    );
+                }
+                const now = summary.parse(await linkedProject(page));
+                if (
+                  current() !== source ||
+                  now.activeSequence !== doc.activeSequence ||
+                  now.revision !== doc.revision
+                )
+                  return;
+                const path = `/exports/${source.name.replace(/\.fcproj$/i, `.${format}`)}`;
+                if (format === "srt")
+                  await page.execute("captions.export", { path });
+                else
+                  await page.execute("file.exportMedia", {
+                    path,
+                    sequence: doc.activeSequence,
+                    format: format === "mov" ? "mjpeg" : "wav",
+                    range: "entire",
+                    wait: false,
+                  });
+              },
+            }),
+          ),
+        ];
+    clear = setFileActions("filmcraft", actions);
+  }
+  session.refresh = refresh;
+}
+
+export function comments(
+  page: CraftPage,
+  places: CraftComment[],
+  open: OpenThreads,
+) {
+  const session = sessions.get(page);
+  if (!session) return;
+  session.clearThreads?.();
+  session.clearThreads = undefined;
+  if (!places.length || session.preview || session.blocked || !session.source)
+    return;
+  session.clearThreads = watchThreads(
+    page,
+    canvasElement(),
+    session.source.path,
+    places,
+    open,
+  );
 }
 
 export function bindProject(page: CraftPage, preview: boolean) {
@@ -333,12 +469,10 @@ export function bindProject(page: CraftPage, preview: boolean) {
   sessions.set(page, session);
   const canvas = canvasElement();
   canvas.dataset.preview = String(preview);
-  if (
-    !preview &&
-    typeof window.workSystemCraft?.exportFile === "function" &&
-    canvas.parentElement
-  )
-    exportControl(page, session, canvas.parentElement);
+  if (!preview && typeof window.workSystemCraft?.exportFile === "function") {
+    editor = session;
+    installActions(page, session, canvas);
+  }
   let validating = false;
   let pending = false;
   const check = async () => {
@@ -381,10 +515,15 @@ export function bindProject(page: CraftPage, preview: boolean) {
       if (event === verifiedSave) return;
       event.stopImmediatePropagation();
       const { name, bytes, saveAs } = (event as CustomEvent).detail ?? {};
+      if (preview) {
+        const frame = session.frame;
+        if (frame && name === frame.name && bytes instanceof ArrayBuffer)
+          frame.png = new Uint8Array(bytes);
+        return;
+      }
       const source = session.source;
       if (
         !source ||
-        preview ||
         session.blocked ||
         typeof name !== "string" ||
         name === `${session.scratch}.bmp` ||
@@ -441,9 +580,14 @@ export async function open(page: CraftPage, name: string, base64: string) {
   );
   const canvas = canvasElement();
   canvas.inert = true;
+  session.clearThreads?.();
+  session.clearThreads = undefined;
   useMedia(undefined);
   session.rendering?.abort();
   session.source = undefined;
+  session.refresh?.();
+  if (!session.preview)
+    document.querySelector?.<HTMLDialogElement>("#filmcraft-job")?.close();
   session.blocked = false;
   const restored = await links.restore(text, window.filmcraft);
   const file = sourceFile(name, restored);
@@ -470,15 +614,57 @@ export async function open(page: CraftPage, name: string, base64: string) {
     links,
     snapshot: await digest(new Blob([text])),
   };
-  useMedia(links);
-  canvas.inert = false;
-  if (canvas.style) canvas.style.visibility = "";
-  if (session.preview && state.activeSequence !== null) {
-    await page.request("ui.set", { focused: "Program" });
-    const dock = z
-      .object({ maximized: z.string().nullish() })
-      .parse(await page.request("ui.docking", {}));
-    if (!dock.maximized) await page.execute("window.maximizeFrame", {});
+  if (!session.preview) {
+    useMedia(links);
+    canvas.inert = false;
+    if (canvas.style) canvas.style.visibility = "";
+    session.refresh?.();
+    if (state.activeSequence !== null && typeof page.request === "function")
+      await page
+        .request("ui.set", { focused: "Timeline", timeline: { fit: true } })
+        .catch(() => {});
+  }
+}
+
+// Page mode delivers Program pixels synchronously in the canvas event.
+// Consume only this request's bytes. No workspace output, disk or download.
+export async function previewFrame(
+  page: CraftPage,
+  sequence: number,
+  time: number,
+  signal: AbortSignal,
+) {
+  signal.throwIfAborted();
+  const session = sessions.get(page);
+  if (!session?.preview || !session.source || session.frame)
+    throw Error("No preview project is open.");
+  const source = session.source;
+  const frame: NonNullable<Session["frame"]> = {
+    name: `${session.scratch}.png`,
+  };
+  const path = `/exports/${frame.name}`;
+  session.frame = frame;
+  try {
+    z.object({ path: z.literal(path), target: z.literal("program") }).parse(
+      await page.execute("file.exportFrame", {
+        sequence,
+        time,
+        path,
+        target: "program",
+        format: "png",
+      }),
+    );
+    signal.throwIfAborted();
+    if (
+      source !== session.source ||
+      !frame.png ||
+      frame.png.length < 8 ||
+      ![137, 80, 78, 71, 13, 10, 26, 10].every((v, i) => frame.png?.[i] === v)
+    )
+      throw Error("The Program frame is unavailable.");
+    return frame.png;
+  } finally {
+    session.frame = undefined;
   }
 }
 

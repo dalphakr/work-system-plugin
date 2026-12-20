@@ -4,6 +4,7 @@ import type {
 } from "@work-system/craft-plugin-kit/types";
 import { z } from "zod";
 import { installActions } from "./actions.ts";
+import { showComments, type WatchTimeline } from "./comments.ts";
 import { importCommand, importDocument } from "./formats.ts";
 import { connectMedia, type ProjectMedia } from "./media.ts";
 import { verifyRoundTrip } from "./preserve.ts";
@@ -20,6 +21,9 @@ const saved = z.object({
 const status = z.object({
   path: z.string().nullable(),
   dirty: z.boolean(),
+  activeComp: z.number().nullable().optional(),
+  selectedLayers: z.array(z.number()).optional(),
+  items: z.array(z.object({ type: z.string() })).optional(),
   undo: z.array(z.string()),
 });
 const history = z.object({
@@ -27,12 +31,14 @@ const history = z.object({
 });
 
 type Files = {
+  watchTimeline?: WatchTimeline;
   workerFile(path: string, data: Uint8Array): void;
   readFile(path: string): Uint8Array | undefined;
   removeStored(path: string): boolean;
   saveToBrowser(path?: string): Promise<unknown>;
 };
 type Link = {
+  page: CraftPage;
   media?: ProjectMedia;
   uri?: string;
   imported: boolean;
@@ -49,12 +55,51 @@ let protectedView = false;
 let host: Parameters<NonNullable<CraftAdapter["bindHost"]>>[0] | undefined;
 let actions: ReturnType<typeof installActions> | undefined;
 let preview = false;
+let unsubscribe: (() => void) | undefined;
+
+function clearComments() {
+  const clear = unsubscribe;
+  unsubscribe = undefined;
+  clear?.();
+}
+
+export const updateComments: NonNullable<CraftAdapter["comments"]> = (
+  page,
+  places,
+  open,
+) => {
+  const source = link;
+  if (!source || source.page !== page) return;
+  clearComments();
+  if (
+    !places.length ||
+    !source.uri?.startsWith("ws-file://") ||
+    !files.watchTimeline
+  )
+    return;
+  const current = () =>
+    !preview &&
+    link === source &&
+    window.workSystemCraft?.resourceUri === source.uri;
+  if (!current()) return;
+  unsubscribe = showComments(
+    canvas,
+    files.watchTimeline,
+    source.imported ? undefined : source.path,
+    places,
+    open,
+    current,
+  );
+};
+
 export function bindHost(connection: NonNullable<typeof host>) {
   host = connection;
 }
 export function readyActions(page: CraftPage, inline: boolean) {
+  clearComments();
   preview = inline;
-  if (!inline && host && window.workSystemCraft) {
+  if (inline) return;
+  if (host && window.workSystemCraft) {
     actions = installActions(page, window.workSystemCraft, {
       source: () => link,
       editable: () =>
@@ -213,6 +258,13 @@ async function current(page: CraftPage) {
   const doc = status.parse(summary);
   const token = history.parse(tree).states.find((s) => s.current)?.id;
   if (!token) throw Error("EffectCraft did not report its current edit.");
+  actions?.selection(
+    doc.activeComp != null,
+    !!doc.selectedLayers?.length,
+    !!doc.items?.some((i) =>
+      ["Image", "Audio", "Video", "3D Model"].includes(i.type),
+    ),
+  );
   return { path: doc.path, dirty: doc.dirty, token, undo: doc.undo.length };
 }
 
@@ -223,6 +275,7 @@ export async function observe(page: CraftPage) {
   const doc = await current(page);
   if (source && source === link && !source.saving) {
     if (doc.path !== (source.imported ? null : source.path)) {
+      clearComments();
       // A menu's New / Close / Demo action is outside the active resource.
       // Keep it visibly detached and never send it to Work System.
       const root = document.getElementById("craft-root");
@@ -296,11 +349,13 @@ export async function openProject(
   name: string,
   base64: string,
 ) {
+  clearComments();
   if (!/^[^/\\\0]+\.[a-z0-9]+$/i.test(name))
     throw Error("Invalid source file name.");
   const input = atob(base64);
   const bytes = new Uint8Array(input.length);
   for (let i = 0; i < input.length; i++) bytes[i] = input.charCodeAt(i);
+  if (preview && !bytes.length) throw Error("This file is empty.");
   const command = importCommand(name);
   if (!command && (bytes.length || !/\.ecprojx?$/i.test(name)))
     checkSource(name, bytes);
@@ -312,7 +367,7 @@ export async function openProject(
   const space = window.workSystemCraft;
   const uri = space?.resourceUri;
   const media =
-    !command || command === "file.import"
+    !preview && (!command || command === "file.import")
       ? connectMedia(space, host, files, page)
       : undefined;
   // workerFile is the release's synchronous virtual file-table insert. Unlike
@@ -341,7 +396,8 @@ export async function openProject(
         reason = error.message;
       }
       const restored = await media?.hydrate(path);
-      if (!reason) reason = await checkRepresentation(page, bytes, media);
+      if (!preview && !reason)
+        reason = await checkRepresentation(page, bytes, media);
       if (restored) {
         // Mark the staging edits clean in virtual memory only. At no point
         // does this call dispatch a save event or change the host revision.
@@ -359,6 +415,7 @@ export async function openProject(
     if (command ? doc.path !== null : doc.path !== path || doc.dirty)
       throw Error("EffectCraft could not load the source cleanly.");
     link = {
+      page,
       imported: !!command,
       media,
       uri,
@@ -379,6 +436,7 @@ export async function openProject(
 export async function saveProject(page: CraftPage) {
   const source = link;
   if (
+    preview ||
     protectedView ||
     !source ||
     source.reason ||

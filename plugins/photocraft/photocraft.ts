@@ -4,9 +4,9 @@ import type {
   Json,
 } from "@work-system/craft-plugin-kit/types";
 import { z } from "zod";
-import type { PhotoDocument } from "./bundle.ts";
+import { bundle, type PhotoDocument } from "./bundle.ts";
 import type { Editor } from "./editor.ts";
-import type { Size } from "./image.ts";
+import { originalImage, type Size } from "./image.ts";
 import manifest from "./plugin.json" with { type: "json" };
 import type { ProjectHost } from "./workspace.ts";
 
@@ -97,6 +97,17 @@ export const photocraft: CraftAdapter = {
   emptyTitle: "No images yet",
   formats,
   query: () => "",
+  async preview({ name, bytes, signal }) {
+    signal.throwIfAborted();
+    if (/\.pcraft$/i.test(name)) {
+      try {
+        return bundle(bytes).preview();
+      } catch {
+        throw new Error("No valid saved PhotoCraft preview is available.");
+      }
+    }
+    return originalImage(name, bytes, signal);
+  },
   bindHost(host) {
     projectHost = host;
   },
@@ -105,6 +116,7 @@ export const photocraft: CraftAdapter = {
   },
   async theme(_page, theme) {
     document.documentElement.style.colorScheme = theme;
+    window.photocraft?.theme(theme === "dark");
   },
   async open(_page, name, base64) {
     await window.photocraft.open(name, base64, preview, projectHost);

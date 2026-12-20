@@ -2,6 +2,10 @@
 
 Work System requests `https://github.com/dalphakr/work-system-plugin/releases/latest/download/catalog.json`. The catalog's `release` field selects a single tag, `v<release>`. Each archive has a stable file name, `<plugin-name>.zip`. A workspace stores the installed package locally. Publishing a new catalog leaves previously installed versions alone.
 
+## Host compatibility
+
+Before promoting an editor that declares its tools through `fileMenu`, verify that the target Work System release advertises that capability for project files. Check the installed build with both a project and an attachment. An older host cannot display commands registered through this interface. If an editor needs a new project output extension, include its reviewed version in the signed [format list](../formats/project-export.json). Never put a signing key in the repository or a plugin package.
+
 ## Build and verify
 
 1. Set the release number in the root `package.json`. Bump changed plugin manifests and package versions, including those rebuilt with a changed kit. Keep previously published tags and assets immutable.

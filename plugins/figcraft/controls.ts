@@ -3,6 +3,8 @@ import type {
   CraftWorkspace,
 } from "@work-system/craft-plugin-kit/types";
 import { z } from "zod";
+import { type FileAction, setFileActions } from "../craft-kit/menu.ts";
+import { editorActions } from "./actions.ts";
 import {
   type Asset,
   fonts,
@@ -96,34 +98,39 @@ export function attachTools(
   current: () => boolean,
 ) {
   const abort = new AbortController();
-  const toolbar = document.createElement("div");
-  toolbar.className = "fig-tools";
-  const root = document.getElementById("craft-stage");
-  root?.before(toolbar);
+  let unregister: (() => void) | undefined;
+  let scale = 1;
+  let exporting = false;
+  let disposed = false;
+  let board = false;
+  let compact = window.innerWidth < 900;
+  let selected = 0;
+  const available = () => !disposed && current();
   let modal: HTMLDialogElement | undefined;
   let writable = false;
   let first = true;
+  let guardSet = false;
   async function linked() {
     const doc = active.parse(
       await page.docInspect({ depth: 0, outline: true }),
     );
-    if (!current() || doc.id !== source.id)
+    if (!available() || doc.id !== source.id)
       throw new Error("Return to the linked main document.");
     return doc;
   }
   async function show(
     action: (doc: Active) => HTMLDialogElement | Promise<HTMLDialogElement>,
   ) {
-    if (modal?.open) return;
+    if (modal?.open || exporting || !available()) return;
     if (assets?.busy) {
       io.notice("Linked images are refreshing. Try again in a moment.");
       return;
     }
     try {
       const doc = await linked();
-      if (modal?.open || assets?.busy || !current()) return;
+      if (modal?.open || assets?.busy || !available()) return;
       const next = await action(doc);
-      if (!current() || modal?.open || assets?.busy) {
+      if (!available() || modal?.open || assets?.busy) {
         next.remove();
         return;
       }
@@ -134,69 +141,56 @@ export function attachTools(
       io.notice("Open the linked main document first.");
     }
   }
-  function output(doc: Active, copy = false) {
-    const { dialog, body, info, act } = prompt("Export a copy", "Export");
-    const format = select("Format");
-    for (const [id, caption] of Object.entries(exportTypes)) {
-      if ((id === "jam" || id === "csv") && doc.kind !== "board") continue;
-      if (["ios", "android", "flutter"].includes(id) && !doc.selection.length)
-        continue;
-      if ((id === "original" || id === "md") && doc.selection.length !== 1)
-        continue;
-      format.input.add(new Option(caption, id));
-    }
-    const scale = select("Scale");
+  function scaleDialog() {
+    const { dialog, body, info, act } = prompt("Image export scale", "Apply");
+    const field = select("Scale");
     for (const n of [1, 2, 3, 4])
-      scale.input.add(new Option(`${n}×`, String(n)));
-    body.append(format.field, scale.field);
-    function describe() {
-      const fmt = format.input.value;
-      scale.field.hidden = !["png", "jpg", "webp"].includes(fmt);
-      const scope = doc.selection.length
-        ? `Selected layers: ${doc.selection.length}.`
-        : "Current page.";
-      info(
-        (
-          {
-            figcraft:
-              "All pages, branches and saved versions in a separate native file.",
-            fig: "Experimental conversion. Check the copy for unsupported features.",
-            jam: "Experimental conversion. Check the board after export.",
-            html: "Exports the current page as an interactive prototype. Some actions may be omitted.",
-            frames: "Each top-level frame becomes a page.",
-            original: "Keep the selected image’s original bytes and format.",
-            assets: "Export assets under the selection or on this page.",
-            flat: "Use the export settings on the selected layers, or all layers with export settings on this page.",
-            ios: "Create an image set with PNGs at 1×, 2× and 3× for each selected layer.",
-            flutter: "Include 1×, 2× and 3× PNGs for each selected layer.",
-            android:
-              "Include PNGs from mdpi through xxxhdpi for each selected layer.",
-            md: "Export the Markdown source of the selected document.",
-            csv: "Select a board table or sticky notes.",
-          } as Record<string, string>
-        )[fmt] ?? scope,
-      );
-    }
-    format.input.value = copy ? "figcraft" : "png";
-    describe();
-    format.input.onchange = describe;
+      field.input.add(new Option(`${n}×`, String(n)));
+    field.input.value = String(scale);
+    body.append(field.field);
+    info("Applies to PNG, JPEG and WebP in this tab.");
     act(async () => {
-      const now = await linked();
-      if (JSON.stringify(now.selection) !== JSON.stringify(doc.selection))
-        throw new Error("The selection changed. Reopen Export.");
-      info("Preparing the copy…");
+      scale = Number(field.input.value);
+      render();
+    }, "Couldn’t set the export scale.");
+    return dialog;
+  }
+  function supports(type: ExportType, isBoard: boolean, count: number) {
+    if (type === "jam" || type === "csv") return isBoard;
+    if (["ios", "android", "flutter"].includes(type)) return count > 0;
+    if (type === "original" || type === "md") return count === 1;
+    return true;
+  }
+  async function output(type: ExportType) {
+    if (!available() || exporting || modal?.open || assets?.busy) return;
+    exporting = true;
+    render();
+    try {
+      const doc = await linked();
+      if (!available()) return;
+      if (!supports(type, doc.kind === "board", doc.selection.length)) {
+        io.notice("Select the required layers in the linked design first.");
+        return;
+      }
       const accepted = await exportDesign(
         page,
         io,
         source.name,
         doc.id,
-        format.input.value as ExportType,
-        Number(scale.input.value),
-        current,
+        type,
+        scale,
+        available,
       );
-      if (!accepted) io.notice("No copy was saved.");
-    }, "Couldn't export this file.");
-    return dialog;
+      if (!accepted && available()) io.notice("No copy was saved.");
+    } catch {
+      if (available())
+        io.notice(
+          "Couldn’t export this format. Check the linked design and selection.",
+        );
+    } finally {
+      exporting = false;
+      render();
+    }
   }
   async function picker(doc: Active) {
     const target: ReplaceTarget | undefined = await assets
@@ -241,7 +235,7 @@ export function attachTools(
       try {
         if (!host) throw new Error();
         const files = await listAssets(host, type);
-        if (request !== ticket || !dialog.open || !current()) return;
+        if (request !== ticket || !dialog.open || !available()) return;
         const entry = io.resourceUri;
         rows = files.filter(
           (row) =>
@@ -295,24 +289,26 @@ export function attachTools(
   async function refresh(auto = false) {
     if (
       !assets ||
+      exporting ||
       !writable ||
       !assets.linked ||
       assets.busy ||
-      !current() ||
+      !available() ||
       modal?.open ||
       document.hidden
     )
       return;
     try {
       await linked();
-      if (modal?.open || !current()) return;
+      if (modal?.open || !available() || !writable) return;
       const ui = z
         .object({
           tool: z.object({ busy: z.boolean() }),
           pendingOpens: z.number(),
         })
         .parse(await page.uiInspect({}));
-      if (ui.tool.busy || ui.pendingOpens || modal?.open || !current()) return;
+      if (ui.tool.busy || ui.pendingOpens || modal?.open || !available())
+        return;
       const result = await assets.refresh(source.id);
       if (result && current() && (!auto || result.updated || result.skipped)) {
         io.notice(
@@ -339,35 +335,169 @@ export function attachTools(
     );
     act(async () => {
       await linked();
+      if (!writable) throw new Error("This design is read-only.");
       await assets?.unlink();
       render();
     }, "Couldn't remove project links.");
     return dialog;
   }
-  const add = button("Add asset", () => void show(picker));
-  const update = button("Refresh images", () => void refresh());
-  const remove = button("Remove links", () => void show(unlink));
-  const save = button("Export", () => void show((doc) => output(doc)));
-  toolbar.append(add, update, remove, save);
+  async function invoke(action: string, needsEdit: boolean) {
+    if (
+      !available() ||
+      (needsEdit && !writable) ||
+      modal?.open ||
+      exporting ||
+      assets?.busy
+    )
+      return;
+    // Keep keyboard actions in the document after a Work System menu closes.
+    document.getElementById("figcraft_canvas")?.focus({ preventScroll: true });
+    await page.request("ui.set", { workSystem: { source: source.id, action } });
+  }
+  function bindEditor() {
+    if (available()) {
+      void page
+        .request("ui.set", {
+          workSystem: { source: source.id, action: "bind", writable, compact },
+        })
+        .catch(() => {
+          if (available())
+            io.notice("Couldn’t connect the design tools. Reopen the file.");
+        });
+    }
+  }
   function render() {
-    add.hidden = !host || !assets || !writable;
-    update.hidden = !writable || !assets?.linked;
-    remove.hidden = !writable || !assets?.count;
+    if (!available()) return;
+    const actions: FileAction[] = editorActions(
+      board,
+      writable,
+      compact,
+      invoke,
+    );
+    if (writable && host && assets) {
+      actions.splice(
+        Math.max(
+          0,
+          actions.findIndex((item) => item.id === "present"),
+        ),
+        0,
+        {
+          id: "add-asset",
+          label: "Add asset",
+          placement: "toolbar",
+          icon: "plus",
+          run: () => writable && show(picker),
+        },
+      );
+      if (assets.linked)
+        actions.push({
+          id: "refresh-images",
+          label: "Refresh images",
+          icon: "refresh",
+          run: () => refresh(),
+        });
+      if (assets.count)
+        actions.push({
+          id: "remove-links",
+          label: "Remove links…",
+          icon: "unlink",
+          run: () => writable && show(unlink),
+        });
+    }
+    actions.push({
+      id: "image-scale",
+      label: "Image export scale…",
+      icon: "settings",
+      run: () => show(scaleDialog),
+    });
+    for (const type of Object.keys(exportTypes) as ExportType[]) {
+      if (!supports(type, board, selected)) continue;
+      const raster = ["png", "jpg", "webp"].includes(type);
+      actions.push({
+        id: `export-${type}`,
+        group: "export",
+        icon: raster ? "image" : "download",
+        label:
+          exportTypes[type] + (raster && scale !== 1 ? ` · ${scale}×` : ""),
+        disabled: exporting,
+        run: () => output(type),
+      });
+    }
+    unregister = setFileActions("figcraft", actions);
+  }
+  function selection(doc: Active) {
+    if (!available() || doc.id !== source.id) return;
+    const count = Math.min(2, doc.selection.length);
+    if (board === (doc.kind === "board") && selected === count && unregister)
+      return;
+    board = doc.kind === "board";
+    selected = count;
+    render();
   }
   render();
+  window.addEventListener(
+    "resize",
+    () => {
+      const narrow = window.innerWidth < 900;
+      if (compact !== narrow) {
+        compact = narrow;
+        bindEditor();
+        render();
+      }
+    },
+    { signal: abort.signal },
+  );
+  window.addEventListener(
+    "keydown",
+    (event) => {
+      if (
+        !available() ||
+        event.defaultPrevented ||
+        event.isComposing ||
+        modal?.open ||
+        !(event.metaKey || event.ctrlKey) ||
+        event.altKey ||
+        !event.shiftKey ||
+        event.code !== "KeyS"
+      )
+        return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (!event.repeat) void output("figcraft");
+    },
+    { capture: true, signal: abort.signal },
+  );
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const syncSelection = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      if (available() && !modal?.open)
+        void linked()
+          .then(selection)
+          .catch(() => {});
+    }, 80);
+  };
+  for (const type of ["pointerup", "keyup"])
+    window.addEventListener(type, syncSelection, {
+      capture: true,
+      signal: abort.signal,
+    });
+  void linked()
+    .then(selection)
+    .catch(() => {});
   const onReturn = () => void refresh(true);
   window.addEventListener("focus", onReturn, { signal: abort.signal });
   document.addEventListener("visibilitychange", onReturn, {
     signal: abort.signal,
   });
-  const copy = () => {
-    if (!modal?.open && current()) void show((doc) => output(doc, true));
-  };
-  document.addEventListener("figcraft-copy", copy, { signal: abort.signal });
   return {
     protect(value: boolean) {
+      if (guardSet && writable === !value) return;
+      guardSet = true;
       writable = !value;
+      if (!writable) modal?.close();
       assets?.setWritable(writable);
+      bindEditor();
       render();
       if (first && writable) {
         first = false;
@@ -375,10 +505,12 @@ export function attachTools(
       }
     },
     dispose() {
+      clearTimeout(timer);
       assets?.setWritable(false);
       abort.abort();
       modal?.close();
-      toolbar.remove();
+      disposed = true;
+      unregister?.();
     },
   };
 }

@@ -1,11 +1,11 @@
-import init from "craft-native";
+import init, * as native from "craft-native";
 import { Editor } from "./editor.ts";
 
 export default async function start(options: { module_or_path: BufferSource }) {
   const canvas = document.getElementById("photocraft_canvas");
   if (!(canvas instanceof HTMLCanvasElement))
     throw new Error("Missing PhotoCraft canvas.");
-  const editor = new Editor(canvas);
+  const editor = new Editor(canvas, native);
   Object.assign(window, { photocraft: editor, __photoIO: editor });
   // The official runner removes this node on success and fills it on failure.
   const loading = document.createElement("div");
@@ -34,4 +34,5 @@ export default async function start(options: { module_or_path: BufferSource }) {
   });
   observer.observe(document.body, { childList: true, subtree: true });
   await init(options);
+  editor.bind();
 }

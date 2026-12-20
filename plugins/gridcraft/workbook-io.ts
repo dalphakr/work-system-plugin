@@ -7,17 +7,17 @@ import { fromBase64, toBase64 } from "../craft-kit/bytes.ts";
 import { checkDocument, workbookView } from "./gridcraft.ts";
 
 export const outputs = {
+  pdf: "PDF · active sheet (.pdf)",
+  selection: "PDF · selection (.pdf)",
+  all: "PDF · entire workbook (.pdf)",
   xlsx: "Excel workbook (.xlsx)",
   xlsm: "Macro-enabled workbook (.xlsm)",
   xltx: "Excel template (.xltx)",
   xltm: "Macro-enabled template (.xltm)",
-  csv: "CSV · active sheet",
-  tsv: "TSV · active sheet",
-  html: "HTML · active sheet",
-  json: "GridCraft JSON · workbook",
-  pdf: "PDF · active sheet",
-  selection: "PDF · selection",
-  all: "PDF · entire workbook",
+  json: "GridCraft workbook (.json)",
+  csv: "CSV · active sheet (.csv)",
+  tsv: "TSV · active sheet (.tsv)",
+  html: "HTML · active sheet (.html)",
 };
 type Output = keyof typeof outputs;
 export function outputType(value: string | null): Output {

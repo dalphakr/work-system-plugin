@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { buildCraftPlugin } from "@work-system/craft-plugin-kit/build";
 
 // Google Fonts ofl/gothica1 at 3ab2d94b73baca0964033f6bcb0346fdba01a374.
-// Only the plugin guest includes these bytes. The web engine is unchanged.
+// Only the plugin guest includes these font bytes. The engine is built from the pinned source and engine.patch.
 for (const [path, sha256] of Object.entries({
   "fonts/GothicA1-Regular.ttf":
     "211151bea98098c579610ab1114bb1bfe909057207db561f357b896d076c21ac",

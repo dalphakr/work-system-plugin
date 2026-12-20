@@ -1,167 +1,279 @@
 import type { CraftPage } from "@work-system/craft-plugin-kit/types";
+import { type FileAction, setFileActions } from "../craft-kit/menu.ts";
 import {
   type Extension,
   exportFormats,
   exportImage,
-  exportPreference,
   notice,
 } from "./output.ts";
 import { canvas } from "./page-events.ts";
 import type { Recipe } from "./recipes.ts";
 import type { Photo } from "./session.ts";
 
-function bar() {
-  let element = document.getElementById("lightcraft-tools");
-  if (!element) {
-    element = document.createElement("div");
-    element.id = "lightcraft-tools";
-    element.className = "lightcraft-tools";
-    document.getElementById("craft-stage")?.before(element);
-  }
-  return element;
-}
+type Menu = {
+  browse: FileAction[];
+  edit: FileAction[];
+  busy: boolean;
+};
+let current: Menu | undefined;
+let unregister: (() => void) | undefined;
+let protectedView = true;
 
-export function resetView() {
-  bar().replaceChildren();
-  document.getElementById("lightcraft-pan")?.remove();
+function closeInputs() {
   for (const box of document.querySelectorAll<HTMLDialogElement>(
-    ".lightcraft-photos",
+    ".lightcraft-photos[open]",
   ))
     box.close();
 }
 
-function outputTools(
+export function resetView() {
+  current = undefined;
+  unregister?.();
+  unregister = undefined;
+  document.getElementById("lightcraft-pan")?.remove();
+  closeInputs();
+}
+
+function updateMenu() {
+  const menu = current;
+  if (!menu) return;
+  const actions = protectedView ? menu.browse : [...menu.browse, ...menu.edit];
+  unregister = setFileActions(
+    "lightcraft",
+    actions.map((action) => ({
+      ...action,
+      disabled: menu.busy,
+      async run() {
+        if (
+          current !== menu ||
+          menu.busy ||
+          (protectedView && menu.edit.includes(action)) ||
+          document.querySelector(".lightcraft-photos[open]")
+        )
+          return;
+        menu.busy = true;
+        updateMenu();
+        try {
+          await action.run();
+        } catch (error) {
+          if (current === menu)
+            notice(error instanceof Error ? error.message : String(error));
+        } finally {
+          menu.busy = false;
+          if (current === menu) updateMenu();
+        }
+      },
+    })),
+  );
+}
+
+// Work System owns the action surface. These IDs never carry a file URI
+// or an arbitrary command from the host into the native application.
+export function editorActions(page: CraftPage): FileAction[] {
+  const photos = (
+    id: string,
+    label: string,
+    command: string,
+    params: Record<string, unknown> = {},
+    icon: FileAction["icon"] = "image",
+  ): FileAction => ({
+    id,
+    label,
+    icon,
+    menu: "Photos",
+    run: () => page.execute(command, params),
+  });
+  return [
+    {
+      id: "lc-undo",
+      label: "Undo",
+      icon: "undo",
+      placement: "toolbar",
+      run: () => page.execute("edit.undo"),
+    },
+    {
+      id: "lc-redo",
+      label: "Redo",
+      icon: "redo",
+      placement: "toolbar",
+      run: () => page.execute("edit.redo"),
+    },
+    {
+      id: "lc-compare",
+      label: "Before and after",
+      icon: "image",
+      placement: "toolbar",
+      async run() {
+        await page.execute("view.detail");
+        await page.execute("view.beforeAfter");
+      },
+    },
+    photos("photo-grid", "Grid view", "view.photoGrid"),
+    photos("photo-compare", "Compare view", "view.compare"),
+    photos("photo-survey", "Survey view", "view.survey"),
+    photos("photo-search", "Search photos", "view.focusSearch", {}, "find"),
+    photos(
+      "photo-sort",
+      "Sort photos…",
+      "workSystem.commands",
+      { group: "sort" },
+      "settings",
+    ),
+    photos(
+      "photo-album",
+      "Add to album…",
+      "workSystem.commands",
+      { group: "albums" },
+      "plus",
+    ),
+    photos(
+      "photo-copy",
+      "Create virtual copy",
+      "photo.virtualCopy",
+      {},
+      "plus",
+    ),
+    photos(
+      "photo-tools",
+      "Photo tools…",
+      "workSystem.commands",
+      { group: "all" },
+      "settings",
+    ),
+    {
+      id: "lc-shortcuts",
+      label: "Keyboard shortcuts",
+      icon: "settings",
+      run: () => page.execute("app.shortcuts"),
+    },
+  ];
+}
+
+function outputActions(
   page: CraftPage,
   reference: (() => void) | undefined,
   recipe: boolean,
+  workspace: boolean,
 ) {
-  const actions = document.createElement("div");
-  const pick = document.createElement("button");
-  pick.textContent = recipe ? "Choose photo" : "Add photo";
-  pick.onclick = () => reference?.();
-  if (reference) actions.append(pick);
+  const actions: FileAction[] = workspace ? editorActions(page) : [];
+  if (reference && !workspace)
+    actions.push({
+      id: recipe ? "choose-photo" : "add-photo",
+      label: recipe ? "Choose photo…" : "Add photo…",
+      icon: "image",
+      run: reference,
+    });
   if (typeof window.workSystemCraft?.exportFile === "function") {
-    const format = document.createElement("select");
-    format.ariaLabel = "Export format";
-    for (const [ext, title] of Object.entries(exportFormats))
-      format.add(new Option(title, ext));
-    format.value = exportPreference(window.workSystemCraft);
-    format.onchange = () => {
-      try {
-        window.workSystemCraft.preferences.setItem(
-          "lightcraft.export",
-          format.value,
-        );
-      } catch {
-        notice("Couldn't remember the selected export format.");
-      }
-    };
-    const button = document.createElement("button");
-    button.textContent = "Export image";
-    button.title =
-      "Save a separate image of the selected photo without source metadata";
-    button.onclick = async () => {
-      button.disabled = true;
-      try {
-        await exportImage(page, format.value as Extension);
-      } catch (error) {
-        notice(error instanceof Error ? error.message : String(error));
-      } finally {
-        button.disabled = false;
-      }
-    };
-    actions.append(format, button);
+    for (const [ext, label] of Object.entries(exportFormats)) {
+      actions.push({
+        id: `export-${ext}`,
+        label: `${label} (.${ext})`,
+        group: "export",
+        menu: "Export image",
+        icon: "image",
+        run: () => exportImage(page, ext as Extension),
+      });
+    }
   }
-  return { actions, pick };
+  return actions;
+}
+
+// The preset and zoom inputs used to live above the image. Mount just the
+// requested input for as long as its dialog is open.
+function selectValue(
+  title: string,
+  labels: string[],
+  index: number,
+  apply: (index: number) => Promise<void>,
+) {
+  const dialog = document.createElement("dialog");
+  dialog.className = "lightcraft-photos";
+  dialog.ariaLabel = title;
+  const heading = document.createElement("h2");
+  heading.textContent = title;
+  const list = document.createElement("select");
+  list.ariaLabel = title;
+  for (const label of labels) list.add(new Option(label));
+  list.selectedIndex = index;
+  const cancel = document.createElement("button");
+  cancel.textContent = "Cancel";
+  cancel.onclick = () => dialog.close();
+  const accept = document.createElement("button");
+  accept.textContent = "Apply";
+  const buttons = document.createElement("div");
+  buttons.append(cancel, accept);
+  dialog.append(heading, list, buttons);
+  document.body.append(dialog);
+  return new Promise<void>((resolve, reject) => {
+    dialog.onclose = () => {
+      dialog.remove();
+      resolve();
+    };
+    accept.onclick = () => {
+      if (!dialog.open || list.selectedIndex < 0) return;
+      const selected = list.selectedIndex;
+      dialog.onclose = () => dialog.remove();
+      dialog.close();
+      apply(selected).then(resolve, reject);
+    };
+    dialog.showModal();
+  });
 }
 
 export function libraryTools(
-  photo: Photo,
   page: CraftPage,
+  workspace: boolean,
   reference: (() => void) | undefined,
 ) {
-  const info = document.createElement("span");
-  info.role = "status";
-  info.textContent =
-    "Adjustments and library links are saved locally. Originals stay unchanged.";
-  const file = document.createElement("span");
-  file.textContent = [
-    photo.format,
-    `${photo.width} × ${photo.height}`,
-    photo.previewOnly ? "Embedded preview" : "",
-  ]
-    .filter(Boolean)
-    .join(" · ");
-  const { actions } = outputTools(page, reference, false);
-  bar().replaceChildren(file, info, actions);
+  current = {
+    browse: [],
+    edit: outputActions(page, reference, false, workspace),
+    busy: false,
+  };
+  updateMenu();
 }
 
 export function recipeTools(
   page: CraftPage,
+  workspace: boolean,
   items: Recipe[],
   choose: (index: number) => Promise<void>,
   reference: (() => void) | undefined,
 ) {
-  const tools = bar();
-  const list = document.createElement("select");
-  list.ariaLabel = "Preset";
-  for (const [i, item] of items.entries()) {
-    list.add(new Option(item.name || item.id || `Preset ${i + 1}`, String(i)));
-  }
-  const title = document.createElement("span");
-  title.textContent = list.options[0]?.text ?? "";
-  const info = document.createElement("span");
-  info.role = "status";
-  const { actions, pick: change } = outputTools(page, reference, true);
-  const message = reference
-    ? typeof window.workSystemCraft?.remember === "function"
-      ? "Develop settings save to this file. Project photo links stay local."
-      : "Only develop settings are saved. Reference photos stay in this tab."
-    : "Project photos are unavailable. Using a sample photo.";
-  info.textContent = message;
   let selected = 0;
-  async function run(action: () => Promise<void>) {
-    list.disabled = change.disabled = true;
-    try {
-      await action();
-      selected = list.selectedIndex;
-      info.textContent = message;
-    } catch (error) {
-      list.selectedIndex = selected;
-      info.textContent = error instanceof Error ? error.message : String(error);
-    } finally {
-      list.disabled = change.disabled = false;
-    }
+  const browse: FileAction[] = [];
+  if (!workspace && items.length > 1) {
+    const names = items.map(
+      (item, i) => item.name || item.id || `Preset ${i + 1}`,
+    );
+    browse.push({
+      id: "choose-preset",
+      label: "Choose preset…",
+      icon: "settings",
+      run: () => selectValue("Preset", names, selected, choose),
+    });
   }
-  list.onchange = () => void run(() => choose(list.selectedIndex));
-  tools.replaceChildren(items.length > 1 ? list : title, info, actions);
+  current = {
+    browse,
+    edit: outputActions(page, reference, true, workspace),
+    busy: false,
+  };
+  updateMenu();
   return (index: number) => {
-    list.selectedIndex = selected = index;
+    selected = index;
   };
 }
 
 export function setProtected(active: boolean) {
-  // There is no undo depth for catalog operations in the web API. Stop
-  // pointer edits at the surface instead of guessing from history.list.
   canvas().style.pointerEvents = active ? "none" : "";
-  bar().classList.toggle("protected", active);
+  if (active === protectedView) return;
+  protectedView = active;
+  if (active) closeInputs();
+  updateMenu();
 }
 
-// The web build has no read-only loupe. Keep its image, rendering and
-// navigation, while only exposing viewport operations to the protected file.
 export function photoTools(photo: Photo, page: CraftPage) {
-  const info = document.createElement("span");
-  info.textContent = [
-    photo.format,
-    [photo.width, photo.height].join(" × "),
-    photo.previewOnly ? "Embedded preview" : "",
-  ]
-    .filter(Boolean)
-    .join(" · ");
-  if (photo.previewOnly) info.title = photo.previewOnly;
-  const zoom = document.createElement("select");
-  zoom.ariaLabel = "Photo zoom";
-  for (const level of [
+  const levels = [
     "Fit",
     "Fill",
     "50%",
@@ -170,18 +282,32 @@ export function photoTools(photo: Photo, page: CraftPage) {
     "400%",
     "800%",
     "1600%",
-  ])
-    zoom.add(new Option(level, level.toLowerCase()));
-  zoom.onchange = () => {
-    const value = zoom.value;
-    void page.execute("view.navigate", {
-      zoom: value.endsWith("%")
-        ? { percent: Number.parseInt(value, 10) }
-        : value,
-      pan: [0.5, 0.5],
-    });
+  ];
+  let selected = 0;
+  current = {
+    busy: false,
+    edit: [],
+    browse: [
+      {
+        id: "zoom",
+        label: "Photo zoom…",
+        icon: "settings",
+        run: () =>
+          selectValue("Photo zoom", levels, selected, async (index) => {
+            const value = levels[index]?.toLowerCase();
+            if (!value) return;
+            await page.execute("view.navigate", {
+              zoom: value.endsWith("%")
+                ? { percent: Number.parseInt(value, 10) }
+                : value,
+              pan: [0.5, 0.5],
+            });
+            selected = index;
+          }),
+      },
+    ],
   };
-  bar().append(info, zoom);
+  updateMenu();
   const pane = document.createElement("div");
   pane.id = "lightcraft-pan";
   document.getElementById("craft-stage")?.append(pane);

@@ -1,0 +1,1398 @@
+diff --git a/crates/text/src/fontdb.rs b/crates/text/src/fontdb.rs
+index 0066f61..764f116 100644
+--- a/crates/text/src/fontdb.rs
++++ b/crates/text/src/fontdb.rs
+@@ -596,7 +596,7 @@ fn names(f: &skrifa::FontRef) -> (Option<String>, Option<String>) {
+ /// Segoe UI Symbol (Windows) and the Noto symbol and math fonts (Linux), for signs such as ⌖ and ⤒
+ /// that no text face has. Last is SF Pro (installed, else the macOS system font it names): Apple's
+ /// symbols are private-use characters (U+100000 on) that a face such as SF Compact may lack (#3567).
+-const FALLBACK_FAMILIES: [&str; 43] = [
++const FALLBACK_FAMILIES: &[&str] = &[
+     "Inter",
+     "Helvetica Neue",
+     "Arial",
+@@ -615,6 +615,10 @@ const FALLBACK_FAMILIES: [&str; 43] = [
+     "Malgun Gothic",
+     "Noto Sans CJK KR",
+     "Noto Sans KR",
++    // The Work System web port loads this face before opening the document.
++    // Keep Inter as the primary face, including for mixed Korean/Latin runs.
++    #[cfg(target_arch = "wasm32")]
++    "NanumGothic",
+     "Noto Sans Arabic",
+     "Noto Sans Thai",
+     "Noto Sans Thai UI",
+diff --git a/crates/ui-egui/src/app.rs b/crates/ui-egui/src/app.rs
+index cee4cc5..57706fa 100644
+--- a/crates/ui-egui/src/app.rs
++++ b/crates/ui-egui/src/app.rs
+@@ -30,6 +30,7 @@ impl FigApp {
+         let (left_width, right_width) = session.prefs.panel_widths;
+         let within = |w: f32, range: std::ops::RangeInclusive<f32>| if w.is_finite() { w.clamp(*range.start(), *range.end()) } else { PANEL_DEFAULT };
+         let (left_width, right_width) = (within(left_width, LEFT_PANEL), within(right_width, RIGHT_PANEL));
++        let right_width = if cfg!(target_arch = "wasm32") && right_width == PANEL_DEFAULT { 256.0 } else { right_width };
+         let pages_height = session.prefs.pages_height;
+         Self {
+             ui: UiState { left_width, right_width, pages_height, ..UiState::default() },
+@@ -165,7 +166,12 @@ impl FigApp {
+         // New files take the theme's page colour (existing pages keep theirs).
+         self.session.set_ui_dark(dark);
+         let tokens = if dark { theme::Tokens::dark() } else { theme::Tokens::light() };
+-        theme::apply_with(ctx, tokens.with_accent(theme::accent_color(&self.session.prefs.accent)), self.reduce_motion());
++        let accent = theme::accent_color(&self.session.prefs.accent);
++        #[cfg(target_arch = "wasm32")]
++        let tokens = toolbar::workspace::tokens(tokens, accent);
++        #[cfg(not(target_arch = "wasm32"))]
++        let tokens = tokens.with_accent(accent);
++        theme::apply_with(ctx, tokens, self.reduce_motion());
+         if self.worker.is_none() {
+             self.worker = Some(render_worker::Worker::new(ctx.clone()));
+         }
+@@ -371,7 +377,7 @@ impl FigApp {
+         let embed_canvas = view_only && crate::view_only::canvas(self);
+         // A presentation in a window of its own plays on whatever this window shows.
+         present::show_window(self, &ctx);
+-        if !view_only {
++        if !view_only && !cfg!(target_arch = "wasm32") {
+             tabs::tab_bar(self, ui);
+         }
+         // Control/window work and this pass's physical tab click may have replaced the owner.
+@@ -405,7 +411,16 @@ impl FigApp {
+             self.leave_return_to_instance();
+             let docs = &self.session.docs;
+             self.canvas.drop_closed(|uid| docs.iter().any(|d| d.uid == uid));
+-            home::show(self, ui);
++            // Managed page opens start with Session::empty(). The host puts the
++            // file in pending_opens and dialogs::show below polls that queue,
++            // including its UID callback. Only skip painting the launcher.
++            if cfg!(target_arch = "wasm32") {
++                if std::mem::take(&mut self.ui.home) {
++                    ctx.request_repaint();
++                }
++            } else {
++                home::show(self, ui);
++            }
+             // The shortcuts panel belongs to the canvas; it doesn't hang over the home screen
+             // (cleared after the home widgets, which may have just asked for it).
+             self.ui.shortcuts_panel = false;
+@@ -426,15 +441,22 @@ impl FigApp {
+         // panels are minimized, the left sidebar remains minimized while the right sidebar expands
+         // [...] Once all objects are deselected, the right panel minimizes again" (Explore the
+         // navigation bar and left sidebar). The toolbar stays; Hide UI takes everything.
+-        let narrow = !hidden && ui.available_width() < NARROW_WIDTH;
++        let web = cfg!(target_arch = "wasm32");
++        let narrow = !hidden && if web { ui.available_width() <= 1000.0 } else { ui.available_width() < NARROW_WIDTH };
++        let compact = web && ui.available_width() <= 720.0;
+         // A narrow window has no sidebars beside the canvas to take: its panels open from their
+         // buttons as before, and the interface is minimized again once the window is wide.
+         let minimized = !hidden && !narrow && self.session.ds().is_ok_and(|d| d.view.ui_minimized);
+         let right_minimized = minimized && self.session.selection().is_empty();
++        // A floating panel should not spring open because the window became smaller.
++        if web && !narrow {
++            self.ui.mobile_panel = None;
++        }
+         let mobile = self.ui.mobile_panel.filter(|_| narrow);
+         self.ui.narrow = narrow;
+         // A narrow window shows the right panel when its button asks for it, a board's too.
+         let right_open = (self.right_panel_shown(hidden) && !narrow && !right_minimized) || mobile == Some(MobilePanel::Right);
++        let right_docked = right_open && !(web && narrow);
+         // A field left for the canvas commits as the panels draw, before the canvas takes the press.
+         canvas::release_fields_for_press(&ctx);
+         // A highlighted fill, stroke or effect row goes with the panel it's in, before it draws.
+@@ -444,7 +466,7 @@ impl FigApp {
+         let mirrored = self.ui.mirrored;
+         let side = |start: bool, id: &'static str| if start != mirrored { egui::Panel::left(id) } else { egui::Panel::right(id) };
+         // The Motion timeline docks at the bottom of the window, full width, above both side panels.
+-        if !hidden && !narrow && self.ui.motion_open {
++        if !hidden && (web || !narrow) && self.ui.motion_open {
+             // The panel takes an exact size and its own top edge drags it. A shrunken window keeps
+             // a strip of canvas rather than eating it whole.
+             let tallest = (ui.available_height() - 160.0).max(motion::timeline::MIN_H);
+@@ -456,7 +478,7 @@ impl FigApp {
+                 .frame(egui::Frame::NONE.fill(t.panel))
+                 .show(ui, |ui| motion::timeline::panel(self, ui));
+         }
+-        let rail_shown = !hidden && !minimized && (!narrow || mobile == Some(MobilePanel::Left));
++        let rail_shown = !web && !hidden && !minimized && (!narrow || mobile == Some(MobilePanel::Left));
+         if rail_shown && self.session.prefs.nav_bar_auto_hide {
+             self.nav_bar_peek(&ctx, ui.available_rect_before_wrap(), mirrored);
+         } else {
+@@ -473,22 +495,33 @@ impl FigApp {
+                 });
+         }
+         // The panels are as wide as asked, less in a window too small for them and the canvas.
+-        let left_open = !hidden && !minimized && if narrow { mobile == Some(MobilePanel::Left) } else { !self.ui.left_collapsed };
++        let left_open = !hidden
++            && !minimized
++            && if web {
++                !compact && !self.ui.left_collapsed
++            } else if narrow {
++                mobile == Some(MobilePanel::Left)
++            } else {
++                !self.ui.left_collapsed
++            };
+         // The buttons floating at the canvas's top left sit inside the corner the rulers leave, not
+         // on them; a narrow window's strip beside the open panel grows by the left ruler to hold them.
+         let ruler = self.ruler_inset();
+         let strip = MOBILE_STRIP + ruler;
+-        let (left_w, right_w) = if narrow {
++        let (left_w, right_w) = if narrow && !web {
+             let w = (ui.available_width() - strip).max(0.0);
+             (if left_open { w } else { 0.0 }, w)
+         } else {
+-            fit_panels(ui.available_width(), left_open.then_some(self.ui.left_width), right_open.then_some(self.ui.right_width))
++            fit_panels(ui.available_width(), left_open.then_some(self.ui.left_width), right_docked.then_some(self.ui.right_width))
+         };
+         let room = ui.available_rect_before_wrap();
+         let rows = room.y_range();
+         // The toolbar's pill, taken once, so the sidebars make room for the one it draws.
+-        let pill = (!hidden && mobile.is_none()).then(|| toolbar::kind(self));
+-        let bar = self.toolbar_footprint(&ctx, room, left_open.then_some(left_w), right_open.then_some(right_w), pill);
++        let pill = (!hidden && (web || mobile.is_none())).then(|| toolbar::kind(self));
++        // Keep board, vector-edit and shape-builder controls. The design tools use
++        // the Work System header or compact canvas dock instead of the bottom pill.
++        let pill = pill.filter(|p| !(web && matches!(p, toolbar::Kind::Main(_, false))));
++        let bar = self.toolbar_footprint(&ctx, room, left_open.then_some(left_w), right_docked.then_some(right_w), pill);
+         let mut edges: Vec<(&str, f32, f32, f32)> = Vec::new();
+         // The x of the edge facing the canvas of a panel `w` wide on the window's start (left)
+         // side, or its end side, and which way a drag to the right sizes it.
+@@ -525,7 +558,7 @@ impl FigApp {
+         // Set again only by a Design panel that draws the button, so another tab's press dismisses.
+         self.ui.layout_settings_button = None;
+         self.ui.stroke_settings_button = None;
+-        if right_open {
++        if right_docked {
+             if !narrow {
+                 let (x, grows) = edge(ui, false, right_w);
+                 edges.push(("right", x, right_w, grows));
+@@ -558,6 +591,14 @@ impl FigApp {
+             }
+             canvas::show(self, ui, &mut worker);
+             self.worker = Some(worker);
++            #[cfg(target_arch = "wasm32")]
++            if !hidden && pill.is_none() {
++                // Auxiliary controls (ink colours, Return to instance) used to
++                // hang above the full toolbar. Leave room for the zoom control.
++                let anchor = rect.with_min_y(rect.bottom() - 40.0);
++                crate::canvas::ink_bar::show(self, ui, anchor);
++                toolbar::return_button(self, ui, anchor, &t);
++            }
+             if let Some(pill) = pill {
+                 ui.scope_builder(egui::UiBuilder::new().id_salt("toolbar"), |ui| {
+                     // Painted and pressed over the sidebars where the canvas is narrower than it.
+@@ -567,7 +608,11 @@ impl FigApp {
+                 });
+             }
+         });
+-        if narrow {
++        #[cfg(target_arch = "wasm32")]
++        if !hidden {
++            toolbar::workspace::overlay(self, &ctx, compact, pill.is_none(), ruler);
++        }
++        if narrow && !web {
+             // In the strip beside the open panel; with none open, on the Design panel's side.
+             let at_right = (mobile == Some(MobilePanel::Left)) != mirrored;
+             let x = if at_right { ctx.content_rect().max.x - strip } else { ctx.content_rect().min.x } + ruler + 4.0;
+diff --git a/crates/ui-egui/src/app/commands.rs b/crates/ui-egui/src/app/commands.rs
+index 398e97b..8e80046 100644
+--- a/crates/ui-egui/src/app/commands.rs
++++ b/crates/ui-egui/src/app/commands.rs
+@@ -225,6 +225,12 @@ impl FigApp {
+     pub fn handle_ui_requests(&mut self) {
+         let reqs = std::mem::take(&mut self.session.ui_requests);
+         for r in reqs {
++            if cfg!(target_arch = "wasm32")
++                && self.ui.narrow
++                && matches!(r.kind.as_str(), "panel.design" | "panel.prototype" | "panel.devMode" | "panel.designPrototype")
++            {
++                self.ui.mobile_panel = Some(MobilePanel::Right);
++            }
+             match r.kind.as_str() {
+                 "dialog.about" => {
+                     self.ui.about = true;
+@@ -281,7 +287,13 @@ impl FigApp {
+                     self.save_prefs();
+                 }
+                 "focus.region" => self.ui.nav.step(r.data.get("step").and_then(Value::as_i64).unwrap_or(1).clamp(-4, 4) as i32),
+-                "panel.layers" => self.ui.left_tab = LeftTab::File,
++                "panel.layers" => {
++                    self.ui.left_tab = LeftTab::File;
++                    if cfg!(target_arch = "wasm32") {
++                        self.ui.versions = Default::default();
++                        self.ui.open_left_panel();
++                    }
++                }
+                 "panel.assets" => {
+                     self.ui.left_tab = LeftTab::Assets;
+                     self.ui.open_left_panel();
+diff --git a/crates/ui-egui/src/canvas/board_facilitate.rs b/crates/ui-egui/src/canvas/board_facilitate.rs
+index cddf013..993d62a 100644
+--- a/crates/ui-egui/src/canvas/board_facilitate.rs
++++ b/crates/ui-egui/src/canvas/board_facilitate.rs
+@@ -59,7 +59,7 @@ pub fn show(app: &mut FigApp, ctx: &egui::Context, canvas: Rect) {
+     egui::Area::new(egui::Id::unique("board_facilitate"))
+         .order(egui::Order::Middle)
+         .pivot(Align2::RIGHT_TOP)
+-        .fixed_pos(pos2(canvas.max.x - 12.0, canvas.min.y + 12.0))
++        .fixed_pos(pos2(canvas.max.x - 12.0, canvas.min.y + if cfg!(target_arch = "wasm32") && app.ui.narrow { 44.0 } else { 12.0 }))
+         .show(ctx, |ui| {
+             egui::Frame::NONE
+                 .fill(t.panel)
+@@ -79,7 +79,7 @@ pub fn show(app: &mut FigApp, ctx: &egui::Context, canvas: Rect) {
+                         // for (and while the interface is minimized with nothing selected): they
+                         // show here whenever it isn't drawn (it draws before the canvas), but not
+                         // while the whole interface is hidden.
+-                        if !hidden && app.ui.right_panel_rect.is_none() {
++                        if !cfg!(target_arch = "wasm32") && !hidden && app.ui.right_panel_rect.is_none() {
+                             ui.add_space(4.0);
+                             ui.separator();
+                             ui.add_space(4.0);
+@@ -163,36 +163,40 @@ fn timer_part(app: &mut FigApp, ui: &mut Ui, timer: Option<BoardTimer>, now: u64
+ 
+ /// The timer button's popover: presets and a custom length, and your music while it runs.
+ fn timer_popup(app: &mut FigApp, anchor: &egui::Response) {
+-    crate::right::menu_popup(anchor).width(300.0).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+-        ui.spacing_mut().item_spacing = vec2(6.0, 8.0);
+-        ui.add_space(2.0);
+-        ui.label(RichText::new(tr("Timer")).font(semibold(12.0)));
+-        let mut start = None;
+-        ui.horizontal(|ui| {
+-            ui.spacing_mut().item_spacing.x = 4.0;
+-            for m in PRESETS {
+-                if widgets::button(ui, &trf("{n} min", &[("n", &m)]), false, true).clicked() {
+-                    start = Some(m);
++    let requested = anchor.ctx.data_mut(|d| d.remove_temp::<u64>(egui::Id::unique("ws_timer")));
++    let open = requested.is_some() && requested == app.session.ds().ok().map(|ds| ds.uid);
++    crate::right::menu_popup(anchor).open_below(open, anchor.rect).width(300.0).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(
++        |ui| {
++            ui.spacing_mut().item_spacing = vec2(6.0, 8.0);
++            ui.add_space(2.0);
++            ui.label(RichText::new(tr("Timer")).font(semibold(12.0)));
++            let mut start = None;
++            ui.horizontal(|ui| {
++                ui.spacing_mut().item_spacing.x = 4.0;
++                for m in PRESETS {
++                    if widgets::button(ui, &trf("{n} min", &[("n", &m)]), false, true).clicked() {
++                        start = Some(m);
++                    }
+                 }
++            });
++            ui.horizontal(|ui| {
++                let id = egui::Id::unique("board_timer_minutes");
++                let mut minutes: u32 = ui.data(|d| d.get_temp(id)).unwrap_or(5);
++                widgets::label(ui, tr("Minutes"), Tokens::get(ui.ctx()).text_secondary);
++                ui.add(egui::DragValue::new(&mut minutes).range(1..=1440).speed(0.25));
++                ui.data_mut(|d| d.insert_temp(id, minutes));
++                if widgets::button(ui, tr("Start"), true, true).clicked() {
++                    start = Some(minutes);
++                }
++            });
++            ui.separator();
++            crate::timer_music::settings(app, ui);
++            if let Some(minutes) = start {
++                app.run("board.timer", json!({"action": "start", "minutes": minutes}));
++                ui.close();
+             }
+-        });
+-        ui.horizontal(|ui| {
+-            let id = egui::Id::unique("board_timer_minutes");
+-            let mut minutes: u32 = ui.data(|d| d.get_temp(id)).unwrap_or(5);
+-            widgets::label(ui, tr("Minutes"), Tokens::get(ui.ctx()).text_secondary);
+-            ui.add(egui::DragValue::new(&mut minutes).range(1..=1440).speed(0.25));
+-            ui.data_mut(|d| d.insert_temp(id, minutes));
+-            if widgets::button(ui, tr("Start"), true, true).clicked() {
+-                start = Some(minutes);
+-            }
+-        });
+-        ui.separator();
+-        crate::timer_music::settings(app, ui);
+-        if let Some(minutes) = start {
+-            app.run("board.timer", json!({"action": "start", "minutes": minutes}));
+-            ui.close();
+-        }
+-    });
++        },
++    );
+ }
+ 
+ fn vote_part(app: &mut FigApp, ui: &mut Ui, vote: VoteView, editable: bool, t: &Tokens) {
+diff --git a/crates/ui-egui/src/canvas/input.rs b/crates/ui-egui/src/canvas/input.rs
+index 70c921b..0d78839 100644
+--- a/crates/ui-egui/src/canvas/input.rs
++++ b/crates/ui-egui/src/canvas/input.rs
+@@ -129,8 +129,16 @@ fn import_dropped(app: &mut FigApp, ctx: &egui::Context, hover_pos: Option<egui:
+     for f in dropped {
+         let path = f.path().to_path_buf();
+         if crate::is_document(&path) {
+-            crate::pending_open::open_dropped(app, &f);
+-            continue;
++            #[cfg(target_arch = "wasm32")]
++            {
++                app.toast(crate::i18n::tr("Open designs in Work System or use Add asset to import a copy."));
++                continue;
++            }
++            #[cfg(not(target_arch = "wasm32"))]
++            {
++                crate::pending_open::open_dropped(app, &f);
++                continue;
++            }
+         }
+         if refused || crate::menus::dev_mode_refuses(app, "file.import") {
+             refused = true;
+diff --git a/crates/ui-egui/src/control.rs b/crates/ui-egui/src/control.rs
+index aea17a7..0c7607d 100644
+--- a/crates/ui-egui/src/control.rs
++++ b/crates/ui-egui/src/control.rs
+@@ -1275,6 +1275,10 @@ fn ui_input(app: &mut FigApp, ctx: &Context, p: &Value) -> Result<Value, String>
+ }
+ 
+ fn ui_set_view(app: &mut FigApp, ctx: &Context, p: &Value) -> Result<(), String> {
++    #[cfg(target_arch = "wasm32")]
++    if let Some(action) = p.get("workSystem") {
++        crate::toolbar::workspace::dispatch(app, ctx, action)?;
++    }
+     if let Some(t) = p.get("rightTab").and_then(Value::as_str) {
+         app.ui.right_tab = match t {
+             "prototype" => crate::RightTab::Prototype,
+diff --git a/crates/ui-egui/src/dialogs.rs b/crates/ui-egui/src/dialogs.rs
+index 4022cfd..450ef97 100644
+--- a/crates/ui-egui/src/dialogs.rs
++++ b/crates/ui-egui/src/dialogs.rs
+@@ -158,7 +158,13 @@ pub(crate) fn tab_strip<T: Copy + PartialEq>(ui: &mut egui::Ui, t: &Tokens, tabs
+             let galley = ui.painter().layout_no_wrap(label.into(), semibold(11.0), if active { t.text } else { t.text_secondary });
+             let (r, resp) = ui.allocate_exact_size(vec2(galley.size().x + 16.0, 24.0), Sense::click());
+             resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, label));
+-            if active || resp.hovered() {
++            if cfg!(target_arch = "wasm32") {
++                crate::a11y::tab(&resp, label, active);
++                crate::a11y::ring_around(ui, r, &resp);
++                if active {
++                    ui.painter().hline(r.shrink(4.0).x_range(), r.bottom() - 1.0, egui::Stroke::new(2.0, t.text));
++                }
++            } else if active || resp.hovered() {
+                 ui.painter().rect_filled(r, CornerRadius::same(5), t.hover);
+             }
+             ui.painter().galley(egui::pos2(r.min.x + 8.0, r.center().y - galley.size().y / 2.0), galley, t.text);
+diff --git a/crates/ui-egui/src/menus.rs b/crates/ui-egui/src/menus.rs
+index 7bbd7be..4dcf6f9 100644
+--- a/crates/ui-egui/src/menus.rs
++++ b/crates/ui-egui/src/menus.rs
+@@ -99,6 +99,11 @@ pub(crate) fn copy_file_id(app: &mut FigApp, uid: u64) {
+ /// Run a menu, shortcut or palette action by id: actions that need the UI (dialogs, panels, the
+ /// clipboard) are handled here, the rest go to the engine.
+ pub fn invoke(app: &mut FigApp, id: &str) {
++    // Custom shortcuts and palette Recents must respect the same document
++    // boundary as the menu. The page transport still owns file.open/close.
++    if cfg!(target_arch = "wasm32") && workspace_owns(id) {
++        return;
++    }
+     if dev_mode_refuses(app, id) {
+         return;
+     }
+@@ -533,7 +538,38 @@ pub fn available(id: &str) -> bool {
+ /// Commands this platform can't run, left out of its menus: the browser can neither start another
+ /// app nor see the file it saves, has no video encoder, and has no Agent tab to draw a vector with.
+ fn platform_hides(id: &str) -> bool {
+-    cfg!(target_arch = "wasm32") && matches!(id, "image.editInPhotoCraft" | "motion.export" | "vector.generate")
++    cfg!(target_arch = "wasm32") && (workspace_owns(id) || matches!(id, "image.editInPhotoCraft" | "motion.export" | "vector.generate"))
++}
++
++fn workspace_owns(id: &str) -> bool {
++    matches!(
++        id,
++        "file.new"
++            | "file.newBoard"
++            | "file.newFromTemplate"
++            | "window.new"
++            | "file.open"
++            | "file.close"
++            | "file.reopenClosed"
++            | "file.openRecent"
++            | "file.duplicate"
++            | "file.revert"
++            | "file.save"
++            | "file.saveAs"
++            | "version.duplicate"
++            | "doc.nextTab"
++            | "doc.previousTab"
++            | "view.fullscreen"
++            | "view.autoHideNavBar"
++            | "view.multiplayerCursors"
++            | "help.gettingStarted"
++            | "help.page"
++            | "help.checkForUpdates"
++            | "app.checkForUpdates"
++            | "app.quit"
++            | "pref.publishServer"
++            | "library.publishToServer"
++    ) || id.starts_with("collab.")
+ }
+ 
+ /// Whether this build runs plugins. The browser version has no plugin runtime (#2720): its main
+@@ -572,7 +608,10 @@ fn menu_level(app: &mut FigApp, ui: &mut Ui, prefix: &str) -> bool {
+                 }
+                 continue;
+             }
+-            if platform_hides(m.id) {
++            if platform_hides(m.id)
++                || (cfg!(target_arch = "wasm32")
++                    && matches!(m.id, "file.exportFramesPdf" | "file.exportPrototypeHtml" | "file.exportMarkdown" | "file.exportSvg"))
++            {
+                 continue;
+             }
+             last_sep = false;
+@@ -585,8 +624,14 @@ fn menu_level(app: &mut FigApp, ui: &mut Ui, prefix: &str) -> bool {
+             // One window in the browser.
+             let enabled = available(m.id) && !(m.id == "window.new" && ui.ctx().embed_viewports());
+             let checked = figcraft_engine::cmd::view::checked(&app.session, m.id).unwrap_or(false);
+-            let (hit, highlighted) =
+-                item_row(ui, &i18n::menu_item(m.id, m.label), crate::shortcuts::shortcut(m.id).unwrap_or(""), enabled, checked, &t);
++            let mut label = i18n::menu_item(m.id, m.label);
++            if cfg!(target_arch = "wasm32") && m.id == "file.rename" {
++                label = tr("Rename design…").into();
++            }
++            if cfg!(target_arch = "wasm32") && m.id == "file.export" {
++                label = tr("Export settings…").into();
++            }
++            let (hit, highlighted) = item_row(ui, &label, crate::shortcuts::shortcut(m.id).unwrap_or(""), enabled, checked, &t);
+             if hit && enabled {
+                 clicked = Some(m.id);
+             }
+@@ -703,7 +748,7 @@ pub fn popups(app: &mut FigApp, ctx: &egui::Context) {
+     if app.ui.main_menu {
+         let mut close = false;
+         let area = egui::Area::new(main_menu_id())
+-            .fixed_pos(pos2(8.0, crate::tabs::HEIGHT + 48.0))
++            .fixed_pos(pos2(8.0, if cfg!(target_arch = "wasm32") { 8.0 } else { crate::tabs::HEIGHT + 48.0 }))
+             .order(egui::Order::Foreground)
+             .constrain_to(tree::vertical_bounds(ctx))
+             .show(ctx, |ui| {
+@@ -738,7 +783,7 @@ pub fn popups(app: &mut FigApp, ctx: &egui::Context) {
+                             SubmenuOptions {
+                                 area: Id::unique(("menu", *top)),
+                                 key: top,
+-                                label: tr(top),
++                                label: if cfg!(target_arch = "wasm32") && *top == "File" { tr("Document") } else { tr(top) },
+                                 gap: 12.0,
+                                 constrain: false,
+                                 tokens: &t,
+diff --git a/crates/ui-egui/src/menus/palette.rs b/crates/ui-egui/src/menus/palette.rs
+index 810ddd9..7cdcee4 100644
+--- a/crates/ui-egui/src/menus/palette.rs
++++ b/crates/ui-egui/src/menus/palette.rs
+@@ -3,8 +3,8 @@ use figcraft_doc::NodeId;
+ use crate::widgets::plugin_tile::{TILE, plugin_tile};
+ 
+ use super::{
+-    Align2, Color32, CornerRadius, FigApp, Id, MENU, Rect, SEP, Sense, Stroke, StrokeKind, Tokens, Ui, available, i18n, invoke, json, pos2,
+-    pretty_shortcut, record_recent, regular, tr, vec2,
++    Align2, CornerRadius, FigApp, Id, MENU, Rect, SEP, Sense, Stroke, StrokeKind, Tokens, Ui, available, i18n, invoke, json, pos2, pretty_shortcut,
++    record_recent, regular, tr, vec2,
+ };
+ 
+ /// The Actions palette's tab.
+@@ -41,8 +41,8 @@ pub(super) fn palette(app: &mut FigApp, ctx: &egui::Context) {
+     let t = Tokens::get(ctx);
+     // Same centre and width as the toolbar pill (it centres on the canvas, not the window),
+     // floating 8 px above it. Fixed size: switching tabs never resizes the panel.
+-    let bar_w = crate::toolbar::bar_width(app);
+     let bar = crate::toolbar::bar_rect(app, ctx);
++    let bar_w = if cfg!(target_arch = "wasm32") { bar.width().max(24.0) } else { crate::toolbar::bar_width(app) };
+     let area = Rect::from_min_max(pos2(bar.min.x, bar.min.y - 8.0 - (PALETTE_H + 16.0)), pos2(bar.max.x, bar.min.y - 8.0));
+     let mut run: Option<String> = None;
+     let mut close = false;
+@@ -107,17 +107,32 @@ pub(super) fn palette(app: &mut FigApp, ctx: &egui::Context) {
+                     ui.spacing_mut().item_spacing = vec2(4.0, 0.0);
+                     for (tab, label) in tabs {
+                         let active = app.ui.palette_tab == tab;
+-                        // The frame stays on for every tab (transparent when idle) so the
+-                        // active pill never moves its neighbours.
+-                        let resp = ui.add(
+-                            egui::Button::new(egui::RichText::new(label).size(12.0).color(if active { t.text } else { t.text_secondary }))
+-                                .frame(true)
+-                                .fill(if active { t.hover } else { Color32::TRANSPARENT })
+-                                .corner_radius(CornerRadius::same(6)),
+-                        );
+-                        if resp.clicked() {
+-                            app.ui.palette_tab = tab;
+-                            app.ui.palette_hi = 0;
++                        #[cfg(target_arch = "wasm32")]
++                        {
++                            if tab != PaletteTab::Plugins {
++                                let (line, _) = ui.allocate_exact_size(vec2(60.0, 30.0), Sense::hover());
++                                let mut x = line.left();
++                                if crate::toolbar::workspace::tab(ui, line, &mut x, label, active) {
++                                    app.ui.palette_tab = tab;
++                                    app.ui.palette_hi = 0;
++                                }
++                            }
++                            continue;
++                        }
++                        #[cfg(not(target_arch = "wasm32"))]
++                        {
++                            // The frame stays on for every tab (transparent when idle) so the
++                            // active pill never moves its neighbours.
++                            let resp = ui.add(
++                                egui::Button::new(egui::RichText::new(label).size(12.0).color(if active { t.text } else { t.text_secondary }))
++                                    .frame(true)
++                                    .fill(if active { t.hover } else { egui::Color32::TRANSPARENT })
++                                    .corner_radius(CornerRadius::same(6)),
++                            );
++                            if resp.clicked() {
++                                app.ui.palette_tab = tab;
++                                app.ui.palette_hi = 0;
++                            }
+                         }
+                     }
+                 });
+diff --git a/crates/ui-egui/src/panels/dev_compare.rs b/crates/ui-egui/src/panels/dev_compare.rs
+index fb44ef7..645cb67 100644
+--- a/crates/ui-egui/src/panels/dev_compare.rs
++++ b/crates/ui-egui/src/panels/dev_compare.rs
+@@ -283,7 +283,12 @@ pub(crate) fn header(ui: &mut Ui, t: &Tokens, title: &str, name: &str, mode: &mu
+         let resp = ui.interact(cell, Id::unique(("compare_mode", label)), Sense::click());
+         let on = *mode == *m;
+         crate::a11y::tab(&resp, label, on);
+-        if on {
++        if cfg!(target_arch = "wasm32") {
++            if on {
++                ui.painter().hline(cell.shrink(5.0).x_range(), r.bottom() - 2.0, Stroke::new(2.0, t.text));
++            }
++            crate::a11y::ring_around(ui, cell, &resp);
++        } else if on {
+             ui.painter().rect_filled(cell, CornerRadius::same(5), t.field);
+             ui.painter().rect_stroke(cell, CornerRadius::same(5), Stroke::new(1.0, t.border), StrokeKind::Inside);
+         } else if resp.hovered() {
+diff --git a/crates/ui-egui/src/panels/layers.rs b/crates/ui-egui/src/panels/layers.rs
+index f711441..7ffaa11 100644
+--- a/crates/ui-egui/src/panels/layers.rs
++++ b/crates/ui-egui/src/panels/layers.rs
+@@ -13,7 +13,7 @@ use crate::icons::{self, Icon};
+ use crate::theme::{Tokens, regular, semibold};
+ use crate::{FigApp, LeftTab};
+ 
+-pub const ROW: f32 = 32.0;
++pub const ROW: f32 = if cfg!(target_arch = "wasm32") { 28.0 } else { 32.0 };
+ /// Width of the icon rail left of the side panel; the Home tab above it is as wide.
+ pub const RAIL_WIDTH: f32 = 56.0;
+ /// Size of the rail's tab icons: 20 pt, which `icons::paint` draws at 20 pt at 100 % and 200 %
+@@ -186,6 +186,31 @@ pub fn left_panel(app: &mut FigApp, ui: &mut Ui) {
+         crate::chat::panel(app, ui);
+         return;
+     }
++    #[cfg(not(target_arch = "wasm32"))]
++    native_header(app, ui);
++    #[cfg(target_arch = "wasm32")]
++    let search = workspace_header(app, ui);
++    #[cfg(not(target_arch = "wasm32"))]
++    let search = false;
++    match app.ui.left_tab {
++        // The browser build has no agent: its tab shows the file.
++        LeftTab::File | LeftTab::Agent => {
++            pages(app, ui);
++            layers(app, ui, search);
++        }
++        #[cfg(not(target_arch = "wasm32"))]
++        LeftTab::Icons => crate::icons_panel::show(app, ui),
++        // Never chosen in the browser build, which has no icon libraries.
++        #[cfg(target_arch = "wasm32")]
++        LeftTab::Icons => {}
++        LeftTab::Assets => crate::assets_panel::show(app, ui),
++        LeftTab::Plugins => crate::dialogs::plugins_ui::docked(app, ui),
++        LeftTab::Shapes => crate::shapes_panel::show(app, ui),
++    }
++}
++
++#[cfg(not(target_arch = "wasm32"))]
++fn native_header(app: &mut FigApp, ui: &mut Ui) {
+     let t = Tokens::get(ui.ctx());
+     let full = ui.max_rect();
+     // Header: file name (or "Assets") + branch menu + collapse.
+@@ -241,21 +266,46 @@ pub fn left_panel(app: &mut FigApp, ui: &mut Ui) {
+         app.run("view.minimize", json!({}));
+     }
+     ui.painter().line_segment([head.left_bottom(), head.right_bottom()], Stroke::new(1.0, t.border));
+-    match app.ui.left_tab {
+-        // The browser build has no agent: its tab shows the file.
+-        LeftTab::File | LeftTab::Agent => {
+-            pages(app, ui);
+-            layers(app, ui);
++}
++
++#[cfg(target_arch = "wasm32")]
++fn workspace_header(app: &mut FigApp, ui: &mut Ui) -> bool {
++    let t = Tokens::get(ui.ctx());
++    let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
++    ui.painter().hline(head.x_range(), head.bottom(), Stroke::new(1.0, t.border));
++    let mut x = head.left() + 4.0;
++    for (tab, label) in [(LeftTab::File, tr("Layers")), (LeftTab::Assets, tr("Assets")), (LeftTab::Shapes, tr("Shapes"))] {
++        if tab == LeftTab::Shapes && !app.session.doc().is_ok_and(figcraft_engine::board::is_board) {
++            continue;
++        }
++        if crate::toolbar::workspace::tab(ui, head, &mut x, label, app.ui.left_tab == tab) {
++            app.ui.left_tab = tab;
+         }
+-        #[cfg(not(target_arch = "wasm32"))]
+-        LeftTab::Icons => crate::icons_panel::show(app, ui),
+-        // Never chosen in the browser build, which has no icon libraries.
+-        #[cfg(target_arch = "wasm32")]
+-        LeftTab::Icons => {}
+-        LeftTab::Assets => crate::assets_panel::show(app, ui),
+-        LeftTab::Plugins => crate::dialogs::plugins_ui::docked(app, ui),
+-        LeftTab::Shapes => crate::shapes_panel::show(app, ui),
+     }
++    if app.ui.left_tab != LeftTab::File {
++        return false;
++    }
++    let find = search_button(app, ui, head);
++    // Internal branches are part of the archive, independent of the project branch.
++    let main = figcraft_engine::branches::file_tab(&app.session);
++    if app.session.docs.get(main).is_some_and(|d| !d.branches.is_empty()) {
++        let (bar, _) = ui.allocate_exact_size(vec2(head.width(), 28.0), Sense::hover());
++        let rtl = crate::widgets::rtl(ui);
++        branch_header(app, ui, bar, rtl);
++    }
++    let start = std::mem::take(&mut app.ui.rename_file);
++    let key = Id::unique("edit_design_name");
++    if start || ui.data(|d| d.get_temp::<bool>(key)).unwrap_or(false) {
++        let name = app.session.doc().map(|d| d.name.clone()).unwrap_or_default();
++        let id = Id::unique("filename");
++        let (area, _) = ui.allocate_exact_size(vec2(head.width(), 32.0), Sense::hover());
++        let (new, open) = crate::widgets::rename_field(ui, id, &name, area.shrink2(vec2(12.0, 4.0)), semibold(12.0), start);
++        ui.data_mut(|d| d.insert_temp(key, open));
++        if let Some(new) = new {
++            app.run("file.rename", json!({"name": new}));
++        }
++    }
++    find
+ }
+ 
+ /// Branch and version control trigger below the file name: shows Main or the active branch,
+@@ -310,7 +360,8 @@ fn branch_header(app: &mut FigApp, ui: &mut Ui, head: Rect, rtl: bool) {
+     let shown = crate::widgets::elide_font(ui, &label, max_label_w, font.clone());
+     let galley = ui.painter().layout_no_wrap(shown, font, Color32::PLACEHOLDER);
+     let pill_w = (PAD_X * 2.0 + ICON_W + GAP + galley.size().x + GAP + CHEV_W).min(max_pill_w);
+-    let pill_ltr = Rect::from_min_size(pos2(head.min.x + 10.0, head.min.y + 35.0), vec2(pill_w, 24.0));
++    let pill_ltr =
++        Rect::from_min_size(pos2(head.min.x + 10.0, head.min.y + if cfg!(target_arch = "wasm32") { 2.0 } else { 35.0 }), vec2(pill_w, 24.0));
+     let pill = crate::widgets::flip_rect(rtl, head, pill_ltr);
+ 
+     let tip = match current_branch {
+@@ -1442,7 +1493,7 @@ fn paint_row_bg(ui: &Ui, t: &Tokens, rr: Rect, state: [bool; 3], hovered: bool)
+ 
+ /// Draw the layer tree with search, cached rows, reveal-selection expansion and scrolling,
+ /// rename/Tab navigation, selection and drag/drop, sweep toggles and Dev Mode restrictions.
+-fn layers(app: &mut FigApp, ui: &mut Ui) {
++fn layers(app: &mut FigApp, ui: &mut Ui, search: bool) {
+     let t = Tokens::get(ui.ctx());
+     // Dev Mode only inspects: rows select and expand, but don't rename, reorder, hide or lock.
+     let dev = app.ui.right_tab == crate::RightTab::Inspect;
+@@ -1450,24 +1501,19 @@ fn layers(app: &mut FigApp, ui: &mut Ui) {
+         app.ui.rename = None;
+     }
+     let w = ui.available_width();
+-    let (hr, _) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
+     let rtl = crate::widgets::rtl(ui);
+-    let fx = |x: f32| crate::widgets::flip_x(rtl, hr, x);
+-    let start = if rtl { Align2::RIGHT_CENTER } else { Align2::LEFT_CENTER };
+-    ui.painter().text(pos2(fx(hr.min.x + 16.0), hr.center().y), start, tr("Layers"), semibold(11.0), t.text);
+-    let sr = Rect::from_center_size(pos2(fx(hr.max.x - 22.0), hr.center().y), vec2(24.0, 24.0));
+-    let sresp = ui.interact(sr, ui.scope_id().with("layer_search_btn"), Sense::click()).tip(tr("Search layers"));
+-    if sresp.hovered() || app.ui.layer_search {
+-        ui.painter().rect_filled(sr, CornerRadius::same(5), t.hover);
+-    }
+-    icons::paint(ui.painter(), crate::widgets::icon_glyph_rect(sr), Icon::Search, t.icon);
+-    let search_id = Id::unique("layer_search_field");
+-    if sresp.clicked() {
+-        app.ui.layer_search = !app.ui.layer_search;
+-        app.ui.layer_filter.clear();
+-    }
++    let search = if cfg!(target_arch = "wasm32") {
++        ui.add_space(6.0);
++        search
++    } else {
++        let (hr, _) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
++        let fx = |x: f32| crate::widgets::flip_x(rtl, hr, x);
++        let start = if rtl { Align2::RIGHT_CENTER } else { Align2::LEFT_CENTER };
++        ui.painter().text(pos2(fx(hr.min.x + 16.0), hr.center().y), start, tr("Layers"), semibold(11.0), t.text);
++        search_button(app, ui, hr)
++    };
+     if app.ui.layer_search {
+-        search_field(ui, w, search_id, tr("Find layers"), &mut app.ui.layer_filter, &mut app.ui.layer_search, sresp.clicked());
++        search_field(ui, w, Id::unique("layer_search_field"), tr("Find layers"), &mut app.ui.layer_filter, &mut app.ui.layer_search, search);
+     }
+     let Ok(ds) = app.session.ds() else { return };
+     let doc = ds.doc.clone();
+@@ -1776,3 +1822,20 @@ fn layers(app: &mut FigApp, ui: &mut Ui) {
+     }
+     let _ = Color32::TRANSPARENT;
+ }
++
++fn search_button(app: &mut FigApp, ui: &mut Ui, hr: Rect) -> bool {
++    let t = Tokens::get(ui.ctx());
++    let rtl = crate::widgets::rtl(ui);
++    let fx = |x: f32| crate::widgets::flip_x(rtl, hr, x);
++    let sr = Rect::from_center_size(pos2(fx(hr.max.x - 22.0), hr.center().y), vec2(24.0, 24.0));
++    let sresp = ui.interact(sr, ui.scope_id().with("layer_search_btn"), Sense::click()).tip(tr("Search layers"));
++    if sresp.hovered() || app.ui.layer_search {
++        ui.painter().rect_filled(sr, CornerRadius::same(5), t.hover);
++    }
++    icons::paint(ui.painter(), crate::widgets::icon_glyph_rect(sr), Icon::Search, t.icon);
++    if sresp.clicked() {
++        app.ui.layer_search = !app.ui.layer_search;
++        app.ui.layer_filter.clear();
++    }
++    sresp.clicked()
++}
+diff --git a/crates/ui-egui/src/panels/right.rs b/crates/ui-egui/src/panels/right.rs
+index 7d3717e..499aec6 100644
+--- a/crates/ui-egui/src/panels/right.rs
++++ b/crates/ui-egui/src/panels/right.rs
+@@ -175,6 +175,52 @@ pub fn right_panel(app: &mut FigApp, ui: &mut Ui) {
+     let x = if app.ui.mirrored { edge.max.x } else { edge.min.x };
+     ui.painter().vline(x, edge.y_range(), Stroke::new(1.0, t.border));
+     let w = ui.available_width();
++    #[cfg(not(target_arch = "wasm32"))]
++    native_header(app, ui, w, &t);
++    #[cfg(target_arch = "wasm32")]
++    {
++        let (tabs, _) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
++        ui.painter().hline(tabs.x_range(), tabs.bottom(), Stroke::new(1.0, t.border));
++        let mut x = tabs.left() + 4.0;
++        for (tab, label) in [(RightTab::Design, tr("Design")), (RightTab::Prototype, tr("Prototype")), (RightTab::Inspect, tr("Dev"))] {
++            if tab == RightTab::Inspect && app.ui.right_tab != tab {
++                continue;
++            }
++            if tab == RightTab::Prototype && app.session.doc().is_ok_and(figcraft_engine::board::is_board) {
++                continue;
++            }
++            if crate::toolbar::workspace::tab(ui, tabs, &mut x, label, app.ui.right_tab == tab) {
++                if app.ui.right_tab != tab {
++                    crate::proto_panel::open_editor(ui.ctx(), None);
++                }
++                if app.session.tool.tool == figcraft_engine::ToolId::Comment {
++                    crate::toolbar::choose(app, figcraft_engine::ToolId::Move);
++                }
++                app.ui.right_tab = tab;
++            }
++        }
++    }
++    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
++        ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
++        if app.session.tool.tool == figcraft_engine::ToolId::Comment {
++            crate::comments::panel(app, ui);
++            ui.add_space(80.0);
++            return;
++        }
++        match app.ui.right_tab {
++            // The Frame tool shows the frame presets.
++            RightTab::Design if app.session.tool.tool == figcraft_engine::ToolId::Frame => crate::frame_presets::panel(app, ui),
++            RightTab::Design => design(app, ui),
++            RightTab::Prototype => crate::proto_panel::prototype(app, ui),
++            RightTab::Inspect => inspect(app, ui),
++        }
++        ui.add_space(80.0);
++        a11y::scroll_focus(&mut app.ui.nav, ui);
++    });
++}
++
++#[cfg(not(target_arch = "wasm32"))]
++fn native_header(app: &mut FigApp, ui: &mut Ui, w: f32, t: &Tokens) {
+     // Top bar: people (you and the others in a live session), present, share.
+     let (top, _) = ui.allocate_exact_size(vec2(w, 48.0), Sense::hover());
+     // As wide as its label needs (longer in some languages).
+@@ -232,17 +278,34 @@ pub fn right_panel(app: &mut FigApp, ui: &mut Ui) {
+         }
+         x = r.max.x + 2.0;
+     }
++    let zr = Rect::from_min_size(pos2(tabs.max.x - 64.0, tabs.center().y - 12.0), vec2(56.0, 24.0));
++    zoom_menu(app, ui, zr);
++    ui.painter().line_segment([tabs.left_bottom(), tabs.right_bottom()], Stroke::new(1.0, t.border));
++}
++
++pub(crate) fn zoom_menu(app: &mut FigApp, ui: &mut Ui, zr: Rect) {
++    let t = Tokens::get(ui.ctx());
+     // Zoom menu.
+     let zoom = app.session.ds().map(|d| d.view.zoom).unwrap_or(1.0);
+-    let zr = Rect::from_min_size(pos2(tabs.max.x - 64.0, tabs.center().y - 12.0), vec2(56.0, 24.0));
+     let zresp = ui.interact(zr, ui.scope_id().with("zoommenu"), Sense::click());
+     // The value is only spelled out while a screen reader reads the tree.
+     let value = if a11y::active(&zresp.ctx) { format!("{}%", (zoom * 100.0).round()) } else { String::new() };
+     a11y::combo(&zresp, tr("Zoom"), &value, a11y::menu_open(&zresp));
++    if cfg!(target_arch = "wasm32") {
++        ui.painter().rect(zr, 8.0, t.panel, Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
++        a11y::ring_around(ui, zr, &zresp);
++    }
+     if zresp.hovered() {
+         ui.painter().rect_filled(zr, CornerRadius::same(5), t.hover);
+     }
+-    ui.painter().text(pos2(zr.min.x + 6.0, zr.center().y), Align2::LEFT_CENTER, format!("{}%", (zoom * 100.0).round()), regular(11.0), t.text);
++    let inset = if zr.width() >= 78.0 {
++        let r = Rect::from_center_size(pos2(zr.left() + 14.0, zr.center().y), vec2(16.0, 16.0));
++        icons::paint(ui.painter(), r, Icon::Search, t.icon);
++        26.0
++    } else {
++        6.0
++    };
++    ui.painter().text(pos2(zr.min.x + inset, zr.center().y), Align2::LEFT_CENTER, format!("{}%", (zoom * 100.0).round()), regular(11.0), t.text);
+     icons::paint(ui.painter(), Rect::from_center_size(pos2(zr.max.x - 9.0, zr.center().y), vec2(10.0, 10.0)), Icon::Chevron, t.icon_secondary);
+     menu_popup(&zresp).width(200.0).show(|ui| {
+         for (label, cmd) in [
+@@ -282,24 +345,6 @@ pub fn right_panel(app: &mut FigApp, ui: &mut Ui) {
+             }
+         }
+     });
+-    ui.painter().line_segment([tabs.left_bottom(), tabs.right_bottom()], Stroke::new(1.0, t.border));
+-    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+-        ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
+-        if app.session.tool.tool == figcraft_engine::ToolId::Comment {
+-            crate::comments::panel(app, ui);
+-            ui.add_space(80.0);
+-            return;
+-        }
+-        match app.ui.right_tab {
+-            // The Frame tool shows the frame presets.
+-            RightTab::Design if app.session.tool.tool == figcraft_engine::ToolId::Frame => crate::frame_presets::panel(app, ui),
+-            RightTab::Design => design(app, ui),
+-            RightTab::Prototype => crate::proto_panel::prototype(app, ui),
+-            RightTab::Inspect => inspect(app, ui),
+-        }
+-        ui.add_space(80.0);
+-        a11y::scroll_focus(&mut app.ui.nav, ui);
+-    });
+ }
+ 
+ /// Whether the widget with the keyboard is a field drawn inside `panel`.
+@@ -543,6 +588,10 @@ fn header_label(doc: &Document, sel: &[NodeId], named: Option<(&Node, Icon)>) ->
+ fn header(app: &mut FigApp, ui: &mut Ui, doc: &Document, sel: &[NodeId]) {
+     let t = Tokens::get(ui.ctx());
+     let named = named_component(doc, sel);
++    // The panel identifies the layer. Keep type conversion, presets,
++    // orientation and fit in the layer menu so the name has room.
++    let web_layer = cfg!(target_arch = "wasm32") && sel.len() == 1 && named.is_none();
++    let named = if web_layer { doc.node(sel[0]).map(|n| (n, crate::layers::node_icon(doc, sel[0]))) } else { named };
+     let label = header_label(doc, sel, named);
+     let is_frame = sel.len() == 1 && sel.first().and_then(|i| doc.node(*i)).is_some_and(|n| matches!(n.kind, NodeKind::Frame));
+     // Frames and groups convert into each other from the type menu.
+@@ -566,7 +615,9 @@ fn header(app: &mut FigApp, ui: &mut Ui, doc: &Document, sel: &[NodeId]) {
+     // the orientation icon floating in the middle of the header.
+     // The handoff icon also fits beside the frame controls at the panel minimum.
+     // A name keeps clear of the three quick actions on the right.
+-    let max_label_width = if is_frame {
++    let max_label_width = if web_layer {
++        (w - 134.0).max(24.0)
++    } else if is_frame {
+         (w - 202.0).clamp(40.0, 120.0)
+     } else if named.is_some() {
+         (w - 132.0).clamp(40.0, 200.0)
+@@ -592,7 +643,12 @@ fn header(app: &mut FigApp, ui: &mut Ui, doc: &Document, sel: &[NodeId]) {
+     let fx = |x: f32| widgets::flip_x(rtl, lr, x);
+     let text_x = match named {
+         Some((_, icon)) => {
+-            icons::paint(ui.painter(), Rect::from_center_size(pos2(fx(lr.min.x + 14.0), lr.center().y), vec2(14.0, 14.0)), icon, COMPONENT);
++            icons::paint(
++                ui.painter(),
++                Rect::from_center_size(pos2(fx(lr.min.x + 14.0), lr.center().y), vec2(14.0, 14.0)),
++                icon,
++                if web_layer { t.icon_secondary } else { COMPONENT },
++            );
+             lr.min.x + 26.0
+         }
+         None => lr.min.x + 8.0,
+@@ -607,29 +663,43 @@ fn header(app: &mut FigApp, ui: &mut Ui, doc: &Document, sel: &[NodeId]) {
+         menu_popup(&resp).width(180.0).show(|ui| kind_items(app, ui, false));
+     }
+     if is_frame {
+-        let sr_ltr = Rect::from_min_size(pos2(lr_ltr.max.x + 2.0, r.center().y - 12.0), vec2(24.0, 24.0));
+-        let sr = flip(sr_ltr);
+-        let sresp = ui.interact(sr, ui.scope_id().with("swap_orient"), Sense::click()).tip(tr("Swap orientation"));
+-        if sresp.hovered() {
+-            ui.painter().rect_filled(sr, CornerRadius::same(5), t.hover);
+-        }
+-        icons::paint(ui.painter(), crate::widgets::icon_glyph_rect(sr), Icon::Rotate, t.icon);
+-        if sresp.clicked() {
+-            app.run("frame.swapOrientation", json!({"ids": sel}));
+-        }
+-        let fit_ltr = sr_ltr.translate(vec2(26.0, 0.0));
+-        let fit_r = flip(fit_ltr);
+-        let fit_tip = crate::shortcuts::tip(tr("Fit to contents"), "object.resizeToFit");
+-        if widgets::icon_button_at(ui, ui.scope_id().with("frame_fit_contents"), fit_r, Icon::FitContents, fit_tip) {
+-            app.run("object.resizeToFit", json!({"ids": sel}));
+-        }
+-        if figcraft_engine::devinspect::has_status(doc, sel[0]) {
+-            crate::section_panel::status_icon(app, ui, doc, sel, flip(fit_ltr.translate(vec2(26.0, 0.0))));
++        if !web_layer {
++            let sr_ltr = Rect::from_min_size(pos2(lr_ltr.max.x + 2.0, r.center().y - 12.0), vec2(24.0, 24.0));
++            let sr = flip(sr_ltr);
++            let sresp = ui.interact(sr, ui.scope_id().with("swap_orient"), Sense::click()).tip(tr("Swap orientation"));
++            if sresp.hovered() {
++                ui.painter().rect_filled(sr, CornerRadius::same(5), t.hover);
++            }
++            icons::paint(ui.painter(), crate::widgets::icon_glyph_rect(sr), Icon::Rotate, t.icon);
++            if sresp.clicked() {
++                app.run("frame.swapOrientation", json!({"ids": sel}));
++            }
++            let fit_ltr = sr_ltr.translate(vec2(26.0, 0.0));
++            let fit_r = flip(fit_ltr);
++            let fit_tip = crate::shortcuts::tip(tr("Fit to contents"), "object.resizeToFit");
++            if widgets::icon_button_at(ui, ui.scope_id().with("frame_fit_contents"), fit_r, Icon::FitContents, fit_tip) {
++                app.run("object.resizeToFit", json!({"ids": sel}));
++            }
++            if figcraft_engine::devinspect::has_status(doc, sel[0]) {
++                crate::section_panel::status_icon(app, ui, doc, sel, flip(fit_ltr.translate(vec2(26.0, 0.0))));
++            }
+         }
+         let ids: Vec<NodeId> = sel.to_vec();
+         menu_popup(&resp).width(260.0).show(|ui| {
+             egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+                 kind_items(app, ui, true);
++                if web_layer {
++                    for (label, command) in [(tr("Swap orientation"), "frame.swapOrientation"), (tr("Fit to contents"), "object.resizeToFit")] {
++                        if menu_item(ui, label, crate::shortcuts::shortcut(command).unwrap_or("")) {
++                            app.run(command, json!({"ids": sel}));
++                            ui.close();
++                        }
++                    }
++                    if figcraft_engine::devinspect::has_status(doc, sel[0]) {
++                        let (cell, _) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
++                        crate::section_panel::status_icon(app, ui, doc, sel, cell);
++                    }
++                }
+                 ui.separator();
+                 let mut cat = "";
+                 for (c, name, pw, ph) in figcraft_engine::cmd::create::FRAME_PRESETS {
+diff --git a/crates/ui-egui/src/panels/versions.rs b/crates/ui-egui/src/panels/versions.rs
+index 2c98b80..c46def0 100644
+--- a/crates/ui-egui/src/panels/versions.rs
++++ b/crates/ui-egui/src/panels/versions.rs
+@@ -315,6 +315,21 @@ fn act(app: &mut FigApp, a: Action, rows: &[Row]) {
+             app.run("version.compare", json!({"from": from, "to": to, "show": true}));
+         }
+         Action::Duplicate(id) => {
++            #[cfg(target_arch = "wasm32")]
++            {
++                // The web editor has no tab strip. Serialize this isolated copy as a
++                // separate output, never as a host save, then return to the source.
++                let active = app.session.active;
++                if let Some(copy) = app.run("version.duplicate", json!({"id": id})) {
++                    let archive = app.run("file.saveAs", json!({"data": true}));
++                    app.run("file.close", json!({"index": copy["index"], "force": true}));
++                    app.run("doc.switch", json!({"index": active}));
++                    if let Some(bytes) = archive {
++                        app.download("Version copy.figcraft", &bytes);
++                    }
++                }
++            }
++            #[cfg(not(target_arch = "wasm32"))]
+             if app.run("version.duplicate", json!({"id": id})).is_some() {
+                 app.toast(trf("Opened “{name}” in a new tab", &[("name", &name_of(&id))]));
+             }
+@@ -478,7 +493,7 @@ fn version_row(ui: &mut Ui, row: &Row, previous: Option<&str>, last: bool, previ
+         }
+         items.extend([
+             (tr("Rename"), Action::Edit(row.id.clone())),
+-            (tr("Duplicate"), Action::Duplicate(row.id.clone())),
++            (if cfg!(target_arch = "wasm32") { tr("Export version copy…") } else { tr("Duplicate") }, Action::Duplicate(row.id.clone())),
+             (tr("Delete"), Action::AskDelete(row.id.clone())),
+         ]);
+         for (label, a) in items {
+diff --git a/crates/ui-egui/src/popover.rs b/crates/ui-egui/src/popover.rs
+index eab56b3..b9ba768 100644
+--- a/crates/ui-egui/src/popover.rs
++++ b/crates/ui-egui/src/popover.rs
+@@ -219,7 +219,10 @@ impl Popover {
+                     Rect::from_min_size(pos2(title.max.x + TAB_GAP, header.center().y - CLOSE / 2.0), vec2(galley.size().x + 2.0 * TAB_PAD, CLOSE));
+                 let resp = ui.interact(r, self.id.with("tab"), Sense::click());
+                 crate::a11y::tab(&resp, label, false);
+-                if resp.hovered() {
++                if cfg!(target_arch = "wasm32") {
++                    ui.painter().hline(title.x_range(), header.bottom() - 2.0, egui::Stroke::new(2.0, header_text(t, dark)));
++                    crate::a11y::ring_around(ui, r, &resp);
++                } else if resp.hovered() {
+                     ui.painter().rect_filled(r, CornerRadius::same(5), if dark { Color32::from_white_alpha(20) } else { t.hover });
+                 }
+                 let color = if resp.hovered() || dark { header_text(t, dark) } else { t.text_secondary };
+diff --git a/crates/ui-egui/src/toolbar.rs b/crates/ui-egui/src/toolbar.rs
+index 771f93f..b6a4a85 100644
+--- a/crates/ui-egui/src/toolbar.rs
++++ b/crates/ui-egui/src/toolbar.rs
+@@ -14,6 +14,9 @@ use crate::theme::{Tokens, regular};
+ /// Every mark in the toolbar row is painted in a box this size, so they share one optical size
+ /// and one stroke width (#737, #738).
+ const GLYPH: f32 = 18.0;
++
++#[cfg(target_arch = "wasm32")]
++pub(crate) mod workspace;
+ /// The flyout carets: smaller than the marks, but on a box whose stroke rounds to the same width
+ /// as theirs at 1×, 1.5× and 2× (a 10-point box drew them one physical pixel thinner).
+ const CARET: f32 = 14.0;
+@@ -333,13 +336,15 @@ fn main_toolbar(app: &mut FigApp, ui: &mut Ui, canvas: Rect, t: &Tokens, groups:
+     let above = if stands { stand_rect(rect) } else { rect };
+     crate::canvas::ink_bar::show(app, ui, above);
+     return_button(app, ui, above, t);
+-    help_button(app, ui, canvas, above, t);
++    if !cfg!(target_arch = "wasm32") {
++        help_button(app, ui, canvas, above, t);
++    }
+ }
+ 
+ /// "Return to instance" above the toolbar pill at `pill`, after Go to main component while the main
+ /// is still the selection (`component.returnToInstance`): back to the instance, selected and zoomed
+ /// to. Not while the ink bar or a tool flyout has that place.
+-fn return_button(app: &mut FigApp, ui: &Ui, pill: Rect, t: &Tokens) {
++pub(crate) fn return_button(app: &mut FigApp, ui: &Ui, pill: Rect, t: &Tokens) {
+     let tool = app.session.tool.tool;
+     let ink_bar = tool == ToolId::Eraser || app.session.tool.ink(tool).is_some();
+     if ink_bar || app.ui.tool_flyout.is_some() || !app.session.can_return_to_instance() {
+diff --git a/crates/ui-egui/src/toolbar/workspace.rs b/crates/ui-egui/src/toolbar/workspace.rs
+new file mode 100644
+index 0000000..ebb177b
+--- /dev/null
++++ b/crates/ui-egui/src/toolbar/workspace.rs
+@@ -0,0 +1,346 @@
++//! The web port edits the one archive Work System attached. All document UI
++//! remains local to egui. The header can ask for a named action, never a
++//! command string, script, path or arbitrary engine parameters.
++use super::{FRAME, MOVE, PEN, SHAPE, TEXT, choose, pick_mode, pretty_shortcut};
++use crate::{
++    FigApp, MobilePanel,
++    a11y::{self, Region, Tip},
++    i18n::tr,
++    icons::{self, Icon},
++    layers, right, theme,
++    theme::{Tokens, regular, semibold},
++};
++use egui::{Align2, Color32, Context, Id, Order, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
++use figcraft_engine::ToolId;
++use serde_json::{Value, json};
++
++/// Keep preferences for a custom accent and the document's actual page colour.
++/// Only the editor surfaces and default selection colour change.
++pub(crate) fn tokens(mut t: Tokens, accent: Color32) -> Tokens {
++    let neutral = |light, dark| Color32::from_gray(if t.dark { dark } else { light });
++    t.panel = neutral(255, 10);
++    t.bg = t.panel;
++    t.canvas = neutral(245, 24);
++    t.text = neutral(10, 250);
++    t.icon = t.text;
++    t.text_secondary = neutral(110, 163);
++    t.icon_secondary = t.text_secondary;
++    t.border = neutral(232, 41);
++    t.field = neutral(245, 38);
++    t.hover = t.field;
++    t.pressed = neutral(229, 56);
++    let accent = if accent == theme::BRAND { Color32::from_rgb(25, 91, 239) } else { accent };
++    t = t.with_accent(accent);
++    t.selected_row = t.field;
++    t.selected_row_child = t.panel;
++    t
++}
++
++pub(crate) fn dispatch(app: &mut FigApp, ctx: &Context, params: &Value) -> Result<(), String> {
++    let uid = params["source"].as_u64().ok_or("Missing linked document")?;
++    let main = figcraft_engine::branches::file_tab(&app.session);
++    if !app.session.docs.get(main).is_some_and(|d| d.uid == uid) || app.ui.view_only.is_some() || !app.ui.pending_opens.is_empty() {
++        return Err("The linked design changed.".into());
++    }
++    let action = params["action"].as_str().ok_or("Missing design action")?;
++    if action == "bind" {
++        let writable = params["writable"].as_bool().unwrap_or(false);
++        let compact = params["compact"].as_bool().unwrap_or(false);
++        ctx.data_mut(|d| d.insert_temp(Id::unique("ws_header"), (uid, writable, compact)));
++        ctx.request_repaint();
++        return Ok(());
++    }
++    if app.ui.present.is_some() {
++        return Err("Close the presentation first.".into());
++    }
++    let editable = writable(ctx, uid) && app.session.active_read_only().is_none();
++    let board = app.session.doc().is_ok_and(figcraft_engine::board::is_board);
++    let reveal = |app: &mut FigApp| {
++        if let Ok(ds) = app.session.ds_mut() {
++            ds.view.ui_hidden = false;
++            ds.view.ui_minimized = false;
++        }
++    };
++    match action {
++        "commands" => {
++            app.ui.main_menu = true;
++            app.ui.palette = None;
++        }
++        "quick" => crate::menus::set_palette(&mut app.ui, true),
++        "history" => {
++            reveal(app);
++            crate::versions::open(app);
++        }
++        "variables" => {
++            app.ui.variables.get_or_insert_with(Default::default);
++        }
++        "check" => crate::check_designs::open(app),
++        "preferences" => app.ui.preferences = true,
++        "comments" => crate::menus::invoke(app, "view.comments"),
++        "minimize" => crate::menus::invoke(app, "view.minimize"),
++        "present" if !board => {
++            app.run("proto.present", json!({}));
++        }
++        "preview" if !board => {
++            let command = if app.ui.preview.is_some() { "proto.closePreview" } else { "proto.preview" };
++            app.run(command, json!({}));
++        }
++        "design" | "draw" | "prototype" | "motion" | "dev" if !board && (action != "draw" || editable) => {
++            reveal(app);
++            let mode = match action {
++                "draw" => 0,
++                "design" => 1,
++                "prototype" => 2,
++                "motion" => 3,
++                _ => 4,
++            };
++            pick_mode(app, mode);
++            if app.session.tool.tool == ToolId::Comment {
++                choose(app, ToolId::Move);
++            }
++            app.ui.mobile_panel = if app.ui.narrow && matches!(mode, 2 | 4) { Some(MobilePanel::Right) } else { None };
++        }
++        "move" | "hand" | "scale" | "frame" | "section" | "slice" | "rectangle" | "line" | "arrow" | "ellipse" | "polygon" | "star" | "pen"
++        | "pencil" | "shapeBuilder" | "text" | "textOnPath" | "document" | "comment" | "annotation"
++            if editable && !board =>
++        {
++            let tool = ToolId::from_id(action).ok_or("Unknown design tool")?;
++            choose(app, tool);
++            app.ui.mobile_panel = if tool == ToolId::Comment && app.ui.narrow { Some(MobilePanel::Right) } else { None };
++        }
++        "timer" if editable && board => {
++            reveal(app);
++            if app.session.doc().is_ok_and(|d| d.timer.is_some()) {
++                app.toast(tr("Use the timer on the board to pause, extend or stop it."));
++            } else {
++                ctx.data_mut(|d| d.insert_temp(Id::unique("ws_timer"), uid));
++            }
++        }
++        _ => return Err("This action is unavailable in the current design.".into()),
++    }
++    ctx.request_repaint();
++    Ok(())
++}
++
++fn writable(ctx: &Context, uid: u64) -> bool {
++    ctx.data(|d| d.get_temp::<(u64, bool, bool)>(Id::unique("ws_header"))).is_some_and(|(source, write, _)| source == uid && write)
++}
++
++/// Native panel tabs have a baseline and a two-point mark, including on hover.
++/// Reserve the same area in each state so keyboard focus never shifts the row.
++pub(crate) fn tab(ui: &mut Ui, line: Rect, x: &mut f32, label: &str, on: bool) -> bool {
++    let t = Tokens::get(ui.ctx());
++    let text = ui.painter().layout_no_wrap(label.into(), semibold(12.0), Color32::PLACEHOLDER);
++    let r = Rect::from_min_size(pos2(*x, line.top()), vec2(text.size().x + 16.0, line.height()));
++    *x = r.right() + 2.0;
++    let r = crate::widgets::flip_rect(crate::widgets::rtl(ui), line, r);
++    let resp = ui.interact(r, ui.scope_id().with(("ws_tab", label)), Sense::click());
++    a11y::tab(&resp, label, on);
++    a11y::ring_around(ui, r.shrink(4.0), &resp);
++    let col = if on || resp.hovered() { t.text } else { t.text_secondary };
++    ui.painter().galley(r.center() - text.size() / 2.0, text, col);
++    if on {
++        ui.painter().hline(r.shrink(6.0).x_range(), line.bottom() - 1.0, Stroke::new(2.0, t.text));
++    }
++    resp.clicked()
++}
++
++fn area(ctx: &Context, name: &'static str, rect: Rect, body: impl FnOnce(&mut Ui)) {
++    egui::Area::new(Id::unique(name)).fixed_pos(rect.min).order(Order::Middle).default_size(rect.size()).show(ctx, |ui| {
++        ui.set_width(rect.width());
++        ui.set_height(rect.height());
++        ui.set_clip_rect(ui.max_rect().expand(1.0).intersect(ctx.content_rect()));
++        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
++        body(ui);
++    });
++}
++
++fn toggle(app: &mut FigApp, ctx: &Context, rect: Rect, side: MobilePanel, label: &str, icon: Icon) {
++    let key = if side == MobilePanel::Left { "ws_layers" } else { "ws_design" };
++    area(ctx, key, rect, |ui| {
++        let t = Tokens::get(ctx);
++        let on = app.ui.mobile_panel == Some(side);
++        let (r, resp) = ui.allocate_exact_size(rect.size(), Sense::click());
++        let resp = resp.tip(label);
++        a11y::toggle(&resp, label, on);
++        a11y::area(&mut app.ui.nav, Region::Toolbar, r);
++        let fill = if on || resp.hovered() { t.hover } else { t.panel };
++        ui.painter().rect(r, 8.0, fill, Stroke::new(1.0, t.border), StrokeKind::Inside);
++        a11y::ring_around(ui, r, &resp);
++        let center = if r.width() > 36.0 { pos2(r.left() + 15.0, r.center().y) } else { r.center() };
++        icons::paint(ui.painter(), Rect::from_center_size(center, vec2(16.0, 16.0)), icon, t.icon_secondary);
++        if r.width() > 36.0 {
++            let shown = crate::widgets::elide_font(ui, label, r.width() - 33.0, semibold(12.0));
++            ui.painter().text(center + vec2(13.0, 0.0), Align2::LEFT_CENTER, shown, semibold(12.0), t.text);
++        }
++        if resp.clicked() {
++            if side == MobilePanel::Left && !on {
++                app.ui.open_left_panel();
++            } else {
++                app.ui.mobile_panel = if on { None } else { Some(side) };
++            }
++            ctx.request_repaint();
++        }
++    });
++}
++
++fn dock(app: &mut FigApp, ctx: &Context, rect: Rect) {
++    let groups = [MOVE, FRAME, SHAPE, PEN, TEXT];
++    area(ctx, "ws_tools", rect, |ui| {
++        let t = Tokens::get(ctx);
++        let toolbar = ui.max_rect();
++        a11y::region(&mut app.ui.nav, ui, Region::Toolbar, egui::accesskit::Role::Toolbar, tr("Design tools"));
++        ui.painter().rect(toolbar, 8.0, t.panel, Stroke::new(1.0, t.border), StrokeKind::Inside);
++        let step = toolbar.width() / groups.len() as f32;
++        for (i, group) in groups.iter().enumerate() {
++            let current = app.session.tool.tool;
++            let active = group.tools.iter().find(|(id, _)| *id == current);
++            let (tool, icon) = active.copied().unwrap_or(group.tools[0]);
++            let pos = pos2(toolbar.left() + (i as f32 + 0.5) * step, toolbar.center().y);
++            let r = Rect::from_center_size(pos, vec2((step - 2.0).max(1.0), 28.0));
++            let resp = ui.interact(r, ui.scope_id().with(group.key), Sense::click()).tip(format!(
++                "{}  {} · {}",
++                tr(tool.label()),
++                pretty_shortcut(tool.shortcut()),
++                tr(group.name)
++            ));
++            a11y::toggle(&resp, tr(tool.label()), active.is_some());
++            if active.is_some() {
++                a11y::prefer(&mut app.ui.nav, Region::Toolbar, resp.id);
++                ui.painter().rect(r, 6.0, t.hover, Stroke::new(1.0, t.border_strong), StrokeKind::Inside);
++            } else if resp.hovered() {
++                ui.painter().rect_filled(r, 6.0, t.hover);
++            }
++            a11y::ring_around(ui, r, &resp);
++            icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(16.0, 16.0)), icon, t.text);
++            if resp.clicked() && active.is_none() {
++                choose(app, tool);
++                app.ui.mobile_panel = None;
++            }
++            // A second click, context click or keyboard menu opens all variants.
++            let requested =
++                (resp.clicked() && active.is_some()) || (resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::F10) && i.modifiers.shift));
++            right::context_popup_or_keys(&resp, requested).show(|ui| {
++                for &(id, mark) in group.tools {
++                    if right::menu_icon_item(ui, Some(mark), Some(id == current), tr(id.label()), id.shortcut()) {
++                        choose(app, id);
++                        app.ui.mobile_panel = None;
++                        ui.close();
++                    }
++                }
++            });
++        }
++    });
++}
++
++fn floating(app: &mut FigApp, ctx: &Context, bounds: Rect, side: MobilePanel) {
++    let left = side == MobilePanel::Left;
++    let width = if left { 240.0 } else { app.ui.right_width };
++    let h = (bounds.height() - 72.0).max(1.0);
++    let size = vec2(width.min(bounds.width()), h);
++    let pos = pos2(if left { bounds.left() } else { bounds.right() - size.x }, bounds.top() + 36.0);
++    let panel = Rect::from_min_size(pos, size);
++    let key = if left { "ws_left_panel" } else { "ws_right_panel" };
++    area(ctx, key, panel, |ui| {
++        let t = Tokens::get(ctx);
++        ui.painter().rect(ui.max_rect(), 8.0, t.panel, Stroke::new(1.0, t.border), StrokeKind::Inside);
++        if left {
++            a11y::region(&mut app.ui.nav, ui, Region::Layers, egui::accesskit::Role::Pane, tr("Layers"));
++            layers::left_panel(app, ui);
++        } else {
++            a11y::region(&mut app.ui.nav, ui, Region::Properties, egui::accesskit::Role::Pane, tr("Design"));
++            right::right_panel(app, ui);
++        }
++    });
++    if !egui::Popup::is_any_open(ctx) && !a11y::field_focused(ctx) && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
++        app.ui.mobile_panel = None;
++        ctx.request_repaint();
++    }
++}
++
++fn context(app: &FigApp, ctx: &Context, rect: Rect, compact: bool) {
++    let Ok(ds) = app.session.ds() else { return };
++    let mut parts = Vec::new();
++    if compact && let Some(page) = ds.doc.node(ds.page) {
++        parts.push((Icon::Page, page.name.as_str()));
++    }
++    if let Some(&id) = ds.selection.first()
++        && let Some(node) = ds.doc.node(id)
++    {
++        parts.push((layers::node_icon(&ds.doc, id), node.name.as_str()));
++    }
++    if parts.is_empty() {
++        return;
++    }
++    area(ctx, "ws_context", rect, |ui| {
++        let t = Tokens::get(ctx);
++        // The document can keep its light page when the editor switches to dark.
++        let background = theme::canvas_page(ctx);
++        let icon_ink = theme::text_ink(t.icon_secondary, background);
++        let label_ink = theme::text_ink(t.text, background);
++        let r = ui.max_rect();
++        let step = r.width() / parts.len() as f32;
++        let mut x = r.left();
++        for (i, &(icon, name)) in parts.iter().enumerate() {
++            if i > 0 {
++                icons::paint(ui.painter(), Rect::from_center_size(pos2(x + 9.0, r.center().y), vec2(14.0, 14.0)), Icon::ChevronRight, icon_ink);
++                x += 18.0;
++            }
++            icons::paint(ui.painter(), Rect::from_center_size(pos2(x + 9.0, r.center().y), vec2(16.0, 16.0)), icon, icon_ink);
++            x += 20.0;
++            let w = if i + 1 == parts.len() { r.right() - x } else { step - 22.0 };
++            let text = crate::widgets::elide_font(ui, name, w.max(1.0), regular(12.0));
++            let painted = ui.painter().text(pos2(x, r.center().y), Align2::LEFT_CENTER, text, regular(12.0), label_ink);
++            ui.interact(painted, ui.scope_id().with(i), Sense::hover()).on_hover_text(name);
++            x = painted.right();
++        }
++    });
++}
++
++pub(crate) fn overlay(app: &mut FigApp, ctx: &Context, compact: bool, design: bool, ruler: f32) {
++    let canvas = app.canvas.rect;
++    let mut bounds = canvas.shrink(8.0);
++    bounds.min += vec2(ruler, ruler);
++    if bounds.width() < 70.0 || bounds.height() < 72.0 {
++        return;
++    }
++    let main = figcraft_engine::branches::file_tab(&app.session);
++    let Some(uid) = app.session.docs.get(main).map(|d| d.uid) else { return };
++    let edit = writable(ctx, uid) && app.session.active_read_only().is_none();
++    // The host measures CSS pixels. Its compact header can change independently
++    // of egui's interface scale, so use the width decision from the adapter.
++    let show_dock = ctx.data(|d| d.get_temp::<(u64, bool, bool)>(Id::unique("ws_header"))) == Some((uid, true, true));
++    let zoom_w = if bounds.width() < 350.0 { 64.0 } else { 86.0 };
++    let y = bounds.bottom() - if design { 28.0 } else { 92.0 };
++    let zoom = Rect::from_min_size(pos2(bounds.right() - zoom_w, y), vec2(zoom_w, 28.0));
++    area(ctx, "ws_zoom", zoom, |ui| {
++        let r = ui.max_rect();
++        right::zoom_menu(app, ui, r);
++    });
++    if app.ui.narrow && bounds.width() > 200.0 && y > bounds.top() + 36.0 {
++        context(app, ctx, Rect::from_min_max(pos2(bounds.left(), y), pos2(zoom.left() - 8.0, y + 28.0)), compact);
++    }
++    if app.ui.narrow || app.ui.left_collapsed {
++        let size = vec2(if bounds.width() >= 330.0 { 78.0 } else { 28.0 }, 28.0);
++        if compact || app.ui.left_collapsed {
++            toggle(app, ctx, Rect::from_min_size(bounds.min, size), MobilePanel::Left, tr("Layers"), Icon::Layers);
++        }
++        if app.ui.narrow {
++            let title = if app.ui.motion_open { tr("Motion") } else { crate::app::right_tab_label(app.ui.right_tab) };
++            toggle(app, ctx, Rect::from_min_size(pos2(bounds.right() - size.x, bounds.top()), size), MobilePanel::Right, title, Icon::Panels);
++        }
++        if let Some(side) = app.ui.mobile_panel {
++            if side == MobilePanel::Left && !compact {
++                app.ui.left_collapsed = false;
++                app.ui.mobile_panel = None;
++            } else {
++                floating(app, ctx, bounds, side);
++            }
++        }
++    }
++    if design && edit && show_dock {
++        let width = (bounds.width() - 72.0).clamp(80.0, 150.0);
++        let dy = if bounds.width() < 208.0 { 50.0 } else { 14.0 };
++        dock(app, ctx, Rect::from_center_size(pos2(bounds.center().x, bounds.top() + dy), vec2(width, 30.0)));
++    }
++}

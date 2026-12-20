@@ -1,27 +1,33 @@
 # VectorCraft for Work System
 
-[VectorCraft](https://getartcraft.com/apps/vectorcraft) is [ArtCraft](https://getartcraft.com/)'s open-source vector illustration app. Plugin **0.3.0** runs the [upstream v0.26.0 web engine](https://github.com/storytold/vectorcraft/releases/tag/v0.26.0) on the Work System canvas. Draw with the pen and shape tools, combine paths, edit type, organize layers, and work across artboards with paint, effects and undo history. The editor and eight bundled fonts load from the installed package.
+[VectorCraft](https://getartcraft.com/apps/vectorcraft) is [ArtCraft](https://getartcraft.com/)'s open-source vector illustration app. Plugin **0.3.1** adapts the [upstream v0.26.0 web engine](https://github.com/storytold/vectorcraft/releases/tag/v0.26.0) on the Work System canvas. Draw with the pen and shape tools, combine paths, edit type, organize layers, and work across artboards with paint, effects and undo history. The editor and eight bundled fonts load from the installed package.
 
 ## Install and open a drawing
 
 1. In **Custom Apps → Browse plugins**, find **VectorCraft**, choose **Install**, review the screens and Agent skill, then select **Add**.
 2. For manual installation, download [vectorcraft.zip](https://github.com/dalphakr/work-system-plugin/releases/latest/download/vectorcraft.zip) and select the unopened package in **Custom Apps → + → Add plugin… → Package**. Check the version before adding or updating the plugin.
-3. Open a drawing from its project or the **VectorCraft** file list. Use **Open with** if several apps handle that format. Preview fits the art without editor panels. In a narrow File view, open panel flyouts from the collapsed dock.
+3. Open a drawing from its project or the **VectorCraft** file list. Use **Open with** if several apps handle that format. Preview fits the art without editor panels. On narrow canvases, use **Properties** or **Layers** to open one inspector at a time.
 
 Use a host with the file workspace bridge for separate outputs, local preferences and linked images. The web editor requires WebAssembly SIMD and WebGPU or WebGL 2. Large drawings can use considerably more memory than their size on disk.
+
+## Work on the canvas
+
+The Work System header identifies the project file. Use the artboard menu to move between boards. In narrow views the picker moves onto the canvas. The zoom control at the bottom right fits one artboard or the entire drawing. The tool rail includes Selection, Direct Selection, Pen, shapes, Type, Artboard and navigation tools. Open a tool group for related tools or double-click a tool for its options.
+
+Open **⋮ → Tools** for Object, Type, Select, Effect, View and Panels. Each group has an **All commands** list with the native shortcuts and current availability. Use **Edit** for clipboard, colors and keyboard shortcuts, **Document** for placement, file information and additional output commands, and **Panels** for workspaces, toolbars and libraries. **Preferences** opens the editor settings. **View → Toggle status bar** restores the detailed native readouts.
 
 ## Edit the source or create another file
 
 | Action | Result |
 | --- | --- |
 | Work System Save or autosave | Writes the current drawing back to its original resource and format, subject to the checks below. |
-| **Save a copy** in the host toolbar | Saves pending source edits first, then offers a byte copy of the stored file. |
-| **Save As…** or the editor's **File** menu | Opens VectorCraft's format options, including native, AI and EPS. Confirm the options, then choose the separate destination in Work System. |
-| **Export…** or the editor's export commands | Uses the engine's encoders for outputs such as PNG, SVG and PDF. The host handles each output separately. |
+| **Save a copy** in the file menu | Saves pending source edits first, then offers a byte copy of the stored file. |
+| **⋮ → Export → Save as…** | Opens VectorCraft's format options, including native, AI and EPS. Confirm the options, then choose the separate destination in Work System. |
+| **⋮ → Export** | Uses the engine's encoders for outputs such as PNG, SVG and PDF. The host handles each output separately. |
 
 On a writable local project, the host can offer a new project path. Use Download when offered for a separate file on your device. Check warnings and reopen converted artwork before relying on it. Rasterization, font substitution and transparency flattening can change the result.
 
-**Save As keeps the original Work System file connected.** The internal editor tab may show the output name. Source autosave still targets the original drawing, including after you cancel the output dialog. To edit the copy independently, open that copy from Work System. Use separate Work System tabs for separate project files. The host Save shortcut belongs to the source. A download produced by the web editor's own File menu goes through the output dialog.
+**Save As keeps the original Work System file connected.** Source autosave still targets the original drawing, including after you cancel the output dialog. To edit the copy independently, open that copy from Work System. Use separate Work System tabs for separate project files. The host Save shortcut belongs to the source. A formatted copy from the Document tools goes through the same output dialog.
 
 ### Source compatibility
 
@@ -38,7 +44,7 @@ The adapter checks the actual decoded format, warnings, changed or missing links
 
 ## Link project images
 
-Open **Project images…** in an editable drawing. Select the format and a visible file from the same project. **Place and link** creates an embedded image. **Replace selected** connects an existing selected embedded image. The picker accepts PNG, JPG, JPEG, WebP, GIF, TIF, TIFF and BMP when the engine recognizes an image without import warnings.
+Open **Project images** in the header or under **⋮ → Tools** for an editable drawing. Select the format and a visible file from the same project. **Place and link** creates an embedded image. **Replace selected** connects an existing selected embedded image. The picker accepts PNG, JPG, JPEG, WebP, GIF, TIF, TIFF and BMP when the engine recognizes an image without import warnings.
 
 The drawing stores an embedded snapshot. On open or when the window regains focus, the plugin checks linked images in a clean drawing. **Refresh** checks them on demand. A changed image becomes an undoable edit and follows the drawing’s normal save rules. **Unlink** keeps the image on the canvas. If you have independently replaced or deleted it, the plugin leaves that object alone. To reconnect after an independent change, select the intended image again.
 
@@ -56,9 +62,9 @@ Choose **Print…** or press **⌘P** to print the drawing. To compare views, op
 
 ## Build and verification
 
-From this folder in the plugin workspace, run `pnpm run check`, `pnpm run build` and `pnpm run pack`. The installable archive is `build/vectorcraft.zip`. The build verifies the upstream web archive's SHA-256 and embeds its compressed engine and fonts.
+From this folder in the plugin workspace, run `pnpm run check`, `pnpm run build` and `pnpm run pack`. The installable archive is `build/vectorcraft.zip`. The release build verifies the upstream web archive, applies the Work System patch to the pinned VectorCraft source and packages the rebuilt WebAssembly engine with the bundled fonts. The shared kit’s build instructions list the required Rust and wasm-bindgen toolchains.
 
-Tests cover source eligibility, loss and revision checks, separate output routing, project image permissions, settings filtering, comments and CLI pins. Headless Chrome with a synthetic Work System host exercised the real engine's native, AI, EPS, PNG, SVG and PDF outputs and reopened each file. These samples do not establish full compatibility with every producer.
+Tests cover source eligibility, loss and revision checks, separate output routing, project image permissions, settings filtering, comments and CLI pins. Earlier headless Chrome checks with a synthetic Work System host exercised the upstream engine's native, AI, EPS, PNG, SVG and PDF outputs and reopened each file. These samples do not establish full compatibility with every producer.
 
 ## Upstream and licenses
 

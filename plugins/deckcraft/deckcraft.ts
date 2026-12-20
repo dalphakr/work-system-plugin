@@ -6,7 +6,7 @@ import type {
   Json,
 } from "@work-system/craft-plugin-kit/types";
 import { z } from "zod";
-import { fileTools, removeTools } from "./file-tools.ts";
+import { fileTools, removeTools, updateTools } from "./file-tools.ts";
 import {
   decode,
   encode,
@@ -147,8 +147,8 @@ function canvas() {
     throw new Error("DeckCraft canvas unavailable.");
   return node;
 }
-// DeckCraft also has a New command in its palette. Never associate the other
-// document with the linked file's Agent context, comments or writes.
+// Native conversions can temporarily open another document. Keep Agent
+// context, comments and writes bound to the single linked file.
 function linked(page: CraftPage, screen: z.output<typeof ui>) {
   const source = sources.get(page);
   return (
@@ -238,15 +238,30 @@ async function prepareTools(
   }
   if (!isCurrent()) return;
   removeTools();
-  fileTools({
+  await fileTools({
     page,
     io,
     host: connection,
     links: source.links,
     name: source.name,
     current: isCurrent,
+    async snapshot() {
+      const { doc, screen, active, selection } = await current(page);
+      return {
+        undo: doc.undo !== null,
+        redo: doc.redo !== null,
+        slides: !!active,
+        master: doc.selection.target.kind !== "slides",
+        selected: selection.length > 0 || doc.selection.text != null,
+        blocked:
+          !!(screen.dialog || screen.backstage || screen.showing) ||
+          !linked(page, screen),
+      };
+    },
     linked: async () => isCurrent() && linked(page, await state(page)),
+    canInsert: () => !readOnly && source.writableFormat,
     writable,
+    beforeReconnect: checkReload,
     refresh: () => prepareTools(page, source, connection, true),
   });
 }
@@ -256,7 +271,6 @@ const clip = (s: string, n: number) =>
 const fileCommands = new Set([
   "app.closePresentation",
   "app.print",
-  "app.backstage",
   "window.next",
 ]);
 
@@ -283,13 +297,10 @@ export const deckcraft: CraftAdapter = {
     );
     if (preview) {
       previews.add(page);
-      await page.request("ui.set", {
-        ribbonCollapsed: true,
-        notes: false,
-        pane: null,
-      });
     } else {
       await restorePreferences(page);
+      // Tool windows are transient, even if an older session kept its ribbon open.
+      await page.request("ui.set", { ribbonCollapsed: true });
       trackPreferences(page);
     }
   },
@@ -343,12 +354,29 @@ export const deckcraft: CraftAdapter = {
       links: [],
     };
     sources.set(page, session);
-    if (previews.has(page)) {
-      if ((await inspect(page)).slides.length)
-        await page.execute("view.reading", {});
-    } else if (host && workspace()?.resourceUri) {
+    if (!previews.has(page) && host && workspace()?.resourceUri) {
       await prepareTools(page, session, host);
     }
+  },
+  async preview({ name, engine, signal }) {
+    signal.throwIfAborted();
+    const page = await engine();
+    signal.throwIfAborted();
+    const source = sources.get(page);
+    if (
+      !previews.has(page) ||
+      !source ||
+      source.name !== name ||
+      !linked(page, await state(page)) ||
+      !(await inspect(page)).slides.length
+    )
+      throw new Error("This presentation cannot be previewed.");
+    signal.throwIfAborted();
+    const pdf = await printSlides(page);
+    signal.throwIfAborted();
+    if (sources.get(page) !== source || !linked(page, await state(page)))
+      throw new Error("The preview presentation changed.");
+    return pdf;
   },
   async print(page, name) {
     const source = sources.get(page);
@@ -413,7 +441,9 @@ export const deckcraft: CraftAdapter = {
     return data;
   },
   readOnly(active) {
+    if (readOnly === active) return;
     readOnly = active;
+    updateTools();
   },
   canSaveOpened(name) {
     return repairedName !== name;
@@ -485,7 +515,9 @@ export const deckcraft: CraftAdapter = {
         commands
           .parse(await page.commands())
           .flatMap(({ id, shortcut }) =>
-            (id.startsWith("file.") || fileCommands.has(id)) && shortcut
+            ((id.startsWith("file.") && id !== "file.saveAs") ||
+              fileCommands.has(id)) &&
+            shortcut
               ? [shortcut]
               : [],
           ),

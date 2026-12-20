@@ -1,7 +1,4 @@
-import type {
-  CraftPage,
-  CraftWorkspace,
-} from "@work-system/craft-plugin-kit/types";
+import type { CraftPage } from "@work-system/craft-plugin-kit/types";
 import { z } from "zod";
 
 export const exportFormats = {
@@ -18,24 +15,7 @@ export function outputName(name: string, ext: Extension) {
 }
 
 export function notice(message: string) {
-  if (window.workSystemCraft?.notice) window.workSystemCraft.notice(message);
-  else {
-    let status = document.getElementById("lightcraft-notice");
-    if (!status) {
-      status = document.createElement("div");
-      status.id = "lightcraft-notice";
-      status.role = "status";
-      document.getElementById("craft-stage")?.before(status);
-    }
-    status.textContent = message;
-  }
-}
-
-export function exportPreference(io?: CraftWorkspace): Extension {
-  const value = io?.preferences?.getItem("lightcraft.export");
-  return value && Object.hasOwn(exportFormats, value)
-    ? (value as Extension)
-    : "jpg";
+  window.workSystemCraft?.notice(message);
 }
 
 // LightCraft's write service reports every output synchronously during
@@ -57,7 +37,11 @@ type PrintJob = { name: string; bytes?: Uint8Array };
 let printing: PrintJob | undefined;
 const printPrefix = `ws-print-${crypto.getRandomValues(new Uint32Array(2)).join("-")}-`;
 
-export async function printPhoto(page: CraftPage, id: number) {
+export async function renderPhoto(
+  page: CraftPage,
+  id: number,
+  preview = false,
+) {
   if (printing) throw new Error("A photo is already being prepared.");
   const job: PrintJob = {
     name: `${printPrefix}${++printSerial}.jpg`,
@@ -67,12 +51,12 @@ export async function printPhoto(page: CraftPage, id: number) {
     await page.execute("app.export", {
       ids: [id],
       path: job.name,
-      quality: 100,
+      ...(preview ? { longEdge: 1280, quality: 90 } : { quality: 100 }),
       metadata: "none",
     });
     const bytes = job.bytes;
-    if (!bytes || bytes[0] !== 0xff || bytes[1] !== 0xd8)
-      throw new Error("LightCraft could not render the photo for printing.");
+    if (bytes?.[0] !== 0xff || bytes[1] !== 0xd8)
+      throw new Error("LightCraft could not render the selected photo.");
     return bytes;
   } finally {
     printing = undefined;

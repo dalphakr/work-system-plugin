@@ -5,9 +5,19 @@ import type {
 } from "@work-system/craft-plugin-kit/types";
 import { z } from "zod";
 import { background } from "./background.ts";
+import { anchor } from "./comments.ts";
 import { bin, projectItems } from "./links.ts";
 import { importingMedia } from "./media.ts";
-import { bindProject, linkedProject, open, save, summary } from "./project.ts";
+import {
+  bindProject,
+  comments,
+  linkedProject,
+  open,
+  previewFrame,
+  save,
+  setReadOnly,
+  summary,
+} from "./project.ts";
 
 const id = z.number().int().nonnegative();
 const clip = z.object({
@@ -40,12 +50,6 @@ const sequence = z.object({
   video: z.array(track),
   audio: z.array(track),
   markers: z.array(z.object({ name: z.string(), start: z.number() })),
-});
-const anchor = z.object({
-  sequence: id,
-  time: z.number().nonnegative(),
-  clips: z.array(id).max(64),
-  transitions: z.array(id).max(64),
 });
 const captions = z.object({
   tracks: z.array(
@@ -108,6 +112,149 @@ function locate(seq: Sequence, place: Anchor) {
   if (starts.length) return Math.min(...starts);
   return place.time <= seq.duration ? place.time : null;
 }
+// Sample the encoded Program image, never the editor canvas. A fade or black
+// leader should not displace the first visible shot in the preview.
+async function blackFrame(png: Uint8Array) {
+  if (
+    typeof createImageBitmap !== "function" ||
+    typeof OffscreenCanvas !== "function"
+  )
+    return false;
+  const image = await createImageBitmap(
+    new Blob([png.slice().buffer], { type: "image/png" }),
+  );
+  try {
+    const ctx = new OffscreenCanvas(32, 18).getContext("2d");
+    if (!ctx) return false;
+    ctx.drawImage(image, 0, 0, 32, 18);
+    return !ctx
+      .getImageData(0, 0, 32, 18)
+      .data.some((value, index) => index % 4 !== 3 && value > 16);
+  } finally {
+    image.close();
+  }
+}
+
+async function poster(
+  page: CraftPage,
+  seq: Sequence,
+  clips: Sequence["video"][number]["items"],
+  signal: AbortSignal,
+) {
+  const playhead = seq.playhead ?? 0;
+  const times = new Set<number>();
+  if (
+    playhead > 0 &&
+    clips.some((c) => c.start <= playhead && c.end > playhead)
+  )
+    times.add(playhead);
+  const half = seq.duration / 2;
+  const middle = clips.find((c) => c.start <= half && c.end > half);
+  if (middle) times.add(Math.floor(half));
+  for (const clip of clips) {
+    if (times.size >= 3) break;
+    times.add(Math.floor(clip.start + (clip.end - clip.start) / 2));
+  }
+  let first: Uint8Array | undefined;
+  for (const time of times) {
+    const png = await previewFrame(page, seq.id, time, signal);
+    first ??= png;
+    if (times.size === 1 || !(await blackFrame(png))) {
+      signal.throwIfAborted();
+      return png;
+    }
+  }
+  signal.throwIfAborted();
+  if (!first) throw Error("No video frame to preview.");
+  return first;
+}
+
+// An attachment renders only pixels from the Program output. Generate the
+// smaller frames serially, and only when the preview has space for them.
+export function contactTimes(duration: number, frames: number) {
+  return Array.from({ length: Math.min(frames, 6) }, (_, i) =>
+    Math.floor(
+      (Math.floor(((i + 0.5) * frames) / Math.min(6, frames)) * duration) /
+        frames,
+    ),
+  );
+}
+
+async function previewContent(
+  page: CraftPage,
+  seq: Sequence,
+  clips: Sequence["video"][number]["items"],
+  signal: AbortSignal,
+) {
+  const first = await poster(page, seq, clips, signal);
+  signal.throwIfAborted();
+  const root = document.createElement("div");
+  root.className = "film-preview";
+  const hero = document.createElement("figure");
+  hero.style.setProperty(
+    "--picture-ratio",
+    String(seq.settings.width / Math.max(seq.settings.height, 1)),
+  );
+  const picture = new Image();
+  picture.alt = seq.name;
+  const url = URL.createObjectURL(
+    new Blob([first.slice().buffer], { type: "image/png" }),
+  );
+  signal.addEventListener("abort", () => URL.revokeObjectURL(url), {
+    once: true,
+  });
+  picture.src = url;
+  const length = document.createElement("figcaption");
+  const total = Math.floor(seq.duration / ticks);
+  length.textContent = `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
+  hero.append(picture, length);
+  root.append(hero);
+  if (
+    typeof ResizeObserver === "undefined" ||
+    typeof createImageBitmap !== "function" ||
+    seq.durationFrames < 2
+  )
+    return root;
+  const grid = document.createElement("div");
+  grid.className = "film-samples";
+  grid.setAttribute("aria-hidden", "true");
+  const sample = async () => {
+    for (const time of contactTimes(seq.duration, seq.durationFrames)) {
+      signal.throwIfAborted();
+      const png = await previewFrame(page, seq.id, time, signal);
+      const frame = await createImageBitmap(
+        new Blob([png.slice().buffer], { type: "image/png" }),
+      );
+      try {
+        signal.throwIfAborted();
+        const tile = document.createElement("canvas");
+        tile.width = Math.min(frame.width, 360);
+        tile.height = Math.max(
+          1,
+          Math.round((tile.width * frame.height) / frame.width),
+        );
+        const ctx = tile.getContext("2d");
+        if (!ctx) return;
+        ctx.drawImage(frame, 0, 0, tile.width, tile.height);
+        grid.append(tile);
+      } finally {
+        frame.close();
+      }
+    }
+    signal.throwIfAborted();
+    root.append(grid);
+  };
+  const resize = new ResizeObserver(([entry]) => {
+    if (!entry || entry.contentRect.width <= 760 || signal.aborted) return;
+    resize.disconnect();
+    // Unsupported frame decoders still leave the verified hero image.
+    void sample().catch(() => grid.remove());
+  });
+  resize.observe(root);
+  signal.addEventListener("abort", () => resize.disconnect(), { once: true });
+  return root;
+}
+
 export const filmcraft: CraftAdapter = {
   id: "filmcraft",
   background,
@@ -126,10 +273,53 @@ export const filmcraft: CraftAdapter = {
   },
   open,
   save,
-  readOnly(active) {
-    const canvas = document.getElementById("filmcraft_canvas");
-    if (canvas) canvas.dataset.readOnly = String(active);
+  async preview({ name, bytes, engine, signal }) {
+    signal.throwIfAborted();
+    if (!bytes.length || !/^[^/\\\0]+\.fcproj$/i.test(name))
+      throw Error("FilmCraft preview unavailable.");
+    const page = await engine();
+    signal.throwIfAborted();
+    const doc = summary.parse(await linkedProject(page));
+    if (!doc.path?.endsWith(`/${name}`) || doc.activeSequence === null)
+      throw Error("No active sequence to preview.");
+    const seq = await inspectSequence(page, doc.activeSequence);
+    signal.throwIfAborted();
+    if (seq.id !== doc.activeSequence)
+      throw Error("The active sequence changed.");
+    const clips = seq.video.flatMap((track) => track.items);
+    const media = z
+      .array(z.object({ status: z.string() }))
+      .parse(await page.execute("media.status", {}));
+    signal.throwIfAborted();
+    const offline = media.some(
+      (row) => !["online", "generated"].includes(row.status),
+    );
+    if (clips.length && !offline && seq.durationFrames)
+      return previewContent(page, seq, clips, signal);
+    const body = document.createElement("article");
+    body.className = "p-4 text-sm break-words";
+    const title = document.createElement("h2");
+    title.className = "font-medium";
+    title.textContent = seq.name;
+    const details = document.createElement("p");
+    details.textContent = `${seconds(seq.duration)} · ${seq.settings.width} × ${seq.settings.height} · ${seq.durationFrames} frames`;
+    body.append(title, details);
+    const reason = document.createElement("p");
+    reason.textContent = offline
+      ? "Media offline."
+      : "No video clips to preview.";
+    body.append(reason);
+    for (const item of tracks(seq)
+      .flatMap((t) => t.items)
+      .sort((a, b) => a.start - b.start)
+      .slice(0, 4)) {
+      const row = document.createElement("p");
+      row.textContent = `${seconds(item.start)} · ${item.name}`;
+      body.append(row);
+    }
+    return body;
   },
+  readOnly: setReadOnly,
   async encode() {
     throw new Error("Only native .fcproj saves are supported.");
   },
@@ -207,6 +397,7 @@ export const filmcraft: CraftAdapter = {
       "=",
     ].includes(key);
   },
+  comments,
   async selection(page) {
     const { activeSequence } = summary.parse(await linkedProject(page));
     if (activeSequence === null) return null;

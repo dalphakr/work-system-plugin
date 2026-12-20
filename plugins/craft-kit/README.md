@@ -12,6 +12,12 @@ The shared kit connects an application engine to Work System. Each plugin suppli
 | Device preferences, document links, exports and printing | [workspace.ts](workspace.ts), [host contract](../../docs/file-workspace.md) |
 | Keyboard routing and read-only guards | [host-keys.ts](host-keys.ts), [read-only.ts](read-only.ts) |
 
+## Document controls
+
+Register callbacks with [setFileActions](menu.ts) once the document is ready and dispose of them when it closes. The host owns the file header and the single overflow menu. Keep panel actions and contextual tools next to the selection. Implement `preview` with document content and reading navigation only. If an engine must open the file to render a preview, the kit keeps its canvas inert and outside the reading surface.
+
+Follow the [source build instructions](engine-build.md) for engines adapted with `engine.patch`. Check both the host commands and the remaining engine menus against the pinned upstream source.
+
 ## Engine contract
 
 The normal bridge listens to a `data-host="page"` canvas and calls `window[id]` through `CraftPage`. The engine identifies itself with an app-specific ready event. A custom bridge can adapt another ABI. The build bundles the verified engine bytes in `file.html` and reuses the file entry point for Preview. The Global list runs separately without loading the engine.

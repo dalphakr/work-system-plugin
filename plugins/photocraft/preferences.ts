@@ -49,15 +49,23 @@ function settings(text: string | null) {
 export function editorPreferences(storage: Storage | undefined, dark: boolean) {
   const restored = settings(storage?.getItem(key) ?? null);
   // PhotoCraft's web build uses the desktop command registry for shortcuts.
-  // These are session-only alternate chords for two browser actions.
+  // These are session-only alternate chords for the WebShell commands.
   const state = new Map([
     [
       key,
       JSON.stringify({
         ...restored,
+        // Work System owns recent files, updates and the document title.
+        general: {
+          autoShowHomeScreen: false,
+          automaticallyCheckUpdates: false,
+        },
+        workspace: { enableNarrowOptionsBar: true },
         interface: {
-          appearanceMode: dark ? "dark" : "light",
           ...restored.interface,
+          appearanceMode: dark ? "dark" : "light",
+          showHomeRecentFiles: false,
+          showFileNameInTitle: false,
           language: "en",
         },
         alternateShortcuts: {

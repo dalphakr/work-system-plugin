@@ -23,6 +23,8 @@ import {
 import { connectHost, errorCode, HostError } from "./host.ts";
 import { hostShortcut } from "./host-keys.ts";
 import { startJob } from "./job.ts";
+import { type FileAction, fileActions, observeFileActions } from "./menu.ts";
+import { AttachmentPreview } from "./preview.ts";
 import { editsOnKey, ReadOnlyGuard, shortcutMatcher } from "./read-only.ts";
 import type { CraftAdapter, CraftStart, Json } from "./types.ts";
 import { attachWorkspace } from "./workspace.ts";
@@ -47,8 +49,7 @@ const frameContext = z.object({
   size: size.optional(),
   member: z.object({ name: z.string() }).optional(),
   printPdf: z.boolean().optional(),
-  fileViews: z.boolean().optional(),
-  splitRight: z.boolean().optional(),
+  fileMenu: z.boolean().optional(),
   backgroundJobs: z.boolean().optional(),
   fileWorkspace: z.boolean().optional(),
 });
@@ -86,8 +87,6 @@ export type ScreenState = {
   unsaved?: string;
   notice?: string;
   printPdf?: boolean;
-  fileViews?: boolean;
-  splitRight?: boolean;
   printing?: boolean;
   fileWorkspace?: boolean;
 };
@@ -115,6 +114,10 @@ class CraftFileScreen {
   private closed = false;
   private readonly lifetime = new AbortController();
   private preview = false;
+  private previewSurface?: AttachmentPreview;
+  private menuRevision = 0;
+  private menuSignature = "";
+  private menuCommands: FileAction[] = [];
   private theme?: "light" | "dark";
   private shareContext = false;
   private lastContext?: string;
@@ -122,6 +125,7 @@ class CraftFileScreen {
   private commentsAvailable = false;
   private outdatedTimer?: ReturnType<typeof setTimeout>;
   private lastOutdated?: string;
+  private markerRevision = 0;
   private switching = Promise.resolve();
   private fileKey?: (event: KeyboardEvent) => boolean;
   private pendingSave?: (bytes: Uint8Array) => void;
@@ -157,7 +161,7 @@ class CraftFileScreen {
       true,
     );
     window.addEventListener("keydown", (event) => {
-      if (!event.defaultPrevented && this.fileKey?.(event))
+      if (!this.preview && !event.defaultPrevented && this.fileKey?.(event))
         event.preventDefault();
     });
     for (const type of ["keyup", "pointerup", "paste", "drop"])
@@ -197,6 +201,7 @@ class CraftFileScreen {
   private set(change: Partial<ScreenState>) {
     this.state = { ...this.state, ...change };
     for (const listener of this.listeners) listener();
+    this.publishMenu();
   }
 
   private ready() {
@@ -258,19 +263,22 @@ class CraftFileScreen {
       this.set({
         preview: this.preview,
         printPdf: this.scope?.printPdf,
-        fileViews: this.scope?.fileViews,
-        splitRight: this.scope?.splitRight,
         fileWorkspace: this.scope?.fileWorkspace,
       });
       if (this.preview)
         this.host.notify("ui/notifications/size-changed", {
           height: this.scope?.size?.height ?? 360,
         });
-      this.engine ??= this.start({
-        author: this.scope?.member?.name,
-        preview: this.preview,
-      });
-      this.engine.catch(() => {});
+      if (this.preview) {
+        this.previewSurface ??= new AttachmentPreview(this.adapter);
+      } else {
+        observeFileActions(() => this.publishMenu(), this.lifetime.signal);
+        this.engine ??= this.start({
+          author: this.scope?.member?.name,
+          preview: false,
+        });
+        this.engine.catch(() => {});
+      }
       if (this.scope?.file) await this.show(this.scope.file);
     } catch {
       if (!this.closed) this.set({ initFailed: true });
@@ -281,6 +289,12 @@ class CraftFileScreen {
     const { adapter } = this;
     try {
       const page = await startCraftEngine(adapter.id, adapter.query(start), {
+        readAsset: (name, offset) =>
+          this.host.request(
+            "work-system/resources/inlineData",
+            { name, offset },
+            this.lifetime.signal,
+          ),
         dirty: (dirty) => {
           if (dirty) ++this.editsSinceSave;
           this.sync?.appDirty(dirty);
@@ -305,9 +319,10 @@ class CraftFileScreen {
       });
       await adapter.ready(page, start);
       if (this.theme) await adapter.theme(page, this.theme).catch(() => {});
-      this.fileKey = shortcutMatcher(
-        await adapter.fileShortcuts(page).catch(() => []),
-      );
+      if (!this.preview)
+        this.fileKey = shortcutMatcher(
+          await adapter.fileShortcuts(page).catch(() => []),
+        );
       this.page = page;
       this.set({ engine: "ready" });
       return page;
@@ -379,6 +394,8 @@ class CraftFileScreen {
       this.updateGuard();
       return;
     }
+    this.previewSurface?.clear();
+    this.clearMarkers();
     this.file = next;
     const previous = this.sync;
     this.sync = undefined;
@@ -441,9 +458,17 @@ class CraftFileScreen {
   }
 
   private async open(file: LinkedFile, blob: string) {
-    const page = await this.ready();
     try {
-      await this.adapter.open(page, file.name, blob);
+      if (this.previewSurface) {
+        await this.previewSurface.show(file.name, blob, async () => {
+          this.engine ??= this.start({ preview: true });
+          const page = await this.engine;
+          await this.adapter.open(page, file.name, blob);
+          return page;
+        });
+      } else {
+        await this.adapter.open(await this.ready(), file.name, blob);
+      }
     } catch (error) {
       throw new OpenFailure(
         error instanceof Error ? error.message : String(error),
@@ -501,6 +526,7 @@ class CraftFileScreen {
       doc.problem !== "deleted";
     if (available !== this.commentsAvailable) {
       this.commentsAvailable = available;
+      if (!available) this.clearMarkers();
       this.lastOutdated = undefined;
     }
     this.refreshOutdated();
@@ -508,6 +534,7 @@ class CraftFileScreen {
   }
 
   private updateGuard() {
+    if (this.preview) return;
     const doc = this.state.doc;
     const local =
       !!this.file &&
@@ -552,20 +579,106 @@ class CraftFileScreen {
     }
   }
 
-  async openView(target: "tab" | "split") {
-    if (!this.file || this.closed || this.preview) return;
-    try {
-      await this.host.request(
-        "work-system/files/view",
-        { target },
+  private publishMenu() {
+    if (this.closed || this.preview || !this.scope?.fileMenu) return;
+    const file = this.file,
+      doc = this.state.doc;
+    const available =
+      !!file &&
+      !file.attachment &&
+      !file.ref &&
+      file.resourceUri.startsWith("ws-file://") &&
+      doc?.shown &&
+      !doc.reopening &&
+      !doc.problem;
+    const commands = available ? fileActions() : [];
+    const items = commands.map(
+      ({
+        id,
+        label,
+        group,
+        icon,
+        disabled,
+        placement,
+        menu,
+        presentation,
+      }) => ({
+        placement,
+        presentation,
+        menu,
+        id,
+        label,
+        group,
+        icon,
+        disabled,
+      }),
+    );
+    const menu = {
+      copy: !!available,
+      save: !!available && !!file && this.canWrite(file),
+      print: !!available && this.canPrint(),
+      printing: !!this.state.printing,
+      items,
+    };
+    const signature = JSON.stringify(menu);
+    this.menuCommands = commands;
+    if (signature === this.menuSignature) return;
+    this.menuSignature = signature;
+    const revision = ++this.menuRevision;
+    void this.host
+      .request(
+        "work-system/files/menu",
+        { ...menu, revision },
         this.lifetime.signal,
-      );
-    } catch (e) {
-      if (!this.closed)
-        this.set({
-          notice: e instanceof Error ? e.message : "Couldn’t open the view.",
-        });
+      )
+      .catch(() => {
+        if (!this.closed && this.menuRevision === revision)
+          this.menuSignature = "";
+      });
+  }
+
+  private async saveNow() {
+    const separate =
+      this.page && !this.preview && this.file && this.hostWrites(this.file)
+        ? await this.adapter.saveSeparate?.(this.page)
+        : undefined;
+    return separate ?? (await this.sync?.flush(true)) ?? true;
+  }
+
+  private async menuAction(params: unknown) {
+    const { revision, id } = z
+      .object({ revision: z.number().int(), id: z.string() })
+      .parse(params);
+    if (
+      this.closed ||
+      this.preview ||
+      !this.scope?.fileMenu ||
+      revision !== this.menuRevision ||
+      !this.state.doc?.shown ||
+      this.state.doc?.problem ||
+      this.state.doc?.reopening
+    )
+      return { accepted: false };
+    if (id === ":save" && this.file && this.canWrite(this.file))
+      await this.saveNow();
+    else if (id === ":copy") await this.copy();
+    else if (id === ":print") await this.print();
+    else {
+      const command = this.menuCommands.find((c) => c.id === id);
+      if (!command || command.disabled) return { accepted: false };
+      try {
+        await command.run();
+      } catch (error) {
+        if (!this.closed)
+          this.set({
+            notice:
+              error instanceof Error
+                ? error.message
+                : "Couldn’t complete the action.",
+          });
+      }
     }
+    return { accepted: true };
   }
 
   dismissNotice() {
@@ -584,8 +697,8 @@ class CraftFileScreen {
       const ext = file.name.lastIndexOf(".");
       const copy =
         ext > 0
-          ? file.name.slice(0, ext) + " copy" + file.name.slice(ext)
-          : file.name + " copy";
+          ? `${file.name.slice(0, ext)} copy${file.name.slice(ext)}`
+          : `${file.name} copy`;
       await api.exportFile(copy, fromBase64(snapshot.blob));
     } catch (e) {
       api.notice(e instanceof Error ? e.message : "Couldn’t make a copy.");
@@ -636,6 +749,12 @@ class CraftFileScreen {
       });
   }
 
+  private clearMarkers() {
+    ++this.markerRevision;
+    if (this.preview) return;
+    if (this.page) this.adapter.comments?.(this.page, [], async () => {});
+  }
+
   private refreshOutdated() {
     clearTimeout(this.outdatedTimer);
     this.outdatedTimer = setTimeout(() => void this.markOutdated(), 800);
@@ -644,14 +763,30 @@ class CraftFileScreen {
   // A comment whose place is gone, such as a deleted sheet, is Outdated.
   private async markOutdated() {
     const { page, file } = this;
-    if (!this.commentsAvailable || !page || !file) return;
+    if (!this.commentsAvailable || !page || !file || this.closed) return;
+    const revision = ++this.markerRevision;
+    const current = () =>
+      !this.closed &&
+      this.commentsAvailable &&
+      this.page === page &&
+      this.file?.resourceUri === file.resourceUri &&
+      this.markerRevision === revision;
     try {
       const { comments } = pluginBridgeResults[
         "work-system/comments.list"
       ].parse(await this.host.request("work-system/comments.list", {}));
+      if (!current()) return;
       const places = comments.flatMap((comment) =>
-        comment.anchor && "data" in comment.anchor
-          ? [{ id: comment.id, data: comment.anchor.data }]
+        comment.anchor &&
+        "data" in comment.anchor &&
+        comment.anchor.plugin === this.adapter.id
+          ? [
+              {
+                id: comment.id,
+                author: comment.authorName ?? "",
+                data: comment.anchor.data,
+              },
+            ]
           : [],
       );
       const missing = places.length
@@ -660,6 +795,22 @@ class CraftFileScreen {
             places.map((place) => place.data),
           )
         : [];
+      if (!current()) return;
+      const located = places.filter((_, index) => missing[index] === false);
+      this.adapter.comments?.(page, located, async (ids, x, y) => {
+        if (
+          !current() ||
+          !ids.length ||
+          ids.some((id) => !located.some((place) => place.id === id))
+        )
+          return;
+        await this.host.request("work-system/comments.open", {
+          threadIds: [...new Set(ids)],
+          gesture: "click",
+          x,
+          y,
+        });
+      });
       const threadIds = places
         .filter((_, index) => missing[index])
         .map((place) => place.id);
@@ -668,8 +819,9 @@ class CraftFileScreen {
       await this.host.request("work-system/comments.setOutdated", {
         threadIds,
       });
-      this.lastOutdated = key;
+      if (current()) this.lastOutdated = key;
     } catch {
+      if (current()) this.clearMarkers();
       // The next change tries again.
     }
   }
@@ -694,6 +846,8 @@ class CraftFileScreen {
 
   private teardown() {
     this.closed = true;
+    this.clearMarkers();
+    this.previewSurface?.clear();
     this.lifetime.abort();
     this.sync?.dispose();
     this.sync = undefined;
@@ -722,7 +876,6 @@ class CraftFileScreen {
         const updated = context.data["work-system/context"];
         if (updated) {
           this.scope = updated;
-          this.set({ splitRight: updated.splitRight });
           if (updated.file) await this.show(updated.file);
           else if (this.file) {
             this.sync?.setWritable(this.canWrite(this.file));
@@ -738,12 +891,10 @@ class CraftFileScreen {
           await this.sync?.changed(updated.data.reason, updated.data.etag);
         return {};
       }
+      case "work-system/files/action":
+        return this.menuAction(params);
       case "work-system/save": {
-        const separate =
-          this.page && !this.preview && this.file && this.hostWrites(this.file)
-            ? await this.adapter.saveSeparate?.(this.page)
-            : undefined;
-        return { saved: separate ?? (await this.sync?.flush(true)) ?? true };
+        return { saved: await this.saveNow() };
       }
       case "work-system/resolveConflict": {
         const input = pluginBridge[method].parse(params);
@@ -767,7 +918,8 @@ class CraftFileScreen {
         if (
           input.success &&
           this.commentsAvailable &&
-          "data" in input.data.anchor
+          "data" in input.data.anchor &&
+          input.data.anchor.plugin === this.adapter.id
         )
           await this.reveal(input.data.anchor.data);
         return {};
@@ -912,54 +1064,6 @@ function Banners({
   const { doc, preview, unsaved } = state;
   return (
     <>
-      {!preview &&
-        state.fileWorkspace &&
-        state.file &&
-        !state.file.attachment &&
-        !state.file.ref &&
-        state.file.resourceUri.startsWith("ws-file://") &&
-        doc?.shown && (
-          <div className="flex flex-wrap items-center justify-end gap-2 border-b px-2 py-1">
-            <Button
-              size="xs"
-              variant="ghost"
-              onClick={() => void screen.copy()}
-            >
-              Save a copy
-            </Button>
-            {screen.canPrint() && (
-              <Button
-                size="xs"
-                variant="ghost"
-                disabled={state.printing}
-                title="Print (⌘P)"
-                onClick={() => void screen.print()}
-              >
-                {state.printing ? "Preparing…" : "Print…"}
-              </Button>
-            )}
-            {state.fileViews && (
-              <>
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  onClick={() => void screen.openView("tab")}
-                >
-                  New tab
-                </Button>
-                {state.splitRight !== false && (
-                  <Button
-                    size="xs"
-                    variant="ghost"
-                    onClick={() => void screen.openView("split")}
-                  >
-                    Split right
-                  </Button>
-                )}
-              </>
-            )}
-          </div>
-        )}
       {!preview && state.notice && (
         <div
           role="status"

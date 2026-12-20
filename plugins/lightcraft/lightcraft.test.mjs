@@ -18,7 +18,7 @@ test("Work System opens the same extensions from Global, File and Preview", asyn
   );
   const config = pkg.extensions["work-system"];
   assert.equal(pkg.name, lightcraft.id);
-  assert.equal(pkg.version, "0.3.0");
+  assert.equal(pkg.version, "0.3.1");
   const extensions = Object.keys(formats);
   assert.deepEqual(
     extensions,
@@ -349,6 +349,159 @@ test("photo choices exclude the open document and other projects", async () => {
       [items[2]],
     );
   } finally {
+    if (before === undefined) delete globalThis.window;
+    else globalThis.window = before;
+  }
+});
+
+test("the header and Photos submenu call the native editor, without opening files or writing", async () => {
+  const { editorActions } = await import("./tools.ts");
+  const calls = [];
+  const actions = editorActions({
+    execute: async (id, params) => {
+      calls.push([id, params]);
+    },
+  });
+  assert.equal(new Set(actions.map((x) => x.id)).size, actions.length);
+  const buttons = actions.filter((x) => x.placement === "toolbar");
+  for (const action of buttons) await action.run();
+  assert.deepEqual(
+    calls.map((x) => x[0]),
+    ["edit.undo", "edit.redo", "view.detail", "view.beforeAfter"],
+  );
+  calls.length = 0;
+  for (const row of actions.filter((x) => x.menu === "Photos")) await row.run();
+  assert.deepEqual(
+    calls.map((x) => x[0]),
+    [
+      "view.photoGrid",
+      "view.compare",
+      "view.survey",
+      "view.focusSearch",
+      "workSystem.commands",
+      "workSystem.commands",
+      "photo.virtualCopy",
+      "workSystem.commands",
+    ],
+  );
+  assert.deepEqual(
+    calls.filter((x) => x[0] === "workSystem.commands").map((x) => x[1].group),
+    ["sort", "albums", "all"],
+  );
+});
+
+test("a sample preview only describes explicit adjustments on the first preset", async () => {
+  const { previewRows } = await import("./preview.ts");
+  const item = presets(
+    JSON.stringify([
+      sample,
+      { ...sample, id: "cold", settings: { color: { saturation: 40 } } },
+    ]),
+  ).items[0];
+  assert.deepEqual(previewRows(item), [
+    { title: "Light", rows: [{ name: "Exposure", value: "+0.50" }] },
+    { title: "Color", rows: [{ name: "Vibrance", value: "+10" }] },
+  ]);
+  assert.deepEqual(
+    previewRows({
+      ...item,
+      settings: {
+        color: { saturation: -18, vibrance: 0 },
+        light: { contrast: 0 },
+      },
+    }),
+    [{ title: "Color", rows: [{ name: "Saturation", value: "−18" }] }],
+  );
+});
+
+test("old and protected host-menu callbacks cannot reach a new engine document", async () => {
+  const { libraryTools, resetView, setProtected } = await import("./tools.ts");
+  const { fileActions } = await import("../craft-kit/menu.ts");
+  const baseline = {
+    window: globalThis.window,
+    document: globalThis.document,
+    HTMLCanvasElement: globalThis.HTMLCanvasElement,
+  };
+  const calls = [];
+  class Canvas {
+    style = {};
+  }
+  const canvas = new Canvas();
+  try {
+    globalThis.window = { workSystemCraft: { exportFile: assert.fail } };
+    globalThis.HTMLCanvasElement = Canvas;
+    globalThis.document = {
+      getElementById: (id) => (id === "lightcraft_canvas" ? canvas : null),
+      querySelectorAll: () => [],
+      querySelector: () => null,
+    };
+    const page = { execute: async (id) => calls.push(id) };
+    libraryTools(page, true, assert.fail);
+    setProtected(false);
+    const first = fileActions();
+    const toolbar = first.filter((a) => a.placement === "toolbar");
+    assert.equal(toolbar.length, 3);
+    assert.deepEqual(
+      first.filter((a) => a.menu === "Export image").map((a) => a.id),
+      ["export-jpg", "export-png", "export-tif", "export-webp"],
+    );
+    await toolbar[0].run();
+    setProtected(true);
+    assert.deepEqual(fileActions(), []);
+    await toolbar[1].run();
+    resetView();
+    libraryTools(page, true, assert.fail);
+    setProtected(false);
+    await toolbar[1].run();
+    assert.deepEqual(calls, ["edit.undo"]);
+  } finally {
+    setProtected(true);
+    resetView();
+    for (const [key, value] of Object.entries(baseline)) {
+      if (value === undefined) delete globalThis[key];
+      else globalThis[key] = value;
+    }
+  }
+});
+
+test("print and sample preview consume only their own rendered image without a download", async () => {
+  const { renderPhoto, allowExport, deliver } = await import("./output.ts");
+  const header = new Uint8Array([255, 216, 255, 0]);
+  const outputs = [];
+  const before = globalThis.window;
+  try {
+    globalThis.window = {
+      workSystemCraft: { exportFile: (...args) => outputs.push(args) },
+    };
+    allowExport("Test.lcpreset", true);
+    const calls = [];
+    const page = {
+      async execute(command, args) {
+        calls.push([command, args]);
+        deliver(args.path, header.buffer);
+      },
+    };
+    assert.deepEqual(await renderPhoto(page, 7, true), header);
+    assert.deepEqual(await renderPhoto(page, 8), header);
+    assert.deepEqual(outputs, []);
+    assert.deepEqual(
+      calls.map(([key, params]) => [
+        key,
+        params.ids,
+        params.metadata,
+        params.longEdge,
+      ]),
+      [
+        ["app.export", [7], "none", 1280],
+        ["app.export", [8], "none", undefined],
+      ],
+    );
+    assert.notEqual(calls[0][1].path, calls[1][1].path);
+    deliver(calls[0][1].path, header.buffer);
+    await Promise.resolve();
+    assert.deepEqual(outputs, []);
+  } finally {
+    allowExport("", false);
     if (before === undefined) delete globalThis.window;
     else globalThis.window = before;
   }

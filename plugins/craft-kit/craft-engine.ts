@@ -19,6 +19,7 @@ declare global {
 }
 
 export type CraftEvents = {
+  readAsset?: (name: string, offset: number) => Promise<unknown>;
   dirty(dirty: boolean): void;
   separateOutput(bytes: Uint8Array, name: string): void;
   /** The app posted a save of its document under this name. */
@@ -41,12 +42,38 @@ const failed = z.object({ error: z.string() });
 const dirty = z.object({ dirty: z.boolean() });
 
 /** The engine the build put in the page as compressed base64 text. */
-async function packagedEngine() {
+async function packagedEngine(events: CraftEvents) {
   const element = document.getElementById("craft-engine");
   const text = element?.textContent ?? "";
   element?.remove();
-  if (!text) throw new EngineFailure("The app's engine is missing.");
-  const bytes = fromBase64(text);
+  let bytes: Uint8Array<ArrayBuffer>;
+  if (text) bytes = fromBase64(text);
+  else if (element?.dataset.workSystemDeferred && events.readAsset) {
+    const parts: string[] = [];
+    let offset = 0,
+      total = 0;
+    do {
+      const { part, length } = z
+        .object({
+          part: z
+            .string()
+            .min(1)
+            .max(1024 * 1024),
+          length: z
+            .number()
+            .int()
+            .positive()
+            .max(100 * 1024 * 1024),
+        })
+        .parse(await events.readAsset("engine", offset));
+      if ((total && length !== total) || offset + part.length > length)
+        throw new EngineFailure("Incomplete preview engine.");
+      total = length;
+      parts.push(part);
+      offset += part.length;
+    } while (offset < total);
+    bytes = fromBase64(parts.join(""));
+  } else throw new EngineFailure("The app's engine is missing.");
   if (element?.dataset.codec === "zstd")
     return decompress(bytes).slice().buffer;
   const stream = new Blob([bytes])
@@ -206,7 +233,7 @@ export async function startCraftEngine(
   });
   holdKeys(events.holdsKey);
   try {
-    await init({ module_or_path: await packagedEngine() });
+    await init({ module_or_path: await packagedEngine(events) });
   } catch (error) {
     throw error instanceof EngineFailure
       ? error
