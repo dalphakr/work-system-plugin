@@ -1,7 +1,7 @@
 {
   "name": "deckcraft",
-  "version": "0.1.0",
-  "description": "Edit and present DeckCraft and PowerPoint slides. Preview legacy decks and outlines.",
+  "version": "0.2.0",
+  "description": "Edit and present DeckCraft and PowerPoint slides, connect project media and export slides as PDF or images.",
   "interface": {
     "displayName": "DeckCraft",
     "composerIcon": "./assets/deckcraft.svg"

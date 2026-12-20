@@ -26,6 +26,10 @@ Set `SKILL_DIR` to the folder containing this file and `project` to the authoriz
 
 The File screen imports `.aep`, `.aepx`, `.ectemplate`, `.lottie`, `.fcpxml`, `.otio`, `.edl`, `.aaf` and `.omf` for inspection only. Keep these originals intact. Check After Effects import coverage with `ec exec file.importAep '{"path":"Shot.aep","dryRun":true}' --empty --json`. Report unsupported items. Never set `allowLosses` implicitly. Use `essential.templateInfo` for template metadata. Export an editable project only if requested, using a new destination and checking the new file.
 
+## Linked footage
+
+The Project media picker writes paths relative to the native project file. Resolve these only within the authorized project. Keep the folder layout when making a copy. Do not persist browser paths, substitute a file because it has the same name, or fetch linked URLs. If a file cannot be read, report it and use an explicitly chosen replacement. Work System rechecks access when reopening. A render from offline footage may contain placeholders.
+
 ## Make a focused edit
 
 Confirm the comp and layer from the queries. Replace the example names and paths with the actual values. Use `exec --list --schemas --json` to confirm parameters. For a layer starting at a different time, choose the time base explicitly when setting keys. This example places an opacity key on the first layer of Main at one second of composition time.

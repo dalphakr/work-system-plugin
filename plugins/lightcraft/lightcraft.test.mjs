@@ -18,7 +18,7 @@ test("Work System opens the same extensions from Global, File and Preview", asyn
   );
   const config = pkg.extensions["work-system"];
   assert.equal(pkg.name, lightcraft.id);
-  assert.equal(pkg.version, "0.1.0");
+  assert.equal(pkg.version, "0.2.0");
   const extensions = Object.keys(formats);
   assert.deepEqual(
     extensions,
@@ -162,4 +162,194 @@ test("reference reads are explicit, scoped to the chosen photo and fail closed",
   await assert.rejects(
     readPhoto(host, { ...item, resourceUri: "ws-file://qa/other.jpg" }),
   );
+});
+
+test("catalog restores only an accessible, matching project/source and photo path", async () => {
+  const { projectLink, resolvePhoto } = await import("./catalog.ts");
+  const row = {
+    projectId: "p",
+    projectName: "Studio",
+    resourceUri: "ws-file://studio/a/Blue.JPG",
+    kind: "file",
+    name: "Blue.JPG",
+    path: "a/Blue.JPG",
+    source: "local",
+  };
+  const target = projectLink(row);
+  const calls = [];
+  const host = {
+    async request(method, params) {
+      calls.push(method);
+      assert.deepEqual(params, {
+        name: "customFile.list",
+        input: { kind: "file", extension: "jpg" },
+      });
+      return { items: [row] };
+    },
+  };
+  assert.equal(
+    (await resolvePhoto(host, target, photoTypes)).resourceUri,
+    row.resourceUri,
+  );
+  assert.equal(
+    await resolvePhoto(host, { ...target, source: "remote" }, photoTypes),
+    undefined,
+  );
+  assert.equal(
+    await resolvePhoto(host, { ...target, projectId: "other" }, photoTypes),
+    undefined,
+  );
+  assert.equal(
+    await resolvePhoto(
+      host,
+      { ...target, uri: "ws-file://studio/file.txt" },
+      photoTypes,
+    ),
+    undefined,
+  );
+  await assert.rejects(
+    resolvePhoto(
+      host,
+      { ...target, uri: "https://example.org/a.jpg" },
+      photoTypes,
+    ),
+  );
+  assert.deepEqual(calls, Array(3).fill("work-system/command"));
+});
+
+test("host storage contains bounded JSON settings and project links only", async () => {
+  const { checkedCatalog } = await import("./catalog.ts");
+  const entry = {
+    link: {
+      uri: "ws-file://studio/test.jpg",
+      source: "remote",
+      projectId: "one",
+    },
+    hash: "f".repeat(32),
+    attributes: { rating: 4, label: "red", flag: "none" },
+    albums: [["Studio", "Favorites"]],
+    adjustments: { light: { exposure: 0.75 } },
+  };
+  const catalog = {
+    version: 1,
+    photos: [entry],
+    bindings: [],
+    selected: "film",
+  };
+  assert.deepEqual(checkedCatalog(catalog).parsed, catalog);
+  const check = (adjustments) =>
+    checkedCatalog({ ...catalog, photos: [{ ...entry, adjustments }] });
+  assert.throws(() =>
+    check({ masks: [{ components: [{ seg: { data: "aGVsbG8=" } }] }] }),
+  );
+  assert.throws(() => check({ name: "a".repeat(512 * 1024) }));
+  assert.throws(() =>
+    checkedCatalog({
+      ...catalog,
+      photos: [
+        {
+          ...entry,
+          link: { uri: "file:///Users/test/photo.jpg", source: "local" },
+        },
+      ],
+    }),
+  );
+});
+
+test("an export can never be a source save and a canceled dialog never retries", async () => {
+  const { allowExport, exportImage, deliver, outputName } = await import(
+    "./output.ts"
+  );
+  assert.equal(
+    outputName("album/Portrait.CR3", "jpg"),
+    "Portrait-developed.jpg",
+  );
+  const bytes = new Uint8Array([1, 2, 3]).buffer;
+  const received = [];
+  const page = {
+    docInspect: async () => ({ selection: { active: 42 } }),
+    async execute(id, args) {
+      if (id === "photo.inspect") return { file_name: "Work.png" };
+      assert.equal(id, "app.export");
+      assert.deepEqual(args, {
+        ids: [42],
+        path: "Work-developed.png",
+        metadata: "none",
+      });
+      deliver(args.path, bytes);
+    },
+  };
+  const before = globalThis.window;
+  try {
+    globalThis.window = {
+      workSystemCraft: {
+        exportFile: async (...args) => {
+          received.push(args);
+          return false;
+        },
+      },
+    };
+    allowExport("Work.png", false);
+    deliver("Work.png", bytes);
+    await assert.rejects(exportImage(page, "png"));
+    assert.equal(received.length, 0);
+    allowExport("Work.png", true);
+    await exportImage(page, "png");
+    assert.deepEqual(received, [["Work-developed.png", bytes]]);
+  } finally {
+    allowExport("", false);
+    if (before === undefined) delete globalThis.window;
+    else globalThis.window = before;
+  }
+});
+
+test("a queued catalog write cannot follow the host to another document", async () => {
+  const { CatalogState } = await import("./catalog.ts");
+  const io = { resourceUri: "ws-file://demo/a.png", remember: assert.fail };
+  let finish;
+  const reading = new Promise((resolve) => {
+    finish = resolve;
+  });
+  const state = new CatalogState(
+    {
+      execute: async (cmd) => (cmd === "catalog.query" ? { photos: [] } : []),
+      docInspect: () => reading,
+    },
+    io,
+  );
+  const pending = state.persist();
+  await Promise.resolve();
+  io.resourceUri = "ws-file://demo/b.png";
+  finish({ selection: { active: null } });
+  assert.equal(await pending, false);
+  io.resourceUri = "ws-file://demo/a.png";
+  state.dispose();
+  assert.equal(await state.persist(), false);
+});
+
+test("photo choices exclude the open document and other projects", async () => {
+  const { available } = await import("./project-photos.ts");
+  const before = globalThis.window;
+  const items = ["demo/current", "other/foreign", "demo/reference"].map(
+    (path) => ({
+      path: `${path.split("/")[1]}.png`,
+      name: `${path.split("/")[1]}.png`,
+      kind: "file",
+      projectName: "Test",
+      source: "remote",
+      resourceUri: `ws-file://${path}.png`,
+    }),
+  );
+  try {
+    globalThis.window = {
+      workSystemCraft: { resourceUri: items[0].resourceUri },
+    };
+    assert.deepEqual(
+      await available({ request: async () => ({ items }) }, "png"),
+      [items[2]],
+    );
+  } finally {
+    if (before === undefined) delete globalThis.window;
+    else globalThis.window = before;
+  }
 });

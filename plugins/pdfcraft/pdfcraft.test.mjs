@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { OutputQueue } from "./output.ts";
 import {
   anchor,
   checkedSave,
@@ -8,6 +9,7 @@ import {
   pdfcraft,
   targetFor,
 } from "./pdfcraft.ts";
+import { PdfPreferences } from "./preferences.ts";
 
 const file = {
   doc: 7,
@@ -24,7 +26,7 @@ test("the package opens only PDFs with the same engine in File and Preview", asy
     await readFile(new URL("plugin.json", import.meta.url)),
   );
   assert.equal(manifest.name, pdfcraft.id);
-  assert.equal(manifest.version, "0.1.0");
+  assert.equal(manifest.version, "0.2.0");
   const ext = manifest.extensions["work-system"];
   assert.deepEqual(
     ext.fileTypes.map((f) => f.extension),
@@ -161,6 +163,8 @@ async function session(t, options = {}) {
   t.after(() => {
     delete globalThis.HTMLCanvasElement;
     delete globalThis.document;
+    delete globalThis.window;
+    delete globalThis.__pdfcraftSettings;
   });
   const base = {
     mode: "AllTools",
@@ -203,11 +207,11 @@ async function session(t, options = {}) {
     execute: async (command) => {
       commands.push([command]);
       if (command === "file.close_all") doc = { ...base };
-      if (command === "file.save") {
+      if (command === "file.save" || command === "file.save_as") {
         const detail = {
           bytes: data.buffer,
-          name: file.name,
-          saveAs: false,
+          name: doc.documents.find((d) => d.active)?.name ?? file.name,
+          saveAs: command === "file.save_as",
           ...options.save,
         };
         emit("save", detail);
@@ -217,12 +221,24 @@ async function session(t, options = {}) {
       }
     },
   };
+  const outputs = [];
+  const notices = [];
+  if (options.io)
+    globalThis.window = {
+      workSystemCraft: {
+        exportFile: async (name, bytes) => {
+          outputs.push({ name, bytes });
+          return options.io(name, bytes);
+        },
+        notice: (msg) => notices.push(msg),
+      },
+    };
   const load = () =>
     pdfcraft.open(page, file.name, Buffer.from(data).toString("base64"));
   await pdfcraft.ready(page, { preview: !!options.preview });
   canvas.addEventListener("pdfcraft:save", (e) => writes.push(e.detail));
   await load();
-  return { page, commands, writes, load, emit, data, doc };
+  return { page, commands, writes, load, emit, data, doc, outputs, notices };
 }
 
 test("the host receives only a verified in-place save and can reload one tab", async (t) => {
@@ -313,4 +329,163 @@ test("read-only host state also prevents requesting a save from the engine", asy
   pdfcraft.readOnly(false);
   await pdfcraft.save(page);
   assert.equal(writes.length, 1);
+});
+
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+test("same-basename new tab, double Save and the original use distinct routes", async (t) => {
+  const { page, commands, doc, writes, outputs } = await session(t, {
+    io: () => true,
+  });
+  doc.documents[0].active = false;
+  doc.documents.push({ ...file, doc: 9 });
+  doc.active.doc = 9;
+  assert.equal((await pdfcraft.inspect(page)).busy, true);
+  assert.equal(await pdfcraft.context(page, file.name), null);
+  assert.equal(outputs.length, 0);
+  await assert.rejects(pdfcraft.save(page));
+  assert.deepEqual(
+    await Promise.all([
+      pdfcraft.saveSeparate(page),
+      pdfcraft.saveSeparate(page),
+    ]),
+    [true, true],
+  );
+  assert.equal(outputs.length, 1);
+  assert.equal(outputs[0].name, file.name);
+  assert.equal(writes.length, 0);
+  assert.equal(commands.filter(([cmd]) => cmd === "file.save_as").length, 1);
+  doc.documents.pop();
+  doc.documents[0].active = true;
+  doc.active.doc = file.doc;
+  assert.equal(await pdfcraft.saveSeparate(page), undefined);
+  await pdfcraft.save(page);
+  assert.equal(outputs.length, 1);
+  assert.equal(writes.length, 1);
+});
+
+test("cancel and retry Save As on a linked tab never acknowledge a source write", async (t) => {
+  let accepted = false;
+  const { page, writes, outputs, notices } = await session(t, {
+    io: () => accepted,
+  });
+  await page.execute("file.save_as");
+  await settle();
+  assert.equal(outputs.length, 1);
+  assert.ok(notices.length > 0);
+  await assert.rejects(pdfcraft.save(page));
+  accepted = true;
+  assert.equal(await pdfcraft.saveSeparate(page), true);
+  await assert.rejects(pdfcraft.save(page));
+  assert.equal(outputs.length, 2);
+  assert.equal(writes.length, 0);
+  assert.equal(await pdfcraft.selection(page), null);
+  assert.equal(await pdfcraft.context(page, file.name), null);
+});
+
+test("page exports are serialized and cancellation ends only this burst", async (t) => {
+  const { emit, outputs, writes } = await session(t, {
+    io: (name) => name !== "2.png",
+  });
+  const image = (n) =>
+    emit("save", {
+      name: `${n}.png`,
+      bytes: Uint8Array.of(n).buffer,
+      saveAs: true,
+    });
+  image(1);
+  image(2);
+  image(3);
+  await settle();
+  assert.deepEqual(
+    outputs.map((o) => o.name),
+    ["1.png", "2.png"],
+  );
+  image(4);
+  await settle();
+  assert.deepEqual(
+    outputs.map((o) => o.name),
+    ["1.png", "2.png", "4.png"],
+  );
+  assert.equal(writes.length, 0);
+});
+
+test("one queued failure cannot authorize the next file after revocation", async (t) => {
+  const { outputs } = await session(t, { io: () => true });
+  let granted = true;
+  const queue = new OutputQueue(() => granted);
+  const sent = queue.deliver({ name: "page.png", bytes: new ArrayBuffer(15) });
+  granted = false;
+  assert.equal(await sent, false);
+  assert.equal(outputs.length, 0);
+});
+
+for (const preview of [true, false])
+  test(`blocked output in ${preview ? "Preview" : "protected File"}`, async (t) => {
+    const { page, outputs, emit, data, writes } = await session(t, {
+      io: () => true,
+      preview,
+    });
+    pdfcraft.readOnly(true);
+    emit("save", { name: "copy.pdf", saveAs: true, bytes: data.buffer });
+    emit("save", {
+      name: "image.png",
+      saveAs: true,
+      bytes: new ArrayBuffer(10),
+    });
+    assert.equal(await pdfcraft.saveSeparate(page), undefined);
+    await settle();
+    assert.equal(outputs.length, 0);
+    assert.equal(writes.length, 0);
+  });
+
+test("settings keep annotation style and explicit identity while stripping sensitive fields", () => {
+  const values = new Map();
+  const storage = {
+    getItem: (k) => values.get(k) ?? null,
+    setItem: (k, v) => values.set(k, v),
+    removeItem: (k) => values.delete(k),
+  };
+  const prefs = new PdfPreferences(storage, "Team member");
+  prefs.setItem("egui_memory_ron", "PRIVATE");
+  assert.equal(values.size, 0);
+  prefs.setItem(
+    "pdfcraft/config.toml",
+    `schema_version = 1
+[signature]
+trusted = ["PRIVATE"]
+digital_ids = ["PRIVATE"]
+custom_stamps = '["PRIVATE"]'
+[signature.signatures]
+initials = "PRIVATE"
+[layout]
+scroll_speed = "fast"
+pinned_folders = '["PRIVATE"]'
+last_views = '["PRIVATE"]'
+[view]
+author = "Team member"
+comment_tool_pinned = true
+[comment]
+comment_styles = '[{"tool":"comment.square","width":3.0,"opacity":0.9,"secret":"PRIVATE"}]'
+comment_font_sizes = '[{"tool":"comment.freetext","font_size":14}]'
+[behavior]
+ocr = '{"auto_rotate":false,"binarize":false,"denoise":true,"deskew":false,"engine":"ocrs","force_ocr":false,"language":"en","output_folder":"PRIVATE","output_mode":"searchable","skip_text_files":true,"skip_text_pages":true,"strategy":"primary"}'
+[session]
+last_session = "PRIVATE"
+`,
+  );
+  assert.equal(values.size, 1);
+  const stored = new PdfPreferences(storage).getItem("pdfcraft/config.toml");
+  assert.doesNotMatch(stored, /PRIVATE|signature|author|egui_memory/);
+  assert.match(stored, /comment.square/);
+  assert.match(stored, /comment.freetext/);
+  assert.match(stored, /comment_tool_pinned = true/);
+  assert.match(stored, /"output_folder":null/);
+  prefs.setItem("pdfcraft/config.toml", '[view]\nauthor = "Alice"');
+  prefs.observed({ rulers: true, default_mode: "read" });
+  assert.match(
+    new PdfPreferences(storage).getItem("pdfcraft/config.toml"),
+    /author = "Alice"/,
+  );
+  prefs.removeItem("pdfcraft/config.toml");
+  assert.equal(values.size, 0);
 });

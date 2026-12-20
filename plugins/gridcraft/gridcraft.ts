@@ -24,7 +24,18 @@ const screen = z.object({
   dialog,
   backstage: z.unknown().nullish(),
 });
-const windows = z.array(z.object({ window: z.number(), active: z.boolean() }));
+const windows = z.array(
+  z.object({ window: z.number(), doc: z.number(), active: z.boolean() }),
+);
+const documents = new WeakMap<CraftPage, number>();
+
+/** An app-internal window must never save another workbook to the host file. */
+export async function checkDocument(page: CraftPage) {
+  const list = windows.parse(await page.execute("window.list", {}));
+  const active = list.find((item) => item.active);
+  if (!active || active.doc !== documents.get(page))
+    throw new Error("Return to the project workbook first.");
+}
 const commands = z.array(
   z.object({ id: z.string(), shortcut: z.string().nullish() }),
 );
@@ -112,6 +123,19 @@ async function inspectWorkbook(page: CraftPage) {
   return workbook.parse(await page.docInspect({}));
 }
 
+export async function workbookView(page: CraftPage) {
+  const [doc, ui] = await Promise.all([
+    inspectWorkbook(page),
+    page.uiInspect({}),
+  ]);
+  const state = screen.parse(ui);
+  return {
+    doc,
+    busy:
+      state.editor != null || state.dialog != null || state.backstage != null,
+  };
+}
+
 function dialogName(value: z.output<typeof dialog>) {
   return typeof value === "string" ? value : value?.name;
 }
@@ -143,39 +167,40 @@ export const gridcraft: CraftAdapter = {
   },
 
   async open(page, name, base64) {
+    documents.delete(page);
     await page.execute("file.open", { name, base64 });
     // The file is the app's only workbook: close the one shown before.
     const list = windows.parse(await page.execute("window.list", {}));
+    const current = list.find((item) => item.active);
+    if (!current) throw new Error("GridCraft could not open this workbook.");
     for (const window of list)
       if (!window.active)
         await page.execute("window.close", {
           window: window.window,
           force: true,
         });
+    documents.set(page, current.doc);
   },
 
   // Save in the web build: the workbook goes out as xlsx, after GridCraft asks
   // about anything xlsx would lose.
   async save(page) {
+    await checkDocument(page);
     await page.request("ui.dialog", { name: "saveAs", saveAs: false });
   },
 
   async encode(page, format) {
+    await checkDocument(page);
     return encoded.parse(await page.execute("file.saveBytes", { format }))
       .base64;
   },
 
   async inspect(page) {
-    const [doc, ui] = await Promise.all([
-      inspectWorkbook(page),
-      page.uiInspect({}),
-    ]);
-    const state = screen.parse(ui);
+    const { doc, busy } = await workbookView(page);
     return {
       token: JSON.stringify([doc.undo, doc.redo]),
       undo: doc.undo.length,
-      busy:
-        state.editor != null || state.dialog != null || state.backstage != null,
+      busy,
     };
   },
 

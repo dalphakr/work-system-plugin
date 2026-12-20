@@ -10,7 +10,7 @@ const licenses = {
 };
 
 // Keep the loader changes local to this release. The canvas name is also a
-// property of window in HTML, where it would shadow the command API.
+// property of window in HTML. Keep the kit canvas and command API distinct.
 function replaceOnce(text, from, to) {
   if (text.split(from).length !== 2)
     throw new Error(`Unexpected PdfCraft web binding: ${from}`);
@@ -39,6 +39,13 @@ function prepare(files) {
     files.get(glue).toString(),
     "arg0.getElementById(getStringFromWasm0(arg1, arg2))",
     "arg0.getElementById(pdfCanvasId(getStringFromWasm0(arg1, arg2)))",
+  );
+  // Supply a restricted settings store in the opaque guest. Do not patch
+  // window.storage or the browser's Storage prototype.
+  source = replaceOnce(
+    source,
+    "const ret = arg0.localStorage;",
+    "const ret = globalThis.__pdfcraftSettings;",
   );
   // ocr_web.rs uses fetch_with_str_and_init. Supply only the two assets from
   // the verified archive. No worker meta tag selects its in-thread fallback.

@@ -6,6 +6,7 @@ const file = z.object({
   name: z.string().min(1),
   path: z.string().min(1),
   projectName: z.string(),
+  projectId: z.string().optional(),
   source: z.enum(["local", "remote"]),
   kind: z.literal("file"),
   resourceUri: z.string().startsWith("ws-file://"),
@@ -17,6 +18,10 @@ const read = z.object({
 export type ListedPhoto = z.infer<typeof file>;
 
 export async function available(host: PhotoHost, extension: string) {
+  const root =
+    typeof window !== "undefined"
+      ? window.workSystemCraft?.resourceUri
+      : undefined;
   const result = await host.request("work-system/command", {
     name: "customFile.list",
     input: { kind: "file", extension },
@@ -25,6 +30,9 @@ export async function available(host: PhotoHost, extension: string) {
     .parse(result)
     .items.filter(
       (row) =>
+        (!root ||
+          (row.resourceUri !== root &&
+            row.resourceUri.split("/")[2] === root.split("/")[2])) &&
         row.path.toLowerCase().endsWith(`.${extension}`) &&
         row.path.split("/").at(-1) === row.name,
     );
@@ -41,11 +49,22 @@ export async function readPhoto(host: PhotoHost, item: ListedPhoto) {
   return entry.blob;
 }
 
+export async function projectBytes(host: PhotoHost, item: ListedPhoto) {
+  if (window.workSystemCraft?.projectFile) {
+    const selected = await window.workSystemCraft.projectFile(item.resourceUri);
+    return new Uint8Array(await selected.arrayBuffer());
+  }
+  const data = atob(await readPhoto(host, item));
+  const bytes = new Uint8Array(data.length);
+  for (let i = 0; i < data.length; i++) bytes[i] = data.charCodeAt(i);
+  return bytes;
+}
+
 // Query the file type the member chooses and read only the confirmed item.
 export function choosePhoto(
   host: PhotoHost,
   types: readonly string[],
-  apply: (name: string, blob: string) => Promise<void>,
+  apply: (entry: ListedPhoto, bytes: Uint8Array) => Promise<void>,
 ) {
   const dialog = document.createElement("dialog");
   dialog.className = "lightcraft-photos";
@@ -93,7 +112,7 @@ export function choosePhoto(
         );
       photos.disabled = use.disabled = !items.length;
       status.textContent = items.length
-        ? "Develop settings will apply to a temporary copy."
+        ? "Work System will check access again when you reopen this library."
         : "No accessible photos of this type.";
     } catch {
       if (request === seq) {
@@ -109,14 +128,14 @@ export function choosePhoto(
     type.disabled = photos.disabled = use.disabled = true;
     status.textContent = "Opening photo…";
     try {
-      const data = await readPhoto(host, entry);
+      const data = await projectBytes(host, entry);
       if (!dialog.open) return;
       cancel.disabled = true;
-      await apply(entry.name, data);
+      await apply(entry, data);
       dialog.close();
     } catch {
       status.textContent =
-        "Couldn't open that photo. The previous reference is still in use.";
+        "Couldn't open that photo. Check access or choose another photo.";
       type.disabled = photos.disabled = use.disabled = cancel.disabled = false;
     }
   };

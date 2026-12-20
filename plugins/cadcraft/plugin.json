@@ -1,7 +1,7 @@
 {
   "name": "cadcraft",
-  "version": "0.1.0",
-  "description": "View and edit DXF drawings with CADCraft, a 2D CAD app.",
+  "version": "0.2.0",
+  "description": "View and edit DXF drawings with CADCraft, a 2D CAD app. Export PDF, PNG, SVG and DXF copies and draw text with the project's SHX fonts.",
   "interface": {
     "displayName": "CADCraft",
     "composerIcon": "./assets/cadcraft.png"
@@ -14,17 +14,23 @@
           "kind": "file",
           "extension": "dxf",
           "icon": "assets/drawing.svg"
+        },
+        {
+          "name": "SHX Font",
+          "kind": "file",
+          "extension": "shx",
+          "icon": "assets/font.svg"
         }
       ],
       "screens": [
         {
           "type": "file",
-          "extensions": ["dxf"],
+          "extensions": ["dxf", "shx"],
           "resource": "file.html"
         },
         {
           "type": "preview",
-          "extensions": ["dxf"],
+          "extensions": ["dxf", "shx"],
           "resource": "file.html"
         },
         {

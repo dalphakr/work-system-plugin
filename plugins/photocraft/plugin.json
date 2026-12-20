@@ -1,7 +1,7 @@
 {
   "name": "photocraft",
-  "version": "0.1.1",
-  "description": "Edit layered PhotoCraft documents and view photos, graphics and camera raw files with PhotoCraft.",
+  "version": "0.2.0",
+  "description": "Edit PhotoCraft layers, place project images as Smart Objects, and export layered, PNG or JPEG copies.",
   "interface": {
     "displayName": "PhotoCraft",
     "composerIcon": "./assets/photocraft.png"

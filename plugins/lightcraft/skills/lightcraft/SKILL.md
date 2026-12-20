@@ -5,7 +5,7 @@ description: Inspect photographs and camera raw files, edit LightCraft .lcpreset
 
 # LightCraft 0.23.0
 
-Use the linked project file from the current working copy. The File screen reports the selected photo or preset, its exposure and other light controls, a bounded mask list and the viewport. Its virtual copies live in the tab. The native CLI works on files and has its own in-memory session.
+Use the linked project file from the current working copy. The File screen reports the selected photo or preset, its exposure and other light controls, a bounded mask list and the viewport. The host stores local photo adjustments and project links on this device for this member and document. Virtual copies and undo history live in the tab. The native CLI works on the project files in a separate in-memory session. It cannot see these local adjustments. For an exact rendering of the screen edits, use Export image in the File screen. For a reproducible look, edit the shared preset or LightCraft sidecar.
 
 ## Run the CLI
 
@@ -33,7 +33,7 @@ lc run --import "photos/lake.dng" develop.set control=light.exposure value=0.35 
 lc render "photos/lake.dng" -o "$previewDir/lake.png" --settings "looks/amber.lcpreset" --size 1600
 ```
 
-Set previewDir to a new scratch directory outside the project. The render command accepts a single-preset file. For a bundle, extract just the selected settings object into a temporary JSON file and pass that file to --settings. The screen saves develop adjustments on its bound reference. Catalog-only actions such as ratings, albums and history are temporary.
+Set previewDir to a new scratch directory outside the project. The render command accepts a single-preset file. For a bundle, extract just the selected settings object into a temporary JSON file and pass that file to --settings. The screen writes develop adjustments from its bound virtual copy to the linked recipe. Ratings, flags, labels and ordinary album membership for linked originals stay in the member's local library. Keep those details out of shared files unless specifically requested.
 
 ## Start a look for a photo
 
@@ -54,6 +54,6 @@ lc render "photos/lake.dng" -o "exports/lake-review.png" --set light.exposure=0.
 lc run --import "exports/lake-review.png" catalog.query limit=1
 ```
 
-LightCraft checks adjacent XMP on import. To edit an existing LightCraft sidecar, verify that it belongs to the requested photo and contains the LightCraft settings property in namespace `http://ns.lightcraft.app/lc/1.0/`. Preserve unrelated metadata and the packet wrapper. Open the .xmp file itself for the screen's non-destructive develop workflow. The screen starts with a procedural reference. In an editable project file, Choose photo lists accessible project photos by format. The selected photo is read into a temporary library. Reopening starts on the sample again. The CLI can evaluate against the actual original. Only when a sidecar write was requested, use the engine's metadata writer on a clean, unambiguous original/sidecar pair, check its written, merged, backups and failed reports, then re-import. Shared stems and existing foreign edits require checking which sidecar the engine resolves first. Leave foreign presets and unsupported packets intact.
+LightCraft checks adjacent XMP on import. To edit an existing LightCraft sidecar, verify that it belongs to the requested photo and contains the LightCraft settings property in namespace `http://ns.lightcraft.app/lc/1.0/`. Preserve unrelated metadata and the packet wrapper. Open the .xmp file itself for the screen's non-destructive develop workflow. In an editable project file, Choose photo lists accessible photos in the same project by format. A new recipe uses a generated sample until a reference is selected. Reopening rechecks access to the saved project reference. If access fails, confirm that the screen shows the intended photo before assessing the look. A sample cannot verify camera-specific results. The CLI can evaluate against the actual original. Only when a sidecar write was requested, use the engine's metadata writer on a clean, unambiguous original/sidecar pair, check its written, merged, backups and failed reports, then re-import. Shared stems and existing foreign edits require checking which sidecar the engine resolves first. Leave foreign presets and unsupported packets intact.
 
 A host comment can identify a preset or photo, mask or spot, zoom and normalized pan. Check its target before acting. A changed photo or missing mask may make the comment outdated. If the linked file changes while the screen has pending edits, leave the host's conflict choice to the member.

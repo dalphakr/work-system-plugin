@@ -115,6 +115,16 @@ export const lightcraft: CraftAdapter = {
   formats,
   emptyTitle: "No photos or presets yet",
   query: () => "?store=memory&workers=0",
+  localEdits(name) {
+    return (
+      !!window.workSystemCraft?.remember &&
+      photoTypes.some((type) => name.toLowerCase().endsWith(`.${type}`))
+    );
+  },
+  async saveSeparate() {
+    if (session.photo && session.local) return session.saveLocal();
+    return undefined;
+  },
   bindHost(connection) {
     host = connection;
   },
@@ -123,13 +133,15 @@ export const lightcraft: CraftAdapter = {
     session = new LightSession(
       page,
       preview,
+      connection,
+      photoTypes,
       connection
         ? () => {
-            const opened = session.recipes;
-            choosePhoto(connection, photoTypes, async (name, data) => {
-              if (!opened || opened !== session.recipes)
+            const opened = session.document;
+            choosePhoto(connection, photoTypes, async (item, bytes) => {
+              if (opened !== session.document)
                 throw new Error("The linked file changed.");
-              await session.applyPhoto(name, decode(data));
+              await session.applyPhoto(item, bytes);
             });
           }
         : undefined,

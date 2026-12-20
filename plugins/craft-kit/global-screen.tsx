@@ -135,7 +135,10 @@ function Global({ app }: { app: CraftGlobal }) {
         const result = initialized.parse(
           await host.request("ui/initialize", {
             protocolVersion: "2026-01-26",
-            appInfo: { name: app.title, version: "0.1.0" },
+            appInfo: {
+              name: app.title,
+              version: import.meta.env.WS_PLUGIN_VERSION,
+            },
             appCapabilities: {},
           }),
         );

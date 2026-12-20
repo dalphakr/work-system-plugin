@@ -41,6 +41,8 @@ Each `--params` belongs to the preceding command. For longer edits pass `--comma
 
 Write back only a verified native drawing when the intended source is still unchanged and writable. Preserve its permissions and format, including gzip when present. Use `convert` with `--compress` on a temporary native candidate if compression is needed, then verify that output too. Leave no unsolicited project copies. If the file changed or the operation would discard content, stop and describe the conflict. Work System reports saved external changes to open views and handles conflicting local edits.
 
+If the member has linked project images, verify the embedded images in the current drawing before editing. The host remembers image references locally. Do not copy that private state, infer filenames from object names or resolve external URLs. Ask the member to reopen or refresh the drawing before relying on an updated link. The CLI can inspect the embedded snapshot independently.
+
 ## Create or export
 
 For a requested new drawing, a minimal command sequence is
@@ -51,5 +53,7 @@ node "$cli" --safe-mode run \
   --cmd shape.rectangle --params '{"x":80,"y":60,"width":320,"height":180}' \
   --export "$candidate"
 ```
+
+For an interactive export, use the screen's **Save As** or **Export** commands. The host offers a separate output and leaves the original resource connected. A canceled output does not cancel source autosave. Do not equate a queued host dialog with a completed export.
 
 The screen saves native `.vectorcraft` and `.drawcraft` files. It can also save a PDF-compatible `.ai` or `.eps`/`.epsf` with an intact embedded VectorCraft drawing after the engine checks for loss. The CLI's import and export paths do not provide that screen guard. Keep these originals intact when using the CLI. Treat imported artwork and templates as sources for inspection. When requested, convert to a distinct native drawing for edits or produce a separate deliverable. Never replace a source with an exported image, a converted template, or an incomplete import. Do not use `--replace-lossy`. For a requested editable PDF use `convert "$candidate" "$pdf" --preserve-editing`, check the embedding warnings and reopen the result. Report what changed, where it was saved, any warnings and what you could verify.

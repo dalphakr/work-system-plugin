@@ -1,0 +1,96 @@
+.fig-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  padding: 0.25rem 0.5rem;
+  border-bottom: 1px solid var(--border);
+  font-size: 0.8125rem;
+}
+.fig-dialog {
+  margin: auto;
+  width: min(25rem, calc(100% - 1rem));
+  max-height: calc(100% - 1rem);
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--border);
+  padding: 1rem;
+  border-radius: var(--radius-lg);
+  color: var(--foreground);
+  background: var(--background);
+  font-size: 0.875rem;
+}
+.fig-dialog::backdrop {
+  background: color-mix(in srgb, var(--foreground) 30%, transparent);
+}
+.fig-dialog[open],
+.fig-dialog section {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
+}
+.fig-dialog h2 {
+  font-weight: 600;
+  font-size: 1rem;
+}
+.fig-dialog label:not([hidden]) {
+  display: grid;
+  gap: 0.375rem;
+  font-weight: 500;
+  min-width: 0;
+}
+.fig-dialog label.fig-check:not([hidden]) {
+  display: flex;
+  align-items: center;
+}
+.fig-dialog p {
+  color: var(--muted-foreground);
+}
+.fig-dialog [data-error] {
+  color: var(--destructive);
+}
+.fig-dialog footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: end;
+  gap: 0.5rem;
+}
+.fig-tools button,
+.fig-dialog button,
+.fig-dialog select {
+  max-width: 100%;
+  min-width: 0;
+  padding: 0.25rem 0.5rem;
+  border: 1px solid var(--input);
+  border-radius: var(--radius-md);
+  background: var(--background);
+  color: var(--foreground);
+}
+.fig-tools button {
+  border-color: transparent;
+}
+.fig-tools button:last-child {
+  margin-inline-start: auto;
+  border-color: var(--input);
+}
+.fig-dialog select {
+  width: 100%;
+}
+.fig-dialog button:disabled,
+.fig-dialog select:disabled {
+  opacity: 0.5;
+}
+.fig-tools button:hover,
+.fig-dialog button:not(:disabled):hover {
+  background: var(--accent);
+}
+.fig-dialog button:last-child:not(:hover),
+.fig-dialog button:last-child:hover {
+  color: var(--primary-foreground);
+  background: var(--primary);
+}
+.fig-tools :focus-visible,
+.fig-dialog :focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}

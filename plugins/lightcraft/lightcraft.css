@@ -27,8 +27,7 @@
   color: var(--muted-foreground);
   overflow-wrap: anywhere;
 }
-.lightcraft-photos,
-.lightcraft-export {
+.lightcraft-photos {
   margin: auto;
   padding: 16px;
   color: var(--foreground);
@@ -37,18 +36,11 @@
   font-size: 14px;
   overflow-wrap: anywhere;
 }
-.lightcraft-photos::backdrop,
-.lightcraft-export::backdrop {
+.lightcraft-photos::backdrop {
   background: rgb(0 0 0 / 45%);
-}
-.lightcraft-export img {
-  max-height: 65vh;
-  max-width: min(85vw, 100%);
-  margin-block: 12px;
 }
 .lightcraft-photos select,
 .lightcraft-photos button,
-.lightcraft-export button,
 .lightcraft-tools select,
 .lightcraft-tools button {
   color: var(--foreground);
@@ -58,7 +50,6 @@
   border-radius: 6px;
 }
 .lightcraft-photos button:hover,
-.lightcraft-export button:hover,
 .lightcraft-tools button:hover {
   background: var(--accent);
 }
@@ -87,10 +78,6 @@
   color: var(--primary-foreground);
   background: var(--primary);
 }
-.lightcraft-tools.protected > div,
-.lightcraft-tools.protected [role="status"] {
-  display: none;
-}
 #lightcraft-pan {
   position: absolute;
   inset: 0;
@@ -98,4 +85,20 @@
 }
 .lightcraft-tools:has([aria-label="Photo zoom"]) {
   justify-content: space-between;
+}
+
+.lightcraft-tools > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+#lightcraft-notice {
+  padding: 6px 12px;
+  font-size: 13px;
+  background: var(--muted);
+}
+.lightcraft-tools.protected > div,
+.lightcraft-tools.protected [role="status"] {
+  display: none;
 }

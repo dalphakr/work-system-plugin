@@ -1,5 +1,8 @@
 import type { CraftPage } from "@work-system/craft-plugin-kit/types";
 import { z } from "zod";
+import { MediaLinks, notice } from "./links.ts";
+import { importingMedia, useMedia } from "./media.ts";
+import { render } from "./render.ts";
 
 const file = z.object({ File: z.object({ path: z.string() }) });
 const mediaItem = z.object({
@@ -75,6 +78,13 @@ export function savedProject(bytes: ArrayBuffer, original: Project) {
 }
 
 interface FilmCraftWeb {
+  docInspect(): Promise<{ path: string | null; revision: number }>;
+  execute(id: string, params: Record<string, unknown>): Promise<unknown>;
+  uiInspect(params: Record<string, unknown>): Promise<unknown>;
+  files(): Array<{ path: string; size: number; kind: string }>;
+  importFiles(
+    files: File[],
+  ): Promise<{ paths: string[]; items: number[]; errors: string[] }>;
   openProject(file: File): Promise<unknown>;
   readFile(path: string): Promise<Uint8Array<ArrayBuffer>>;
 }
@@ -86,7 +96,7 @@ declare global {
 
 // Every loaded document gets a private directory in FilmCraft's virtual
 // /projects table. A same-named file dropped or opened in the UI can't alias it.
-function sourceFile(name: string, base64: string) {
+function sourceText(name: string, base64: string) {
   if (!/^[^/\\\0]+\.fcproj$/i.test(name))
     throw new Error("Expected a FilmCraft project (.fcproj).");
   if (base64.length > Math.ceil((256 * 1024 * 1024) / 3) * 4)
@@ -94,10 +104,14 @@ function sourceFile(name: string, base64: string) {
   const binary = atob(base64);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; ++i) bytes[i] = binary.charCodeAt(i);
+  return decoder.decode(bytes);
+}
+
+function sourceFile(name: string, text: string) {
   const directory = `Workspace-${crypto.getRandomValues(new Uint32Array(1))[0]?.toString(36)}`;
-  const file = new File([bytes], name);
+  const file = new File([text], name);
   Object.defineProperty(file, "name", { value: `${directory}/${name}` });
-  return { file, bytes };
+  return file;
 }
 
 export const summary = z.object({
@@ -106,8 +120,21 @@ export const summary = z.object({
   dirty: z.boolean(),
   activeSequence: z.number().nullable(),
 });
-type Source = { name: string; path: string; original: Project };
-type Session = { source?: Source; preview: boolean; saving: boolean };
+type Source = {
+  name: string;
+  path: string;
+  original: Project;
+  links: MediaLinks;
+};
+type Session = {
+  source?: Source;
+  preview: boolean;
+  saving: boolean;
+  exports: Promise<void>;
+  blocked: boolean;
+  rendering?: AbortController;
+  scratch: string;
+};
 const sessions = new WeakMap<CraftPage, Session>();
 
 // A separate virtual project opened from the app menu does not belong
@@ -120,11 +147,225 @@ export async function linkedProject(page: CraftPage) {
   return doc;
 }
 
+async function recheck(page: CraftPage, session: Session, source: Source) {
+  if (session.source !== source || session.blocked) return false;
+  try {
+    await source.links.validate(window.filmcraft);
+    return session.source === source;
+  } catch {
+    if (session.source !== source) return false;
+    // The release has no blob eviction API. Don't display or deliver stale
+    // frames once the host revokes a grant or reports replacement media.
+    session.blocked = true;
+    session.rendering?.abort();
+    useMedia(undefined);
+    const canvas = canvasElement();
+    canvas.inert = true;
+    canvas.style.visibility = "hidden";
+    void page.request("ui.playback", { action: "stop" }).catch(() => {});
+    void page
+      .request("ui.menu.invoke", {
+        command: "playback.stop",
+        params: { monitor: "source" },
+      })
+      .catch(() => {});
+    notice(
+      "Linked media changed or access ended. Save any project edits and reopen this file to reconnect.",
+    );
+    return false;
+  }
+}
+
+async function deliver(
+  page: CraftPage,
+  session: Session,
+  source: Source,
+  name: string,
+  bytes: ArrayBuffer,
+) {
+  const host = window.workSystemCraft;
+  if (session.source !== source || session.preview || session.blocked) return;
+  if (name === source.name) {
+    if (summary.parse(await page.docInspect()).path === source.path) return;
+    name = name.replace(/\.fcproj$/i, " copy.fcproj");
+  }
+  if (!host?.exportFile) {
+    notice("Update Work System to save this export separately.");
+    return;
+  }
+  if (!(await recheck(page, session, source))) return;
+  let output = bytes;
+  if (/\.fcproj$/i.test(name))
+    output = await projectBytes(bytes, source, false);
+  if (session.source === source && !session.blocked)
+    await host.exportFile(name, output);
+}
+
+async function projectBytes(
+  bytes: ArrayBuffer,
+  source: Source,
+  persist: boolean,
+) {
+  const text = decoder.decode(bytes);
+  const mapped = await source.links.capture(text, persist);
+  const buffer =
+    text === mapped ? bytes : new TextEncoder().encode(mapped).buffer;
+  return savedProject(buffer, source.original);
+}
+
+async function exportVideo(
+  page: CraftPage,
+  session: Session,
+  progress: (label: string) => void,
+) {
+  const source = session.source;
+  if (!source || session.blocked || importingMedia())
+    return notice("Wait for the project and its media to finish loading.");
+  const control = new AbortController();
+  session.rendering = control;
+  try {
+    const doc = summary.parse(await linkedProject(page));
+    if (doc.activeSequence === null)
+      throw new Error("Open a sequence to export an MP4.");
+    const check = async () => {
+      control.signal.throwIfAborted();
+      const current = summary.parse(await linkedProject(page));
+      control.signal.throwIfAborted();
+      if (
+        session.source !== source ||
+        session.blocked ||
+        doc.activeSequence !== current.activeSequence ||
+        doc.revision !== current.revision
+      )
+        throw new Error(
+          "The sequence changed during export. Start a new export.",
+        );
+    };
+    const ensureReady = async () => {
+      await check();
+      if (!(await recheck(page, session, source))) return false;
+      const status = z
+        .array(z.object({ status: z.string() }))
+        .parse(await page.execute("media.status", {}));
+      if (
+        status.some(
+          (row) => row.status !== "generated" && row.status !== "online",
+        )
+      )
+        throw new Error(
+          "Reconnect offline or unreadable originals before exporting an MP4.",
+        );
+      return true;
+    };
+    if (!(await ensureReady())) return;
+    const bytes = await render(page, {
+      sequence: doc.activeSequence,
+      scratch: session.scratch,
+      signal: control.signal,
+      check,
+      progress,
+    });
+    if (!(await ensureReady())) return;
+    await check();
+    progress("Saving MP4…");
+    await window.workSystemCraft.exportFile(
+      source.name.replace(/\.fcproj$/i, ".mp4"),
+      bytes,
+    );
+  } catch (e) {
+    if (!control.signal.aborted)
+      notice(e instanceof Error ? e.message : "Couldn’t export the movie.");
+  } finally {
+    session.rendering = undefined;
+  }
+}
+
+// Leave the engine's export panel intact. This separate action produces an
+// SDR MP4 of the active sequence with its exact frame rate and audio mix.
+function exportControl(page: CraftPage, session: Session, stage: HTMLElement) {
+  const row = document.createElement("div");
+  row.id = "filmcraft-export";
+  const status = document.createElement("output");
+  const action = document.createElement("button");
+  action.type = "button";
+  action.textContent = "Export MP4";
+  action.title = "Export the entire active sequence with captions and audio";
+  row.append(status, action);
+  stage.before(row);
+  action.onclick = async () => {
+    if (session.rendering) {
+      session.rendering.abort();
+      return;
+    }
+    if (canvasElement().dataset.readOnly === "true") return;
+    status.textContent = "Preparing MP4…";
+    action.textContent = "Cancel";
+    action.title = "Cancel MP4 export";
+    try {
+      await exportVideo(page, session, (label) => {
+        status.textContent = label;
+        if (label === "Saving MP4…") action.disabled = true;
+      });
+    } finally {
+      action.disabled = false;
+      action.textContent = "Export MP4";
+      action.title =
+        "Export the entire active sequence with captions and audio";
+      status.textContent = "";
+    }
+  };
+}
+
 export function bindProject(page: CraftPage, preview: boolean) {
-  const session: Session = { preview, saving: false };
+  const session: Session = {
+    scratch: `filmcraft-${crypto.getRandomValues(new Uint32Array(2)).join("-")}`,
+    preview,
+    saving: false,
+    exports: Promise.resolve(),
+    blocked: false,
+  };
   sessions.set(page, session);
   const canvas = canvasElement();
   canvas.dataset.preview = String(preview);
+  if (
+    !preview &&
+    typeof window.workSystemCraft?.exportFile === "function" &&
+    canvas.parentElement
+  )
+    exportControl(page, session, canvas.parentElement);
+  let validating = false;
+  let pending = false;
+  const check = async () => {
+    const source = session.source;
+    if (!source || preview || session.blocked) return;
+    if (validating) {
+      pending = true;
+      return;
+    }
+    validating = true;
+    try {
+      do {
+        pending = false;
+        await importingMedia()?.catch(() => {});
+        if (session.source !== source || session.blocked) break;
+        await recheck(page, session, source);
+      } while (pending);
+    } finally {
+      validating = false;
+    }
+  };
+  window.addEventListener?.("focus", check);
+  document.addEventListener?.("visibilitychange", () => {
+    if (!document.hidden) void check();
+  });
+  window.addEventListener?.("message", (event) => {
+    if (
+      event.source === window.parent &&
+      event.data?.method === "notifications/resources/updated" &&
+      session.source?.links.has(event.data.params?.uri)
+    )
+      void check();
+  });
   // A native copy, export or upgrade backup also fires :save, sometimes
   // even with saveAs=false. Only the verified capture below reaches the kit.
   let wroteProject = false;
@@ -133,13 +374,34 @@ export function bindProject(page: CraftPage, preview: boolean) {
     (event) => {
       if (event === verifiedSave) return;
       event.stopImmediatePropagation();
-      const name = (event as CustomEvent).detail?.name;
-      if (typeof name === "string" && /\.fcproj$/i.test(name)) {
+      const { name, bytes, saveAs } = (event as CustomEvent).detail ?? {};
+      const source = session.source;
+      if (
+        !source ||
+        preview ||
+        session.blocked ||
+        typeof name !== "string" ||
+        name === `${session.scratch}.bmp` ||
+        name === `${session.scratch}.m4a` ||
+        !(bytes instanceof ArrayBuffer)
+      )
+        return;
+      if (/\.fcproj$/i.test(name)) {
         wroteProject = true;
         queueMicrotask(() => {
           wroteProject = false;
         });
+        if (
+          /\(schema v\d+ backup\)\.fcproj$/i.test(name) ||
+          (name === source.name && (session.saving || !saveAs))
+        )
+          return;
       }
+      // FilmCraft also reports exports with saveAs=false. Serialize prompts
+      // for a video plus sidecar, or a sequence of individually encoded frames.
+      session.exports = session.exports
+        .then(() => deliver(page, session, source, name, bytes))
+        .catch(() => notice("Couldn’t export the file. Try again."));
     },
     true,
   );
@@ -167,13 +429,24 @@ let verifiedSave: CustomEvent | undefined;
 export async function open(page: CraftPage, name: string, base64: string) {
   const session = sessions.get(page);
   if (!session) throw new Error("FilmCraft has not started.");
-  const { file, bytes } = sourceFile(name, base64);
+  const text = sourceText(name, base64);
+  const links = new MediaLinks(
+    session.preview ? undefined : window.workSystemCraft,
+  );
+  const canvas = canvasElement();
+  canvas.inert = true;
+  useMedia(undefined);
+  session.rendering?.abort();
+  session.source = undefined;
+  session.blocked = false;
+  const restored = await links.restore(text, window.filmcraft);
+  const file = sourceFile(name, restored);
   const path = `/projects/${file.name}`;
   const result = openResult.parse(await window.filmcraft.openProject(file));
   const state = summary.parse(await page.docInspect());
   if (result.path !== path || state.path !== path || state.dirty)
     throw new Error("FilmCraft did not open this project.");
-  const input = JSON.parse(decoder.decode(bytes));
+  const input = JSON.parse(text);
   const original = project.parse(
     result.schemaVersion === 1 ? input : input.project,
   );
@@ -184,8 +457,10 @@ export async function open(page: CraftPage, name: string, base64: string) {
     if (media) retained[itemId] = { kind: { Media: media } };
   }
   original.items = retained;
-  session.source = { name, path, original };
-  canvasElement().dataset.project = name;
+  session.source = { name, path, original, links };
+  useMedia(links);
+  canvas.inert = false;
+  if (canvas.style) canvas.style.visibility = "";
   if (session.preview && state.activeSequence !== null) {
     await page.request("ui.set", { focused: "Program" });
     const dock = z
@@ -202,11 +477,13 @@ export async function save(page: CraftPage) {
     throw new Error("No writable FilmCraft project.");
   session.saving = true;
   try {
+    await importingMedia();
     await linkedProject(page);
     const result = saveResult.parse(await page.execute("file.save", {}));
     if (result.path !== source.path)
       throw new Error("FilmCraft saved a different file.");
     const bytes = await window.filmcraft.readFile(source.path);
+    const buffer = await projectBytes(bytes.slice().buffer, source, true);
     const after = summary.parse(await page.docInspect());
     if (
       session.source !== source ||
@@ -214,7 +491,6 @@ export async function save(page: CraftPage) {
       result.bytes !== bytes.length
     )
       throw new Error("FilmCraft changed projects during save.");
-    const buffer = savedProject(bytes.slice().buffer, source.original);
     verifiedSave = new CustomEvent("filmcraft:save", {
       detail: { name: source.name, bytes: buffer },
     });

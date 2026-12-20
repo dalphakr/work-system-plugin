@@ -6,13 +6,34 @@ import type {
   Json,
 } from "@work-system/craft-plugin-kit/types";
 import { z } from "zod";
+import { fileTools, removeTools } from "./file-tools.ts";
+import {
+  decode,
+  encode,
+  extension as fileType,
+  type Source,
+  serialize,
+  watchOutputs,
+  workspace,
+} from "./outputs.ts";
 import { checkPackage } from "./package-format.ts";
+import {
+  restorePreferences,
+  savePreferences,
+  trackPreferences,
+} from "./preferences.ts";
+import {
+  type Host,
+  type Link,
+  resolveLinks,
+  saveLinked,
+} from "./project-media.ts";
 
 export const formats: Record<string, CraftFormat> = {
-  deckcraft: { save: "app" },
-  pptx: { save: "app" },
-  potx: { save: "app" },
-  ppsx: { save: "app" },
+  deckcraft: { save: { encode: "deckcraft" } },
+  pptx: { save: { encode: "pptx" } },
+  potx: { save: { encode: "potx" } },
+  ppsx: { save: { encode: "ppsx" } },
   // Legacy native files migrate on write. Outlines and binary decks import as new presentations.
   slidecraft: {},
   ppt: {},
@@ -78,7 +99,12 @@ const commands = z.array(
   z.object({ id: z.string(), shortcut: z.string().nullish() }),
 );
 
-const state = async (page: CraftPage) => ui.parse(await page.uiInspect({}));
+const state = async (page: CraftPage) => {
+  const raw = await page.uiInspect({});
+  if (!previews.has(page) && sources.has(page))
+    savePreferences(z.object({ ui: z.unknown().optional() }).parse(raw).ui);
+  return ui.parse(raw);
+};
 const inspect = async (page: CraftPage) =>
   presentation.parse(await page.docInspect({}));
 async function current(page: CraftPage) {
@@ -107,17 +133,13 @@ async function contents(page: CraftPage, item: z.output<typeof slide>) {
   return { shapes, comments: data.comments };
 }
 
-type Source = {
-  name: string;
-  path: string | null;
-  writableFormat: boolean;
-  detached: boolean;
-};
+let host: Host | undefined;
+type Session = Source & { links: Link[]; transient?: boolean };
 // Each Work System File/Preview frame loads a fresh adapter module.
 let readOnly = false;
 let repairedName: string | undefined;
 const previews = new WeakSet<CraftPage>();
-const sources = new WeakMap<CraftPage, Source>();
+const sources = new WeakMap<CraftPage, Session>();
 function canvas() {
   const node = document.getElementById("deckcraft_canvas");
   if (!(node instanceof HTMLCanvasElement))
@@ -130,7 +152,10 @@ function linked(page: CraftPage, screen: z.output<typeof ui>) {
   const source = sources.get(page);
   return (
     screen.documents.length === 1 &&
-    (!source || (!source.detached && screen.documents[0]?.path === source.path))
+    (!source ||
+      (!source.detached &&
+        !source.transient &&
+        screen.documents[0]?.path === source.path))
   );
 }
 function own(page: CraftPage, screen: z.output<typeof ui>) {
@@ -140,12 +165,89 @@ function own(page: CraftPage, screen: z.output<typeof ui>) {
     !source?.writableFormat ||
     previews.has(page) ||
     !linked(page, screen) ||
-    source.path !== source.name
+    !source.path
   )
     throw new Error(
       "Only the linked presentation can be saved. Return to the original file.",
     );
-  return source.name;
+  return source;
+}
+
+async function prepareTools(
+  page: CraftPage,
+  source: Session,
+  connection: Host,
+  refresh = false,
+) {
+  const io = workspace();
+  if (!io?.resourceUri || new URL(io.resourceUri).search) return;
+  const isCurrent = () =>
+    sources.get(page) === source && !source.detached && !source.transient;
+  const writable = async () =>
+    isCurrent() &&
+    !readOnly &&
+    source.writableFormat &&
+    linked(page, await state(page));
+  const checkReload = async () => {
+    const { doc, screen } = await current(page);
+    if (!isCurrent() || !linked(page, screen) || doc.dirty || source.saving)
+      throw new Error("Save changes and reopen the file to refresh media.");
+  };
+  if (source.writableFormat) {
+    try {
+      if (refresh) await checkReload();
+      const clean = refresh
+        ? await saveLinked(page, source.links, "deckcraft", isCurrent)
+        : undefined;
+      const resolved = await resolveLinks(page, connection, io, clean);
+      if (!isCurrent()) return;
+      if (resolved.bytes) {
+        await checkReload();
+        const node = canvas();
+        node.inert = true;
+        try {
+          await page.execute("file.close", {});
+          node.dispatchEvent(
+            new CustomEvent("deckcraft:open", {
+              detail: { name: source.name, bytes: resolved.bytes },
+            }),
+          );
+          const reopened = await state(page);
+          if (
+            reopened.documents.length !== 1 ||
+            reopened.documents[0]?.path !== source.name
+          )
+            throw new Error("Couldn't reopen linked media.");
+          await page.execute("app.backstage", { on: false });
+          source.path = source.name;
+        } catch (error) {
+          source.detached = true;
+          throw error;
+        } finally {
+          node.inert = false;
+        }
+      }
+      source.links = resolved.links;
+    } catch (error) {
+      if (refresh || source.detached) throw error;
+      io.notice(
+        "Some linked media could not be read. The original links are unchanged.",
+      );
+    }
+  }
+  if (!isCurrent()) return;
+  removeTools();
+  fileTools({
+    page,
+    io,
+    host: connection,
+    links: source.links,
+    name: source.name,
+    current: isCurrent,
+    linked: async () => isCurrent() && linked(page, await state(page)),
+    writable,
+    refresh: () => prepareTools(page, source, connection, true),
+  });
 }
 
 const clip = (s: string, n: number) =>
@@ -167,41 +269,16 @@ export const deckcraft: CraftAdapter = {
     if (author) params.set("author", author);
     return `?${params.toString()}`;
   },
+  bindHost(connection) {
+    host = connection;
+  },
   async ready(page, { preview }) {
-    // DeckCraft sends exports with saveAs:false too. Only a save of this source belongs to the kit.
-    canvas().addEventListener(
-      "deckcraft:save",
-      (event) => {
-        const source = sources.get(page);
-        const message = event instanceof CustomEvent ? event.detail : null;
-        // A Save As changes the web session's path, even when a new deck
-        // has the very same title. It cannot claim the original's identity.
-        if (!readOnly && source && message?.saveAs === true)
-          source.detached = true;
-        if (
-          readOnly ||
-          !source?.writableFormat ||
-          source.detached ||
-          previews.has(page) ||
-          message?.name !== source.name ||
-          message.saveAs !== false
-        )
-          event.stopImmediatePropagation();
-      },
-      true,
-    );
-    canvas().addEventListener(
-      "deckcraft:dirty",
-      (event) => {
-        // Save As is not a host write. Keep an existing unsaved edit pending.
-        if (
-          sources.get(page)?.detached &&
-          event instanceof CustomEvent &&
-          event.detail?.dirty === false
-        )
-          event.stopImmediatePropagation();
-      },
-      true,
+    watchOutputs(
+      canvas(),
+      page,
+      () => sources.get(page),
+      preview,
+      () => !readOnly && !!sources.get(page)?.writableFormat,
     );
     if (preview) {
       previews.add(page);
@@ -210,21 +287,23 @@ export const deckcraft: CraftAdapter = {
         notes: false,
         pane: null,
       });
+    } else {
+      await restorePreferences(page);
+      trackPreferences(page);
     }
   },
   async theme(page, theme) {
     await page.execute("view.dark", { on: theme === "dark" });
   },
   async open(page, name, base64) {
+    removeTools();
     sources.delete(page);
     repairedName = undefined;
     const extension = name.split(".").at(-1)?.toLowerCase() ?? "";
     if (!Object.hasOwn(formats, extension) || /[\\/]/.test(name))
       throw new Error("Unsupported presentation name.");
-    const writableFormat = formats[extension]?.save === "app";
-    const binary = atob(base64);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    const writableFormat = formats[extension]?.save !== undefined;
+    const bytes = decode(base64);
     if (writableFormat) await checkPackage(bytes, extension);
     const previous = await state(page);
     if (previous.showing) await page.execute("show.end", {});
@@ -255,30 +334,72 @@ export const deckcraft: CraftAdapter = {
         );
     }
     await page.execute("app.backstage", { on: false });
-    sources.set(page, {
+    const session: Session = {
       name,
       path: opened.documents[0]?.path ?? null,
       writableFormat: writableFormat && repairedName === undefined,
       detached: false,
-    });
-    if (previews.has(page) && (await inspect(page)).slides.length)
-      await page.execute("view.reading", {});
+      links: [],
+    };
+    sources.set(page, session);
+    if (previews.has(page)) {
+      if ((await inspect(page)).slides.length)
+        await page.execute("view.reading", {});
+    } else if (host && workspace()?.resourceUri) {
+      await prepareTools(page, session, host);
+    }
   },
   async save(page) {
-    const name = own(page, await state(page));
-    const result = z
-      .object({ path: z.string() })
-      .parse(await page.execute("file.save", {}));
-    if (result.path !== name || own(page, await state(page)) !== name)
-      throw new Error("The presentation changed during save.");
+    await sources.get(page)?.changing;
+    const source = own(page, await state(page));
+    source.saving = true;
+    source.captured = undefined;
+    try {
+      const result = z
+        .object({ path: z.string() })
+        .parse(await page.execute("file.save", {}));
+      if (
+        result.path !== source.path ||
+        own(page, await state(page)) !== source
+      )
+        throw new Error("The presentation changed during save.");
+    } finally {
+      source.saving = false;
+    }
   },
   async encode(page, format) {
-    if (formats[format]?.save !== "app")
-      throw new Error("Unsupported presentation format.");
-    own(page, await state(page));
-    return z
-      .object({ data: z.string().min(1) })
-      .parse(await page.execute("file.saveBytes", { format })).data;
+    const source = own(page, await state(page));
+    if (fileType(source.name) !== format)
+      throw new Error("Only the original presentation format can be saved.");
+    const bytes = source.captured;
+    source.captured = undefined;
+    let data: string;
+    if (source.links.some((link) => link.uri)) {
+      source.transient = true;
+      const node = canvas();
+      node.inert = true;
+      try {
+        data = await saveLinked(
+          page,
+          source.links,
+          format,
+          () => sources.get(page) === source,
+        );
+      } finally {
+        node.inert = false;
+        source.transient = false;
+      }
+    } else if (bytes && source.path && fileType(source.path) === format) {
+      await checkPackage(bytes, format);
+      data = encode(bytes);
+    } else {
+      // A native Save As may have selected another writer. Serialize the
+      // original format from the same live document without reopening it.
+      data = await serialize(page, format);
+    }
+    if (own(page, await state(page)) !== source)
+      throw new Error("The presentation changed during save.");
+    return data;
   },
   readOnly(active) {
     readOnly = active;

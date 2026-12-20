@@ -1,0 +1,94 @@
+.photo-tools,
+.photo-panel {
+  color: var(--foreground);
+  background: var(--background);
+  font: inherit;
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+}
+.photo-tools {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  padding: 0.25rem 0.5rem;
+  gap: 0.25rem;
+  border-bottom: 1px solid var(--border);
+}
+.photo-tools span {
+  flex: 1 1 10rem;
+  overflow-wrap: anywhere;
+}
+.photo-tools button,
+.photo-panel button,
+.photo-panel select {
+  font: inherit;
+  color: inherit;
+  background: var(--background);
+  border-radius: var(--radius-md, var(--radius));
+  padding: 0.25rem 0.625rem;
+  min-height: 1.75rem;
+  cursor: pointer;
+}
+.photo-tools button:hover,
+.photo-panel button:hover {
+  background: var(--accent);
+}
+.photo-panel {
+  margin: auto;
+  width: min(25rem, calc(100% - 1rem));
+  max-height: calc(100% - 1rem);
+  padding: 1rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: auto;
+}
+.photo-panel::backdrop {
+  background: color-mix(in srgb, var(--foreground) 25%, transparent);
+}
+.photo-panel h2 {
+  font-size: 1rem;
+  font-weight: 600;
+}
+.photo-panel label,
+.photo-panel footer {
+  display: flex;
+  gap: 0.5rem;
+  margin-top: 0.875rem;
+}
+.photo-panel label {
+  flex-direction: column;
+  font-weight: 500;
+}
+.photo-panel select {
+  width: 100%;
+  min-width: 0;
+  font-weight: 400;
+  border: 1px solid var(--input);
+}
+.photo-panel p {
+  color: var(--muted-foreground);
+  margin-top: 0.75rem;
+  overflow-wrap: anywhere;
+}
+.photo-panel footer {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.photo-tools button:focus-visible,
+.photo-panel :is(button, select):focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+.photo-tools button:disabled,
+.photo-panel :disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.photo-panel footer button:last-child {
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+.photo-panel footer button:last-child:hover {
+  opacity: 0.9;
+}

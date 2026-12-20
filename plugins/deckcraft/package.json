@@ -1,13 +1,13 @@
 {
   "name": "@work-system/deckcraft-screen",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "scripts": {
     "build": "node build.mjs",
     "pack": "node build.mjs --pack",
-    "check": "tsc -p tsconfig.json && biome check *.ts *.tsx *.mjs *.json skills/deckcraft/scripts/deckcraft-cli.mjs && pnpm test",
-    "test": "node --disable-warning=ExperimentalWarning --experimental-transform-types --test deckcraft.test.mjs deckcraft-cli.test.mjs"
+    "check": "tsc -p tsconfig.json && biome check *.ts *.tsx *.mjs *.json *.css skills/deckcraft/scripts/deckcraft-cli.mjs && pnpm test",
+    "test": "node --disable-warning=ExperimentalWarning --experimental-transform-types --test deckcraft.test.mjs deckcraft-cli.test.mjs io.test.mjs"
   },
   "dependencies": {
     "@work-system/craft-plugin-kit": "workspace:*",

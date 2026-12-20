@@ -1,0 +1,103 @@
+#deck-tools {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  padding: 4px 8px;
+  color: var(--foreground);
+  background: var(--background);
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+}
+#deck-tools button,
+#deck-tools select {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 4px 8px;
+  min-width: 0;
+  background: var(--background);
+  color: var(--foreground);
+  cursor: pointer;
+}
+#deck-tools button {
+  flex-shrink: 0;
+}
+#deck-tools button:hover {
+  background: var(--muted);
+}
+#deck-tools :disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+#deck-tools > span {
+  margin-right: auto;
+  color: var(--muted-foreground);
+}
+#deck-tools > select {
+  max-width: 170px;
+  flex: 0 1 auto;
+}
+#deck-tools dialog {
+  margin: auto;
+  width: min(400px, 94vw);
+  max-height: 94vh;
+  background: var(--background);
+  color: var(--foreground);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 18px;
+  font-size: 14px;
+}
+#deck-tools dialog::backdrop {
+  background: rgb(0 0 0 / 30%);
+}
+#deck-tools dialog h2 {
+  font-size: 16px;
+  font-weight: 600;
+}
+#deck-tools dialog select {
+  display: block;
+  width: 100%;
+  margin-top: 12px;
+  padding: 8px;
+}
+#deck-tools dialog p {
+  margin-block: 12px;
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+#deck-tools dialog > div {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+#deck-tools dialog button:last-child {
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+@media (max-width: 418px) {
+  #deck-tools > span {
+    font-size: 0;
+  }
+}
+
+/* Put project tools alongside the host actions when they fit. A notice or
+   narrow window uses independent full-width rows. */
+@media (min-width: 800px) {
+  #craft-root:has(> #deck-tools):has(
+    > #craft-banners > :only-child:not([role="status"])
+  ) {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    & > #deck-tools {
+      grid-area: 1 / 1;
+    }
+    & > #craft-banners {
+      grid-area: 1 / 2;
+    }
+    & > #craft-stage {
+      grid-area: 2 / 1 / 3 / 3;
+    }
+  }
+}

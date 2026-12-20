@@ -1,4 +1,5 @@
 packages:
+  # Library workspaces can live here too. Only directory.json registers a plugin.
   - "plugins/*"
 
 catalog:

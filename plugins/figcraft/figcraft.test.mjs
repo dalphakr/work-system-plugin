@@ -27,7 +27,7 @@ const save = {
 
 test("only native files have a save target, and both screens match the manifest", () => {
   assert.equal(manifest.name, figcraft.id);
-  assert.equal(manifest.version, "0.1.0");
+  assert.equal(manifest.version, "0.2.0");
   const ws = manifest.extensions["work-system"];
   assert.deepEqual(
     ws.fileTypes.map((t) => t.extension).sort(),
@@ -288,4 +288,214 @@ test("a revoked write grant blocks the save event and prevents new saves", async
   figcraft.readOnly(false);
   await figcraft.save(page);
   assert.equal(observed, 1);
+});
+
+test("export routes use the selected document, keep the source independent and refuse partial data", async () => {
+  const { exportDesign, outputName, exportCommand } = await import(
+    "./output.ts"
+  );
+  const writes = [];
+  let response = { data: archive.toString("base64"), bytes: archive.length };
+  const page = {
+    async request(method, payload) {
+      assert.equal(method, "engine.execute");
+      assert.deepEqual(payload, {
+        document: 8,
+        command: "file.saveAs",
+        params: { data: true },
+      });
+      return response;
+    },
+  };
+  const io = {
+    async exportFile(name, bytes) {
+      writes.push([name, Buffer.from(bytes)]);
+      return false;
+    },
+  };
+  const run = (current = true) =>
+    exportDesign(page, io, name, 8, "figcraft", 1, () => current);
+  assert.equal(await run(), false);
+  assert.deepEqual(writes, [["Untitled-copy.figcraft", archive]]);
+  await assert.rejects(run(false), /changed/);
+  response = { ...response, bytes: 1 };
+  await assert.rejects(run(), /requested file/);
+  assert.equal(writes.length, 1);
+  assert.equal(outputName("../../sample.png", "Sample.PNG"), "sample-copy.png");
+  assert.throws(() => outputName("bad\u0000file.pdf", name));
+  assert.deepEqual(exportCommand("jpg", 3), {
+    command: "file.export",
+    params: { format: "jpg", scale: 3 },
+  });
+  assert.throws(() => exportCommand("png", 9));
+  assert.throws(() => exportCommand("bogus", 1));
+});
+
+test("idless native copies leave the managed save channel untouched", async () => {
+  const { handoffOutput } = await import("./output.ts");
+  const events = [];
+  const io = {
+    async exportFile(name, bytes) {
+      events.push([name, bytes.byteLength]);
+      return true;
+    },
+  };
+  assert.equal(handoffOutput(io, save, name), false);
+  assert.equal(
+    handoffOutput(
+      io,
+      { ...save, bytes: new ArrayBuffer(0), id: undefined },
+      name,
+    ),
+    false,
+  );
+  assert.equal(
+    handoffOutput(
+      io,
+      { ...save, name: "../Untitled.pdf", id: undefined },
+      name,
+    ),
+    true,
+  );
+  assert.deepEqual(events, [["Untitled.pdf", archive.length]]);
+});
+
+async function imageFixture() {
+  const { ProjectAssets } = await import("./assets.ts");
+  const item = { name: "tile.png", resourceUri: "ws-file://test/tile.png" };
+  const initial = {
+    uri: item.resourceUri,
+    id: 3,
+    guid: "a".repeat(32),
+    image: "b".repeat(64),
+  };
+  const state = {
+    current: true,
+    missing: false,
+    failWrite: false,
+    stored: { images: [], fonts: [] },
+    ops: [],
+    generation: initial.guid,
+    fill: initial.image,
+  };
+  const workspace = {
+    resourceUri: "ws-file://test/art.figcraft",
+    async recall() {
+      return structuredClone(state.stored);
+    },
+    async remember(key, next) {
+      assert.equal(key, "figcraft.links.v1");
+      if (state.failWrite) throw new Error("Storage full");
+      state.stored = structuredClone(next);
+    },
+    async projectFile(uri) {
+      assert.equal(uri, item.resourceUri);
+      if (state.missing) throw new Error("No access");
+      return new File(["new"], item.name);
+    },
+  };
+  const page = {
+    async request(method, payload) {
+      assert.equal(payload.document, 8);
+      if (method === "node.get")
+        return {
+          id: 3,
+          guid: state.generation,
+          fills: [{ image: state.fill }],
+        };
+      state.ops.push(payload.command);
+      if (payload.command === "image.data") return { data: btoa("old") };
+      if (payload.command === "image.place") {
+        assert.equal(payload.params.name, "tile");
+        return { id: 3, image: initial.image };
+      }
+      if (payload.command === "image.replace") {
+        assert.deepEqual(payload.params, {
+          data: btoa("new"),
+          ids: [3],
+          index: 0,
+        });
+        return { changed: 1, image: "c".repeat(64) };
+      }
+      throw new Error("Unexpected command");
+    },
+  };
+  const links = new ProjectAssets(page, workspace, () => state.current);
+  await links.restore();
+  links.setWritable(true);
+  return { links, item, state, initial, workspace };
+}
+
+test("project links store only IDs and hashes, protect local changes and recheck access", async () => {
+  const { links, item, state, initial } = await imageFixture();
+  await links.place(8, item, true);
+  assert.deepEqual(state.stored, { images: [initial], fonts: [] });
+  state.generation = "e".repeat(32);
+  assert.deepEqual(await links.refresh(8), { updated: 0, skipped: 1 });
+  state.generation = initial.guid;
+  state.fill = "d".repeat(64);
+  assert.deepEqual(await links.refresh(8), { updated: 0, skipped: 1 });
+  state.fill = initial.image;
+  state.missing = true;
+  assert.deepEqual(await links.refresh(8), { updated: 0, skipped: 1 });
+  assert.deepEqual(state.ops, ["image.place"]);
+  state.missing = false;
+  assert.deepEqual(await links.refresh(8), { updated: 1, skipped: 0 });
+  assert.deepEqual(state.ops, ["image.place", "image.data", "image.replace"]);
+  assert.equal(state.stored.images[0].image, "c".repeat(64));
+  await links.unlink();
+  assert.equal(links.count, 0);
+});
+
+test("storage failure preserves a placed copy and late asset requests cannot edit another file", async () => {
+  const { links, item, state, workspace } = await imageFixture();
+  state.failWrite = true;
+  assert.match(await links.place(8, item, true), /Placed a copy/);
+  assert.equal(links.count, 0);
+  state.failWrite = false;
+  const pending = links.place(8, item, true);
+  workspace.resourceUri = "ws-file://test/other.figcraft";
+  await assert.rejects(pending, /changed/);
+  assert.deepEqual(state.ops, ["image.place"]);
+});
+
+test("a stale image selection cannot be relinked over a newer layer", async () => {
+  const { links, item, state } = await imageFixture();
+  const target = await links.target(8, [3]);
+  state.fill = "f".repeat(64);
+  await assert.rejects(links.place(8, item, true, target), /changed/);
+  assert.deepEqual(state.ops, []);
+  assert.equal(links.count, 0);
+});
+
+test("REST resolution only considers named local placeholders", async () => {
+  const { restSlots } = await import("./rest.ts");
+  const tree = {
+    id: 1,
+    children: [
+      {
+        id: 2,
+        fills: [
+          {},
+          { image: "photo1" },
+          { image: "../photo2" },
+          { image: "rest-image-missing" },
+          { image: "a".repeat(64) },
+        ],
+      },
+      { id: 3, strokes: [{ image: "photo1" }] },
+    ],
+  };
+  assert.deepEqual(
+    [...restSlots(tree)],
+    [
+      [
+        "photo1",
+        [
+          { id: 3, target: "stroke", index: 0 },
+          { id: 2, target: "fill", index: 1 },
+        ],
+      ],
+    ],
+  );
 });

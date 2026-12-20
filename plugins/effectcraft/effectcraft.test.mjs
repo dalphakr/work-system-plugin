@@ -3,6 +3,9 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { effectcraft, formats, workspace } from "./effectcraft.ts";
 import { importCommand, importDocument } from "./formats.ts";
+import { available, ProjectMedia, relativeUri, storedPath } from "./media.ts";
+import { mediaPaths } from "./media-paths.ts";
+import { createOutput, Outputs } from "./outputs.ts";
 
 import { verifyRoundTrip } from "./preserve.ts";
 import { bindFiles, checkOpen, checkSource, observe } from "./project.ts";
@@ -63,7 +66,7 @@ test("manifest routes native projects and read-only imports to File and Preview"
   );
   const ws = json.extensions["work-system"];
   assert.equal(json.name, effectcraft.id);
-  assert.equal(json.version, "0.1.0");
+  assert.equal(json.version, "0.2.0");
   assert.deepEqual(
     ws.fileTypes.map((t) => t.extension),
     Object.keys(formats),
@@ -319,4 +322,212 @@ test("interchange sources import into a fresh project without enabling lossy con
     if (ext === "ectemplate")
       assert.deepEqual(calls[2], ["comp.open", { comp: 11 }]);
   }
+});
+
+test("footage path rewriting leaves integer timestamps, comments and unrelated properties intact", () => {
+  const body =
+    '{"items":{"1":{"kind":{"type":"Footage","path":"../abc.png","sequence":["../abc.png","../def.png"]},"proxy":{"footage":{"path":"p.mov"}}},"2":{"kind":{"type":"Comp","path":"../abc.png","layers":[{"path":"../abc.png"}]}}},"next_id":9007199254740993,"comment":"../abc.png","render_queue":[{"path":"../abc.png"}]}';
+  const encode = (p) => `/media/${p}`;
+  const mapped = mediaPaths(bytes(body), encode);
+  const text = new TextDecoder().decode(mapped);
+  assert.match(text, /"next_id":9007199254740993/);
+  const value = JSON.parse(text);
+  assert.equal(value.comment, "../abc.png");
+  assert.equal(value.items[1].proxy.footage.path, "/media/p.mov");
+  assert.deepEqual(value.items[1].kind.sequence, [
+    "/media/../abc.png",
+    "/media/../def.png",
+  ]);
+  assert.equal(value.items[2].kind.path, "../abc.png");
+  assert.equal(value.items[2].kind.layers[0].path, "../abc.png");
+  assert.equal(value.render_queue[0].path, "../abc.png");
+  assert.deepEqual(
+    mediaPaths(mapped, (p) => p.slice(7)),
+    bytes(body),
+  );
+});
+
+test("only canonical files from the current project's granted list are eligible", async () => {
+  const photo = {
+    kind: "file",
+    name: "a b.png",
+    source: "local",
+    path: "Art/a b.png",
+    resourceUri: "ws-file://ABC/Art/a%20b.png",
+    projectName: "Main",
+  };
+  const uri = "ws-file://ABC/Shots/Intro.ecproj";
+  assert.equal(storedPath(uri, photo.resourceUri), "../Art/a b.png");
+  assert.equal(relativeUri(uri, "../Art/a b.png"), photo.resourceUri);
+  assert.equal(relativeUri(uri, "b.png"), "ws-file://ABC/Shots/b.png");
+  for (const name of [
+    "../../a.png",
+    "/srv/a.png",
+    "https://site/a.png",
+    "file:///a.png",
+    "x:bad.png",
+    "../code.js",
+    "../b\\file.png",
+  ])
+    assert.equal(relativeUri(uri, name), null);
+  assert.equal(relativeUri(`${uri}?ref=21`, "a.png"), null);
+  assert.throws(() => storedPath(uri, "ws-file://OTHER/Art/a.png"));
+  const wrong = [
+    { ...photo, resourceUri: "ws-file://OTHER/Art/a%20b.png" },
+    { ...photo, resourceUri: "ws-file://ABC/Art/..%2Fprivate.png" },
+    { ...photo, name: "renamed.png" },
+  ];
+  const listed = await available(
+    { request: async () => ({ items: [...wrong, photo] }) },
+    "png",
+    uri,
+  );
+  assert.deepEqual(listed, [photo]);
+});
+
+test("restoration checks fresh grants, hydrates decoders, skips revoked media, and never remembers binary content", async () => {
+  const resourceUri = "ws-file://P/Scenes/Main.ecproj";
+  const row = {
+    kind: "file",
+    source: "remote",
+    path: "Assets/Plate.png",
+    name: "Plate.png",
+    projectName: "P",
+    resourceUri: "ws-file://P/Assets/Plate.png",
+  };
+  const photo = bytes("fake");
+  const body = bytes(
+    '{"items":{"1":{"kind":{"type":"Footage","path":"../Assets/Plate.png"}}}}',
+  );
+  const files = new Map(),
+    calls = [];
+  let revoked = false,
+    saved,
+    visible = true,
+    reads = 0;
+  const host = { request: async () => ({ items: visible ? [row] : [] }) };
+  const space = {
+    resourceUri,
+    notice: () => {},
+    projectFile: async (uri) => {
+      assert.equal(uri, row.resourceUri);
+      reads++;
+      if (revoked) throw Error("denied");
+      return new File([photo], row.name);
+    },
+    remember: async (_, v) => {
+      saved = v;
+    },
+    recall: async () => saved,
+  };
+  const table = {
+    workerFile: (path, data) => files.set(path, data),
+    removeStored: (path) => files.delete(path),
+  };
+  const page = {
+    docInspect: async () => ({
+      ...doc,
+      undo: calls.at(-1)?.[0] === "file.import" ? ["Import"] : [],
+    }),
+    execute: async (command, params) => {
+      calls.push([command, params]);
+      return { items: [1], errors: [] };
+    },
+  };
+  const media = new ProjectMedia(space, host, table, page);
+  await media.add(row, undefined, () => true);
+  assert.deepEqual(saved, [
+    { path: "../Assets/Plate.png", uri: row.resourceUri },
+  ]);
+  assert.equal(calls[0][1].addToComp, true);
+  media.close();
+  assert.equal(files.size, 0);
+  const reopened = new ProjectMedia(space, host, table, page);
+  calls.length = 0;
+  const input = reopened.prepare(body);
+  assert.equal(reads, 1);
+  await reopened.hydrate(doc.path);
+  assert.deepEqual(
+    calls.map((c) => c[0]),
+    ["file.import", "edit.undo", "edit.purgeUndo", "footage.check"],
+  );
+  assert.equal(calls[0][1].addToComp, undefined);
+  assert.deepEqual(files.get(calls[0][1].paths[0]), photo);
+  assert.deepEqual(reopened.originalPaths(input), body);
+  reopened.close();
+  revoked = true;
+  const denied = new ProjectMedia(space, host, table, page);
+  denied.prepare(body);
+  await denied.hydrate(doc.path);
+  assert.equal(denied.missing.size, 1);
+  assert.equal(files.size, 0);
+  visible = false;
+  const absent = new ProjectMedia(space, host, table, page);
+  absent.prepare(body);
+  await absent.hydrate(doc.path);
+  assert.equal(absent.missing.size, 1);
+  assert.equal(reads, 3);
+});
+
+test("outputs serialize, keep cancelled bytes for retry and never rebind a project", async () => {
+  const events = [],
+    counts = [];
+  const space = {
+    resourceUri: "ws-file://P/Main.ecproj",
+    exportFile: async (name, data) => {
+      events.push([name, data]);
+      return events.length !== 1;
+    },
+    notice: () => {},
+  };
+  const outputs = new Outputs(space, (n) => counts.push(n));
+  const gif = bytes("GIF89a");
+  await Promise.all([
+    outputs.send("first.gif", gif),
+    outputs.send("next.mov", bytes("video")),
+  ]);
+  assert.equal(counts.at(-1), 1);
+  await outputs.retry();
+  assert.deepEqual(
+    events.map((e) => e[0]),
+    ["first.gif", "next.mov", "first.gif"],
+  );
+  assert.equal(events[2][1], gif);
+  assert.equal(counts.at(-1), 0);
+  const source = space.resourceUri;
+  space.resourceUri = "ws-file://P/New.ecproj";
+  await outputs.send("later.gif", gif, source);
+  assert.equal(counts.at(-1), 0);
+  await outputs.retry();
+  assert.equal(events.length, 3);
+  space.resourceUri = source;
+  outputs.refresh();
+  assert.equal(counts.at(-1), 1);
+  await outputs.retry();
+  assert.deepEqual(events[3], ["later.gif", gif]);
+  const calls = [];
+  const page = {
+    execute: async (...args) => {
+      calls.push(args);
+      if (args[0] === "renderQueue.list")
+        return {
+          items: [
+            {
+              outputPath: "/previous/Main.mp4",
+              extraOutputs: [{ outputPath: "/Main_2.MP4" }],
+            },
+          ],
+        };
+    },
+    request: async (...args) => calls.push(args),
+    docInspect: async () => ({ activeComp: 1, time: 0 }),
+  };
+  await createOutput(page, outputs, "Main.ecprojx", "copy");
+  await createOutput(page, outputs, "Main.ecprojx", "hevc");
+  assert.deepEqual(calls, [
+    ["file.saveCopy", { path: "/Main copy.ecprojx" }],
+    ["renderQueue.list"],
+    ["renderQueue.add", { comp: 1, format: "hevc", output: "/Main_3.mp4" }],
+    ["ui.panel.show", { panel: "Render Queue" }],
+  ]);
 });

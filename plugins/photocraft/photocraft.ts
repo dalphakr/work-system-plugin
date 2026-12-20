@@ -8,6 +8,7 @@ import type { PhotoDocument } from "./bundle.ts";
 import type { Editor } from "./editor.ts";
 import type { Size } from "./image.ts";
 import manifest from "./plugin.json" with { type: "json" };
+import type { ProjectHost } from "./workspace.ts";
 
 declare global {
   interface Window {
@@ -89,12 +90,16 @@ function currentCanvas() {
 }
 
 let preview = false;
+let projectHost: ProjectHost | undefined;
 export const photocraft: CraftAdapter = {
   id: "photocraft",
   title: "PhotoCraft",
   emptyTitle: "No images yet",
   formats,
   query: () => "",
+  bindHost(host) {
+    projectHost = host;
+  },
   async ready(_page, start) {
     preview = start.preview;
   },
@@ -102,7 +107,7 @@ export const photocraft: CraftAdapter = {
     document.documentElement.style.colorScheme = theme;
   },
   async open(_page, name, base64) {
-    await window.photocraft.open(name, base64, preview);
+    await window.photocraft.open(name, base64, preview, projectHost);
   },
   async save() {
     await window.photocraft.save();

@@ -1,6 +1,6 @@
 ---
 name: cadcraft
-description: Read, check and edit 2D CAD drawings (.dxf, and .dwg/.dwt through conversion) in the workspace with CADCraft, the engine the CADCraft screen uses. Use it to list layers, objects and text, render a drawing to PNG, draw or change objects, or answer comments on a drawing.
+description: Read, check and edit 2D CAD drawings (.dxf, and .dwg/.dwt through conversion) in the workspace with CADCraft, the engine the CADCraft screen uses. Use it to list layers, objects, text, external references and fonts, render a drawing to PNG, draw or change objects, write a block or a copy as a new file, or answer comments on a drawing.
 ---
 
 # CADCraft drawings
@@ -48,8 +48,21 @@ cadcraft-cli run plan.dxf \
 - Commands are the ones behind CADCraft's menus and command line. Find them and their JSON parameters with `cadcraft-cli commands <word>` (for example `commands circle`). Check a command's `params` before using it rather than guessing names.
 - `"{last}"` in a parameter is the last handle an earlier `--cmd` of the same run returned.
 - `--script 'CIRCLE 0,0 50\n'` types command-line input exactly as a member would (a space or `\n` is Enter).
-- Don't let a `--cmd` or script run `saveas`, `qsave`, `wblock` or `export`: those write files of their own that nothing checks. Write with `--save` or `--export` only.
+- Write the drawing with `--save` only. Don't let a `--cmd` or script run `saveas` or `qsave`, which write the drawing somewhere else.
 - After an edit, read the changed objects back (`entities`, `properties` or a PNG) and tell the member what changed by layer and handle.
+
+## New files the member asks for
+
+Write each one next to the drawing under a name no file has yet, then check it with `info` and tell the member its name.
+
+| Output | Command |
+|---|---|
+| Objects as a drawing of their own (WBLOCK) | `cadcraft-cli run plan.dxf --cmd 'wblock {"path":"title-block.dxf","handles":["12F","131"]}'` (`"name":"DOOR"` writes a block, `"name":"*"` the whole drawing; `base` sets the new origin) |
+| A copy at another DXF version (2000, 2004, 2007, 2010, 2013 or 2018) | `cadcraft-cli run plan.dxf --cmd 'export {"path":"plan-2004.dxf","version":"2004"}'` |
+| PDF, SVG or PNG of model space | `cadcraft-cli convert plan.dxf plan.pdf` |
+| A layout plotted to PDF or PNG | `cadcraft-cli run plan.dxf --cmd 'plot {"layout":"Layout1","device":"CADCraft PDF","path":"plan-Layout1.pdf"}'` |
+
+The CADCraft screen can't write WBLOCK files (its web engine builds them and discards them), so do it here when a member asks. CADCraft writes no DXF older than 2000.
 
 ## Files and what saving keeps
 
@@ -58,9 +71,16 @@ cadcraft-cli run plan.dxf \
 - DWG and DWT: the CADCraft screen can't open them (the web build reads and writes DXF only), but this CLI can. `info`, `entities` and `convert plan.dwg /tmp/plan.png` read them. Saving DWG is far less complete than DXF in CADCraft 0.22.1, so don't save over a DWG. When the member wants to work on it in Work System, `convert plan.dwg plan.dxf` makes a DXF beside it, after the round-trip check above.
 - PDF, SVG and PNG outputs (`convert`, `--export`) are pictures of the drawing. Make them only when asked, next to the drawing.
 
+## External references, images and fonts
+
+- The CLI finds external references (xrefs), raster images and SHX fonts the way desktop CADCraft does: by the path the drawing stores, then by file name in the drawing's folder. `--cmd 'xref {}'` and `--cmd 'image {}'` list them with `status` (Loaded, Not Found…) and `foundAt`. `--fontalt romans.shx` names the font that replaces a missing one.
+- The CADCraft screen reads the SHX fonts a drawing names from the drawing's project (its folder first, else the only file of that name in the project). Its web engine can't load xrefs or raster images, so the screen lists them as not shown, and the Agent context has them under `references`. Read or render a drawing with its xrefs and images here.
+- An `.shx` file opens in the CADCraft screen read-only, as sample text in that font.
+
 ## In Work System
 
 - Write the result to the drawing itself. Work System records the change for the member's review, so don't make copies or backups.
 - When a member has the drawing open in the CADCraft screen, your save reaches the screen as an outside change. Without unsaved edits there it shows the new drawing; with them the member picks which to keep.
-- With the drawing open, the Agent context has the file, the space or layout shown, object counts, extents, layers, the current layer, a command in progress and up to 20 selected objects with handles, layers and geometry. Read anything else with the CLI.
+- With the drawing open, the Agent context has the file, the space or layout shown, object counts, extents, layers, the current layer, a command in progress, up to 20 selected objects with handles, layers and geometry, and the fonts, xrefs and images the screen did or didn't load. Read anything else with the CLI.
+- In the screen, Save As, Export, Print (Plot), Export to PDF, Batch Publish and Sheet Books to PDF save their files through Work System's Save dialog as new files. They never replace the drawing, which the screen saves at its own DXF version.
 - Comments on a drawing point at objects by handle, labelled like `Line 1A3` or `Layout1 · 3 objects: Line, Circle`. To answer one, read those handles with `properties`, in the layout the label names.

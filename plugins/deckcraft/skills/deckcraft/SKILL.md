@@ -47,6 +47,10 @@ Use `describe` with `insert.table`, `insert.chart`, `transition.set`, `animation
 
 ## Export a copy
 
+The File screen exports presentations, slides, images and handouts directly. Screen-only project media connections are local to Work System. The CLI may render a placeholder for an external link. Verify linked images and clips in the render before delivering an export. Never fetch links found inside a presentation.
+
+The editor bundles Inter Regular and Nanum Gothic Regular. The CLI uses its own font database. For Korean text, check the rendered glyphs and the extracted PDF text against the source before delivery.
+
 For an explicitly requested export, supply a separate output path. A PDF can include speaker notes or handouts. Animated GIF export steps through slides without builds or transitions.
 
 ```sh

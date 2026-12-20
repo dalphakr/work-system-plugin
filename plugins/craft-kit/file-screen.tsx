@@ -9,7 +9,7 @@ import { useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { z } from "zod";
-import { toBase64 } from "./bytes.ts";
+import { fromBase64, toBase64 } from "./bytes.ts";
 import { type CraftPage, startCraftEngine } from "./craft-engine.ts";
 import { Busy, type DocumentState, DocumentSync } from "./document-sync.ts";
 import { EngineFailure, OpenFailure } from "./errors.ts";
@@ -24,6 +24,7 @@ import { connectHost, errorCode, HostError } from "./host.ts";
 import { hostShortcut } from "./host-keys.ts";
 import { editsOnKey, ReadOnlyGuard, shortcutMatcher } from "./read-only.ts";
 import type { CraftAdapter, CraftStart, Json } from "./types.ts";
+import { attachWorkspace } from "./workspace.ts";
 
 const linkedFile = z.object({
   name: z.string(),
@@ -44,6 +45,8 @@ const frameContext = z.object({
   attachment: z.boolean().optional(),
   size: size.optional(),
   member: z.object({ name: z.string() }).optional(),
+  desktopEditor: z.boolean().optional(),
+  fileWorkspace: z.boolean().optional(),
 });
 const hostContext = z.object({
   theme: z.enum(["light", "dark"]).optional(),
@@ -77,6 +80,9 @@ export type ScreenState = {
   doc?: DocumentState;
   /** The extension the app reads but can't save, when the file is otherwise writable. */
   unsaved?: string;
+  notice?: string;
+  desktopEditor?: boolean;
+  fileWorkspace?: boolean;
 };
 
 function extensionOf(name: string) {
@@ -100,6 +106,7 @@ class CraftFileScreen {
   private engine?: Promise<CraftPage>;
   private page?: CraftPage;
   private closed = false;
+  private readonly lifetime = new AbortController();
   private preview = false;
   private theme?: "light" | "dark";
   private shareContext = false;
@@ -176,7 +183,10 @@ class CraftFileScreen {
       const result = initialized.parse(
         await this.host.request("ui/initialize", {
           protocolVersion: "2026-01-26",
-          appInfo: { name: this.adapter.title, version: "0.1.0" },
+          appInfo: {
+            name: this.adapter.title,
+            version: import.meta.env.WS_PLUGIN_VERSION,
+          },
           appCapabilities: { experimental: { "work-system/fileSync": {} } },
         }),
       );
@@ -206,7 +216,23 @@ class CraftFileScreen {
           },
         });
       }
-      this.set({ preview: this.preview });
+      await attachWorkspace(this.host, {
+        editor: this.adapter.id,
+        uri: () => this.file?.resourceUri ?? this.scope?.file?.resourceUri,
+        preview: this.preview,
+        project: !this.scope?.attachment && !this.scope?.file?.ref,
+        notice: (message) => {
+          if (!this.closed) this.set({ notice: message });
+        },
+        flush: async () => this.sync?.flush(true) ?? false,
+        signal: this.lifetime.signal,
+      });
+      if (this.closed) return;
+      this.set({
+        preview: this.preview,
+        desktopEditor: this.scope?.desktopEditor,
+        fileWorkspace: this.scope?.fileWorkspace,
+      });
       if (this.preview)
         this.host.notify("ui/notifications/size-changed", {
           height: this.scope?.size?.height ?? 360,
@@ -231,7 +257,16 @@ class CraftFileScreen {
           this.sync?.appDirty(dirty);
           if (dirty) void this.guard.check();
         },
-        separateOutput: () => this.sync?.appSaved(),
+        separateOutput: (bytes, name) => {
+          this.sync?.appSaved();
+          if (
+            !this.preview &&
+            this.file &&
+            !this.file.attachment &&
+            !this.file.ref
+          )
+            void window.workSystemCraft.exportFile(name, bytes);
+        },
         saved: (bytes, name) => this.appSaved(bytes, name),
         holdsKey: (event) =>
           event.type !== "keyup" &&
@@ -339,6 +374,7 @@ class CraftFileScreen {
 
   private unsavedOf(file: LinkedFile) {
     return this.hostWrites(file) &&
+      !this.adapter.localEdits?.(file.name) &&
       (!this.saves(file) || this.adapter.canSaveOpened?.(file.name) === false)
       ? extensionOf(file.name)
       : undefined;
@@ -444,11 +480,46 @@ class CraftFileScreen {
 
   private updateGuard() {
     const doc = this.state.doc;
-    const active = !!doc?.shown && (this.preview || !doc.editable);
+    const local =
+      !!this.file &&
+      this.hostWrites(this.file) &&
+      !doc?.problem &&
+      !doc?.reopening &&
+      this.adapter.localEdits?.(this.file.name);
+    const active = !!doc?.shown && (this.preview || (!doc.editable && !local));
     this.adapter.readOnly?.(active);
     void this.guard.set(active);
   }
 
+  // Auxiliary project assets (for example a drawing's SHX font) are
+  // viewable here even when the native app cannot open them as documents.
+  supportsDesktop(name: string) {
+    return Object.hasOwn(this.adapter.formats, extensionOf(name));
+  }
+
+  dismissNotice() {
+    this.set({ notice: undefined });
+  }
+
+  async copy() {
+    const file = this.file;
+    if (!file || this.preview || file.attachment || file.ref) return;
+    const api = window.workSystemCraft;
+    try {
+      if (this.sync?.dirty && !(await this.sync.flush(true)))
+        throw Error("Save the current changes before making a copy.");
+      const snapshot = await readDocument(this.host, file.resourceUri);
+      if (this.closed || this.file !== file) return;
+      const ext = file.name.lastIndexOf(".");
+      const copy =
+        ext > 0
+          ? file.name.slice(0, ext) + " copy" + file.name.slice(ext)
+          : file.name + " copy";
+      await api.exportFile(copy, fromBase64(snapshot.blob));
+    } catch (e) {
+      api.notice(e instanceof Error ? e.message : "Couldn’t make a copy.");
+    }
+  }
   private readOnlyNotice() {
     // A Preview shows no editing notice (07 PB-10). The strip explains a type the app can't save.
     if (this.preview || this.state.unsaved) return;
@@ -552,6 +623,7 @@ class CraftFileScreen {
 
   private teardown() {
     this.closed = true;
+    this.lifetime.abort();
     this.sync?.dispose();
     this.sync = undefined;
     this.guard.dispose();
@@ -594,8 +666,13 @@ class CraftFileScreen {
           await this.sync?.changed(updated.data.reason, updated.data.etag);
         return {};
       }
-      case "work-system/save":
-        return { saved: (await this.sync?.flush(true)) ?? true };
+      case "work-system/save": {
+        const separate =
+          this.page && !this.preview && this.file && this.hostWrites(this.file)
+            ? await this.adapter.saveSeparate?.(this.page)
+            : undefined;
+        return { saved: separate ?? (await this.sync?.flush(true)) ?? true };
+      }
       case "work-system/resolveConflict": {
         const input = pluginBridge[method].parse(params);
         return {
@@ -763,6 +840,47 @@ function Banners({
   const { doc, preview, unsaved } = state;
   return (
     <>
+      {!preview &&
+        state.fileWorkspace &&
+        state.file &&
+        !state.file.attachment &&
+        !state.file.ref &&
+        state.file.resourceUri.startsWith("ws-file://") &&
+        doc?.shown && (
+          <div className="flex flex-wrap items-center justify-end gap-2 border-b px-2 py-1">
+            <Button
+              size="xs"
+              variant="ghost"
+              onClick={() => void screen.copy()}
+            >
+              Save a copy
+            </Button>
+            {state.desktopEditor && screen.supportsDesktop(state.file.name) && (
+              <Button
+                size="xs"
+                variant="ghost"
+                onClick={() => void window.workSystemCraft.desktop()}
+              >
+                Open in {title} desktop
+              </Button>
+            )}
+          </div>
+        )}
+      {!preview && state.notice && (
+        <div
+          role="status"
+          className="flex items-center justify-between gap-3 border-b bg-muted px-3 py-1 text-sm"
+        >
+          <span className="wrap-anywhere">{state.notice}</span>
+          <Button
+            size="xs"
+            variant="ghost"
+            onClick={() => screen.dismissNotice()}
+          >
+            Dismiss
+          </Button>
+        </div>
+      )}
       {!preview && doc?.problem === "save-failed" && (
         <div className="pb-2">
           <FileBannerArea

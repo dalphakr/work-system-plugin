@@ -1,19 +1,45 @@
 # PdfCraft for Work System
 
-Plugin 0.1.0 runs [PdfCraft 0.23.2](https://github.com/storytold/pdfcraft/releases/tag/v0.23.2) in the File and Preview screens. It packages the release's WebAssembly application and the two OCR models. Open a PDF from a project or the plugin's file list. Use the app's menus, tool panels and command search to read, find text, annotate, organize pages, edit content or work with forms. The available tools depend on the document's permissions and the web runtime.
+**Plugin 0.2.0** brings [PdfCraft 0.23.2](https://github.com/storytold/pdfcraft/releases/tag/v0.23.2), the PDF editor in the [ArtCraft suite](https://github.com/storytold/artcraft), to a Work System file tab. It runs the upstream WebAssembly application and both OCR models locally. Use it to find text, review annotations, rearrange pages, fill forms and recognize scanned pages.
 
-## Files and collaboration
+## Install and open
 
-* Work System owns the source, revision, save and conflict decisions. Keep one linked document per file screen. Split views of that document share the source. Close any unrelated PdfCraft tabs before continuing. Use the host to open another project file.
-* Edits to writable working PDFs autosave after input settles. Use Work System Save to flush the pending edit. Resolve conflicts in Work System. Preview, attachments, historical versions and files without write permission cannot update the original.
-* A Work System comment points to a physical page or selected pages. Page numbers follow the current document, so page reordering can change the content at an anchor. Embedded PDF annotations remain part of the file. The Agent receives a bounded description of the current page, selection, tool and view. The bundled skill describes how to inspect the saved PDF.
-* Work System handles shell and file shortcuts first. Use the corresponding PdfCraft controls for shortcuts reserved by Work System. Use the in-app search field to find commands.
-* Only an in-place PDF can update the source. Save As, exports, copies including applied redactions, and newly created documents are outside this save path. A PDF downloaded or marked saved inside the engine does not establish that a project write succeeded. Check host save status. Use the skill for separate outputs where authorized.
+1. In **Custom Apps → Browse plugins**, find **PdfCraft**, review the version and permissions, then choose **Install** and **Add**. For a manual install, get [pdfcraft.zip](https://github.com/dalphakr/work-system-plugin/releases/latest/download/pdfcraft.zip) and choose **Custom Apps → + → Add plugin… → Package**. Check that the package you select is version 0.2.0.
+2. Open a project PDF. If the built-in reader is the default, use **Open with → PdfCraft**. The plugin's Global screen lists accessible project PDFs.
+3. Use a Work System version that supports the Craft file export, settings and desktop actions. The editor needs WebAssembly SIMD, WebGL 2 and gzip decompression. The browser works offline after installation. The optional Agent CLI needs the pinned binary in its cache or permission to download it on first use.
 
-## Runtime and packaging
+## Choose where to save
 
-The screen needs WebAssembly SIMD, WebGL 2 and gzip decompression in the host web view. The host sandbox has no native file paths, system dialogs, persistent preferences, external network access or worker permission. Recognition uses PdfCraft's in-thread fallback. Large scans may take time. Desktop integrations such as OS file watching, external converters, native printing and certificate stores are outside this plugin. The optional CLI is separate from the viewer.
+The only registered source format is **.pdf**. Work System controls file access, conflict handling and the destination dialog.
 
-Run `pnpm run check`, `pnpm run build` and `pnpm run pack` in this plugin folder. The kit verifies the release archive, writes the screens under `dist` and packages `build/pdfcraft.zip`. The initial build needs the pinned archive in the kit cache or access to its release URL. The adapter maps the canvas name, supplies the packaged OCR assets and enables the web command API. The upstream application WASM is unchanged.
+| Task | How it works |
+| --- | --- |
+| Edit the project PDF | Changes autosave after input settles. **Save** flushes changes to the same file with a revision check. Resolve external changes in Work System. Close unrelated PdfCraft tabs before saving the original. |
+| Copy the linked project file | **Save a copy** in the Work System bar saves pending source edits first, then reads the project file. Use it while the linked project PDF is active. |
+| Create another PDF | In a writable PDF tab, use **File → New blank PDF** or create a PDF from images. Choose **Save** in the new document and select its destination. Creating a tab alone sends no output. |
+| Use **Save as…** | PdfCraft sends its PDF bytes to the host as a separate file. Further saves in that editor tab also prompt for a separate destination. Reopen the project PDF to resume in-place edits. If you cancel, retry Save before closing the tab. |
+| Export text or images | Choose **Export to text…** or **Export to image…** and confirm the range. Text produces a .txt file. Page images use PNG, JPEG or TIFF. Work System asks for one destination per output. Canceling a batch stops its remaining prompts. |
+| Extract embedded images | Choose **Export All Images**. Each embedded image is saved once, with a minimum size filter available. The engine keeps JPEG images as JPEG and emits other images as PNG. |
 
-The release's MIT and Apache-2.0 texts, NOTICE, attribution and third-party license files are in `licenses`. Icon notices are in `assets`. The PdfCraft contributor artwork and PDF document icon come from the same tag.
+Export and Save As never grant access to a new project path. An engine progress message can precede the host's decision. Confirm the destination in Work System. Preview, historical revisions, attachments and read-only views cannot write the original. Open a password-protected document in a File tab to use PdfCraft's own password prompt.
+
+## Annotations, preferences and the Agent
+
+* Embedded PDF comments travel with the PDF. A Work System comment refers to a physical page, selected pages or an annotation number. A missing page is marked outdated. Reordering pages or deleting a single annotation can change the meaning of a numbered anchor.
+* Local settings follow the member, workspace and plugin on this device. They include reading defaults, rulers, page shadows, tool choices, annotation styles, font sizes and a custom author. Work System supplies the initial theme. The editor starts in English unless a saved language overrides it. Some settings, including author and comment styles, are written on the engine's periodic settings flush. Preview keeps no preferences.
+* The plugin filters the app's configuration before persisting it. Document bytes, passwords, saved signatures, certificates, recent files, custom actions and output paths are excluded.
+* [The Agent skill](skills/pdfcraft/SKILL.md) uses the matching macOS or Linux CLI. Work System shares bounded page, selection, tool and view metadata for the linked PDF. The skill explains how to inspect saved text, render pages and verify requested edits.
+
+## When to use the desktop editor
+
+Choose **Open in PdfCraft desktop** for the linked project file on a supported host with PdfCraft installed. Work System handles this explicit handoff. Native printing, operating-system certificate stores, local cross-PDF links, external converters, Tesseract and native path pickers depend on the desktop environment. In the pinned web release, Office and XFDF exports require a path picker before the app supplies bytes. Adding or replacing an image on an existing page also needs desktop support. Creating a new PDF from images works in the browser.
+
+Embedded images and attachments are part of the PDF. The web engine has no automatic external media relinking API. The plugin does not fetch arbitrary URLs or local paths named by a document. Browser OCR uses the bundled in-thread fallback and may be slow on large scans.
+
+## Verification and licensing
+
+Run `pnpm run check`, `pnpm run build` and `pnpm run pack` in this folder. The shared kit verifies the pinned [web archive](https://github.com/storytold/pdfcraft/releases/download/v0.23.2/pdfcraft-web-0.23.2.zip) and writes `build/pdfcraft.zip`. The WASM is unchanged. The loader binds the Work System canvas, restricted settings store and packaged OCR resources.
+
+Headless Chrome checks with synthetic PDFs and a simulated host covered conditional writes, saving blank and image-based PDFs, separate PDF copies, cancellation and retry, text, PNG, JPEG and TIFF exports, annotation reopening and preference restoration. Extracting the embedded PNG returned the same bytes as the imported image. **Save a copy** returned an exact copy of the clean source. The desktop request was intercepted in the test host. No native application was launched.
+
+The upstream [source](https://github.com/storytold/pdfcraft/tree/v0.23.2) is available under [MIT](https://github.com/storytold/pdfcraft/blob/v0.23.2/LICENSE-MIT) or [Apache-2.0](https://github.com/storytold/pdfcraft/blob/v0.23.2/LICENSE-APACHE). The package includes upstream notices, attribution, third-party licenses and OCR model licenses in `licenses`. App and document icon credits are in `assets`.

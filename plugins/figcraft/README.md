@@ -1,32 +1,57 @@
 # FigCraft for Work System
 
-This screen-only plugin (0.1.0) runs the official [FigCraft 0.21.0 web engine](https://github.com/storytold/figcraft/releases/tag/v0.21.0) directly on the File and Preview canvas. The engine, fonts, scripts and styles ship in the package. It needs WebAssembly SIMD, WebGPU or WebGL 2, and a Work System host with WebAssembly enabled for packaged screens.
+Design interfaces, build interactive prototypes and run whiteboard sessions in a Work System project. This community plugin **0.2.0** packages the official Rust/WebAssembly engine of [FigCraft](https://getartcraft.com/apps/figcraft), part of [ArtCraft](https://getartcraft.com/). It uses [Storytold’s v0.21.0 source](https://github.com/storytold/figcraft/tree/v0.21.0) and [web release](https://github.com/storytold/figcraft/releases/tag/v0.21.0). The editor, renderer and bundled fonts run locally in the plugin screen.
 
-## Use
+## Install and start
 
-Install `build/figcraft.zip`. Open a design from a project, or find one in FigCraft's Global list. To start from an empty design, copy `assets/Blank.figcraft` into a writable project under a new name. This small, empty document was created by the released engine. The Agent skill can also create designs and boards.
+1. In Work System, open **Custom Apps → Browse plugins**, find **FigCraft**, choose **Install**, review its file types and skill, then select **Add**. For manual installation, get the individual [FigCraft ZIP](https://github.com/dalphakr/work-system-plugin/releases/latest/download/figcraft.zip), check the version and [published checksum](https://github.com/dalphakr/work-system-plugin/releases/latest/download/SHA256SUMS), then use **Custom Apps → + → Add plugin… → Package** with the unopened ZIP.
+2. Open a project file, use **Open with** for shared extensions, or find the file in FigCraft’s Global list. To start a design, copy [Blank.figcraft](assets/Blank.figcraft) into a writable project with a new name. This empty archive was created by FigCraft. The included [Agent skill](skills/figcraft/SKILL.md) can create a whiteboard.
+3. Draw a frame, add text, then try auto layout, vector networks, components, variants, reusable styles, variables and prototype flows. Work System saves changes to the linked design. Use FigCraft’s version history and branches to explore alternatives within that archive.
 
-| File | Behavior |
+The screen requires WebAssembly SIMD and WebGPU or WebGL 2. Use a Work System build that supports packaged WebAssembly screens, file exports and plugin storage. The web editor needs no account with another service, desktop executable or CLI.
+
+## What opens
+
+| Files | Behavior |
 | --- | --- |
-| Native .figcraft design or board | Edit the linked file with a current revision and write permission. FigCraft branches and saved versions live in this archive. |
-| .fig, .jam, .xd, .svg | Best-effort imports for inspection. Keep the original. Convert to a separate .figcraft with the Agent skill before editing. |
-| .json | FigCraft document JSON or Figma REST file JSON only. Other JSON files can appear in extension-based lists. External image sidecars are unavailable to the viewer. |
-| .png, .jpg, .jpeg, .gif, .webp, .bmp | Inspect as an image layer. No conversion is written to the original. |
-| Preview, attachments, historical versions and files without permission | Read-only. A native archive requiring repairs also opens read-only when the engine can read it. |
+| `.figcraft` | Edit a design or board with current write permission. Archives that require repairs open read-only when recoverable. |
+| `.fig`, `.jam`, `.xd`, `.svg` | Inspect a best-effort import. Choose **Export → FigCraft copy** to make an editable design. Check conversion warnings and the rendered result. |
+| `.json` | FigCraft documents and Figma REST file responses. Other JSON files can appear in extension-based lists. |
+| `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.bmp` | Inspect a raster image or place it in an editable design. |
+| `.ttf`, `.otf`, `.ttc`, `.otc` | See a read-only specimen of up to 12 recognized families, or load the font from a design. |
 
-Use the project file tab for opening and closing files. Work System handles writes, keyboard priority, drafts and conflicts. Each save checks the bound tab, managed save ID, name and native payload before the kit sends the original resource URI, revision and ETag. Keep unrelated designs in separate Work System tabs. FigCraft's internal Home and new-document controls remain visible in File mode. Unrelated tabs cannot be saved to the linked file. Standalone Save As and export downloads cannot create files from this sandbox. Use the Agent skill for separate outputs.
+Work System checks the linked resource, revision, ETag and permission before writing. Only a managed save of the bound native document can supply those bytes. Keep unrelated designs in separate Work System tabs. Return to the linked main document for the plugin toolbar, comments and Agent context. Preview, attachments and historical versions are read-only.
 
-Select layers in the linked main document to anchor a Work System comment. The first 32 selected layers are tracked by page and ID, plus generation tokens when present in the native archive. Reopening an anchor selects and zooms to its layers. Imports can regenerate IDs when the original changes. FigCraft canvas comments and Work System discussions are separate.
+## Design assets and preferences
 
-The Agent gets the active page, up to 20 page names, counts, and details for up to 10 selected layers. With no selection, small pages can provide up to 12 top-level names. The skill uses a separate, pinned headless CLI on files in the working folder. The first CLI invocation needs GitHub access. Viewing and editing in the browser require no CLI or remote service.
+- In an editable design, choose **Add asset**, select a file type and a file from the same project. Raster images retain an embedded copy. Clear **Keep linked to the project image** for a one-time placement. For a selected layer with an image in its first fill, **Replace the selected image** keeps its crop and adjustments. SVG and supported design imports are one-time copies.
+- Linked images refresh on reopen, when the screen regains focus or visibility, and on **Refresh images**. The plugin rechecks access, layer identity and the previous image before replacing a fill. A missing file, local replacement or deleted layer leaves the current design intact. An accepted update is a normal design edit. **Remove links** forgets the design’s image and font links on this device and keeps embedded pixels.
+- Pick a project font with **Add asset** to load it into FigCraft. Reopening checks access again. Fonts stay loaded until the editor closes. Text may reflow when fonts change. Share the appropriate licensed fonts with collaborators who need them.
+- Opening a project Figma REST file such as `Home.json` checks for `Home.variables.json`, then `variables.json`, and named image fills and strokes under `images/<imageRef>.<extension>` in that folder. Supported sibling encodings are PNG, JPG, JPEG, GIF and WebP. Only accessible files listed by Work System are used. Ambiguous references and missing files can leave placeholders. Open the JSON directly and export a native copy to retain resolved assets.
+- The device stores up to 64 image links and 16 font links per design, scoped to the member, workspace, project file and installed release. It stores references and layer identifiers separately from the archive. After moving a design or updating the plugin, you may need to relink. Interface scale, accent color, nudge distances and custom shortcuts follow the member’s workspace preferences on this device. The release also uses its own preference keys for recent stickers, timer music and spotlight following.
 
-## Web limits
+## Save and export
 
-The screen has no desktop file system, TCP control server, native automation, server workspace, public sharing or external plugin service. Network destinations and workers are disabled by the Work System sandbox. Desktop-only importers include Sketch, Penpot, camera raw and less common bitmap codecs such as TIFF, HEIF and AVIF. Embedded media in omitted codecs may not display. The web release can export PDF but its file loader does not import PDF as a design. The browser uses its embedded fonts. Desktop rendering can differ if system fonts are used.
+Use **Save a copy** for the source file in its existing format. Use **Export** for an engine-generated result. **Cmd/Ctrl+Shift+S** opens Export with **FigCraft copy** selected. Work System handles the destination. Canceling the separate output leaves the original binding in place.
 
-## Build and check
+| Goal | Export |
+| --- | --- |
+| Deliver an image or printable design | PNG, JPEG or WebP at 1× to 4×, SVG, PDF, or Android Vector Drawable XML from the selection or current page. **PDF · all frames** puts each top-level frame on its own page. |
+| Hand off layers | ZIP of design assets or layer export settings. Select layers for iOS image sets, Android drawables or Flutter resolution folders. Select one image layer for its original bytes. |
+| Share a prototype or document | Offline prototype HTML, or Markdown from one selected document. Check the prototype’s interactions after export. |
+| Move between editors | Native FigCraft archive, experimental Figma design or experimental FigJam board. Select a board table or sticky notes for CSV. |
 
-Run the repository setup first. From this directory run each command separately.
+Select layers to anchor a Work System comment to a page and up to 32 layers. Reopening it selects and zooms to the layers if they still match. Imported IDs can change. FigCraft canvas comments stay separate. The Agent receives a bounded snapshot of the active page, counts, up to 20 page names and up to 10 selected layers, or a short outline on small pages. Its optional headless CLI uses release hashes pinned to 0.21.0. The first CLI download needs GitHub access.
+
+## Desktop and limitations
+
+On eligible local working files, **Open in FigCraft desktop** asks Work System to flush pending changes and hand the file to a trusted installed editor. Availability depends on the host and local installation. Finish edits in one editor before switching. Desktop-only features include Sketch and Penpot conversion, camera raw and additional image codecs such as TIFF, HEIF and AVIF. PDF is an output format here.
+
+The sandbox has no general file-system access, external plugin service, publishing, live collaboration or network library fetching. Project links refresh at the events above. There is no background file watcher. Use the Work System controls for copies and exports. FigCraft’s own internal Save As can request a change of document ownership that the host cannot confirm. An extra internal tab must be closed before saving the linked design.
+
+## Build and verification
+
+After the [repository setup](../../CONTRIBUTING.md), run these commands in this directory.
 
 ```sh
 pnpm run check
@@ -34,4 +59,8 @@ pnpm run build
 pnpm run pack
 ```
 
-The build verifies the upstream archive against its SHA-256. The two content-hashed asset paths in `build.mjs` come from its index. Only the kit's location query and embedded WebAssembly loading adaptations are used. Keep the version, paths, release hashes, CLI layouts and notices together when upgrading. The package includes the tagged icon and attribution notices, both upstream licenses, NOTICE and all 40 bundled font license files.
+The last command produces `build/figcraft.zip`. [The build](build.mjs) verifies the official web ZIP against SHA-256 `d67f3efca648206a0c986edb2a23f1fecb8cab4ec7539682abadf1acdad20be9`. It adapts the web loader and routes a limited set of browser preferences to Work System storage. Tests cover save isolation, stale edits and links, read-only behavior, comments, context and CLI release pins. Headless Chrome checks with synthetic files and a simulated host exercised the bundled engine, guarded writes, reopen, font and image linking, REST assets, separate outputs and the desktop request. Native installation, system save dialogs and the desktop executable require host verification.
+
+## Licenses
+
+FigCraft and its [icon](licenses/figcraft-icon.txt) are available under [MIT](https://github.com/storytold/figcraft/blob/v0.21.0/LICENSE-MIT) or [Apache-2.0](https://github.com/storytold/figcraft/blob/v0.21.0/LICENSE-APACHE). The package includes both licenses, upstream NOTICE, [asset attribution](licenses/figcraft-ATTRIBUTION.md) and the 40 bundled font license files. See the [repository license](../../LICENSE) and [notice](../../NOTICE) for Work System code.

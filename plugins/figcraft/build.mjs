@@ -19,6 +19,27 @@ const { zip } = await buildCraftPlugin({
     wasm: "figcraft-web-7c2672a1fabf0e32_bg.wasm.bin",
   },
   transformFiles(files) {
+    // Opaque guest frames cannot access localStorage. Adapt only the
+    // verified glue binding. The app's own preference codecs keep running.
+    const js = "figcraft-web-46858eec654a3805.js";
+    const glue = files.get(js).toString("utf8");
+    const binding = "const ret = getObject(arg0).localStorage;";
+    if (glue.split(binding).length !== 2)
+      throw new Error("Unexpected FigCraft storage binding.");
+    files.set(
+      js,
+      Buffer.from(
+        glue.replace(
+          binding,
+          `const kept = new Set(["figcraft.shortcuts","figcraft.followSpotlight","figcraft.timerMusic","figcraft.stickerRecents"]);
+    const ret = globalThis.workSystemCraft?.preferences && {
+      getItem(key){return kept.has(key)?globalThis.workSystemCraft.preferences.getItem(key):null},
+      setItem(key,value){if(kept.has(key))globalThis.workSystemCraft.preferences.setItem(key,value)},
+      removeItem(key){if(kept.has(key))globalThis.workSystemCraft.preferences.removeItem(key)}
+    };`,
+        ),
+      ),
+    );
     for (const name of files.keys())
       if (/^OFL-[\w-]+\.txt$/.test(name)) licenses[name] = name;
   },

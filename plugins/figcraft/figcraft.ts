@@ -5,6 +5,11 @@ import type {
   Json,
 } from "@work-system/craft-plugin-kit/types";
 import { z } from "zod";
+import { ext, fonts, type Host, ProjectAssets, specimen } from "./assets.ts";
+import { attachTools } from "./controls.ts";
+import { decode, handoffOutput } from "./output.ts";
+import { preferences } from "./preferences.ts";
+import { restCopy } from "./rest.ts";
 
 // The web loader in cmd/file/load.rs reads these formats. Foreign formats and
 // JSON (also used for REST imports) are not lossless document save targets.
@@ -21,6 +26,10 @@ export const formats: Record<string, CraftFormat> = {
   gif: {},
   webp: {},
   bmp: {},
+  ttf: {},
+  otf: {},
+  ttc: {},
+  otc: {},
 };
 
 const id = z.number().int().nonnegative();
@@ -81,6 +90,7 @@ const managed = z.object({
   id: z.string().regex(/^save-\d+$/),
   name: z.string(),
   saveAs: z.literal(false),
+  export: z.literal(false).optional(),
   bytes: z.instanceof(ArrayBuffer),
 });
 
@@ -88,11 +98,16 @@ type Session = {
   preview: boolean;
   source?: { id: number; name: string; original?: string };
   saving?: number;
+  assets?: ProjectAssets;
+  tools?: ReturnType<typeof attachTools>;
+  epoch: number;
 };
 const sessions = new WeakMap<CraftPage, Session>();
 // Each screen runs in its own document. The kit updates this flag when
 // permissions change, including after the linked file has already opened.
 let readOnly = false;
+let host: Host | undefined;
+let running: Session | undefined;
 let editableName: string | undefined;
 function session(page: CraftPage) {
   const current = sessions.get(page);
@@ -142,22 +157,24 @@ async function node(
     );
 }
 
-function decode(data: string) {
-  const binary = atob(data);
-  const bytes = new Uint8Array(binary.length);
-  for (let index = 0; index < binary.length; index++)
-    bytes[index] = binary.charCodeAt(index);
-  return bytes;
-}
 function archive(bytes: Uint8Array) {
   return bytes[0] === 80 && bytes[1] === 75 && bytes[2] === 3 && bytes[3] === 4;
 }
 
 // Only file.open reports dropped images and other repairs. Check the native
 // input with the engine, then close just this temporary, unattached tab.
-async function preflight(page: CraftPage, name: string, data: string) {
+async function preflight(
+  page: CraftPage,
+  name: string,
+  data: string,
+  restore: () => Promise<void>,
+) {
   const result = opened.parse(await page.execute("file.open", { name, data }));
-  await page.execute("file.close", { index: result.index, force: true });
+  try {
+    if (result.repairs?.length === 0 && !result.warnings) await restore();
+  } finally {
+    await page.execute("file.close", { index: result.index, force: true });
+  }
   if (!result.repairs || result.warnings)
     throw new Error(
       "This archive is an import. Open it under its original extension.",
@@ -179,18 +196,53 @@ export function isSourceSave(message: unknown, source: string) {
 
 async function open(page: CraftPage, name: string, data: string) {
   const current = session(page);
+  current.tools?.dispose();
+  current.tools = undefined;
+  current.assets = undefined;
   current.source = undefined;
   editableName = undefined;
-  const bytes = decode(data);
+  const epoch = ++current.epoch;
+  const io = typeof window !== "undefined" ? window.workSystemCraft : undefined;
+  const uri = io?.resourceUri;
+  const live = () => current.epoch === epoch && io?.resourceUri === uri;
+  const project =
+    io &&
+    !current.preview &&
+    uri?.startsWith("ws-file://") &&
+    !new URL(uri).searchParams.has("ref")
+      ? io
+      : undefined;
   let intact = false;
   if (name.toLowerCase().endsWith(".figcraft")) {
-    if (!archive(bytes)) throw new Error("Expected a native FigCraft archive.");
-    intact = await preflight(page, name, data);
+    if (!archive(decode(data.slice(0, 8))))
+      throw new Error("Expected a native FigCraft archive.");
+    intact = await preflight(page, name, data, async () => {
+      if (!project || !host) return;
+      const assets = new ProjectAssets(page, project, live);
+      try {
+        await assets.restore();
+        if (live()) current.assets = assets;
+      } catch {
+        project.notice(
+          "Couldn't restore project links. The embedded design is still available.",
+        );
+      }
+    });
+  } else if (ext(name) === "json" && project && host) {
+    try {
+      data = await restCopy(page, host, project, name, data, live);
+    } catch {
+      project.notice(
+        "Couldn’t load project sidecars. Opening the JSON file on its own.",
+      );
+    }
+  } else if (fonts.includes(ext(name))) {
+    data = await specimen(page, name, data);
   }
-  await bind(page, name, data, bytes);
+  if (!live()) throw new Error("The linked file changed.");
+  await bind(page, name, data, decode(data));
   if (intact && !current.preview) editableName = name;
 }
-
 async function bind(
   page: CraftPage,
   name: string,
@@ -225,6 +277,26 @@ async function bind(
       )
         throw new Error("Could not isolate the linked design.");
       current.source = { id: tab.id, name, original: data };
+      current.tools?.dispose();
+      const io =
+        typeof window !== "undefined" ? window.workSystemCraft : undefined;
+      const uri = io?.resourceUri;
+      const source = current.source;
+      if (
+        io &&
+        !current.preview &&
+        uri?.startsWith("ws-file://") &&
+        !new URL(uri).searchParams.has("ref")
+      ) {
+        current.tools = attachTools(
+          page,
+          io,
+          host,
+          source,
+          current.assets,
+          () => current.source === source && io.resourceUri === uri,
+        );
+      }
       if (current.preview) await page.execute("view.toggleUi", { on: true });
       await page.execute("view.zoomFit", {});
       return;
@@ -265,11 +337,16 @@ export const figcraft: CraftAdapter = {
   canSaveOpened(name) {
     return name === editableName;
   },
+  bindHost(connection) {
+    host = connection;
+  },
   readOnly(active) {
     readOnly = active;
+    running?.tools?.protect(active);
   },
   async ready(page, { preview }) {
-    const current: Session = { preview };
+    const current: Session = { preview, epoch: 0 };
+    running = current;
     sessions.set(page, current);
     if (preview) {
       // view.toggleUi hides the panels but leaves the web release's 40pt
@@ -287,6 +364,28 @@ export const figcraft: CraftAdapter = {
       "figcraft:save",
       (event) => {
         if (
+          event instanceof CustomEvent &&
+          !preview &&
+          current.source &&
+          typeof window !== "undefined" &&
+          window.workSystemCraft
+        ) {
+          // Explicit Save As and export messages belong to the shared kit.
+          if (event.detail?.saveAs === true || event.detail?.export === true)
+            return;
+          // Rendered images, ZIPs and other copies have no id in FigCraft.
+          if (
+            handoffOutput(
+              window.workSystemCraft,
+              event.detail,
+              current.source.name,
+            )
+          ) {
+            event.stopImmediatePropagation();
+            return;
+          }
+        }
+        if (
           !(event instanceof CustomEvent) ||
           !current.source ||
           current.source.name !== editableName ||
@@ -303,6 +402,14 @@ export const figcraft: CraftAdapter = {
       true,
     );
     await page.execute("pref.language", { language: "en" });
+    if (
+      !preview &&
+      typeof window !== "undefined" &&
+      window.workSystemCraft?.preferences
+    )
+      await preferences(page, window.workSystemCraft.preferences).catch(() =>
+        window.workSystemCraft.notice("Couldn't restore FigCraft preferences."),
+      );
   },
   async theme(page, theme) {
     await page.request("ui.set", { theme });

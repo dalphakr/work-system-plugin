@@ -69,6 +69,10 @@ export interface CraftAdapter {
   encode(page: CraftPage, format: string): Promise<string>;
   /** Block mutating gestures in engines without a reversible edit history. */
   readOnly?(active: boolean): void;
+  /** Local settings may change without modifying the photo itself. */
+  localEdits?(name: string): boolean;
+  /** An explicit Save can belong to a separate document. */
+  saveSeparate?(page: CraftPage): Promise<boolean | undefined>;
   /** A format may require an editable payload within this particular file. Only narrows host rights. */
   canSaveOpened?(name: string): boolean;
   /** Optional picker in an open project file, using the host's existing read grants. */
@@ -92,4 +96,22 @@ export interface CraftAdapter {
   missing(page: CraftPage, places: Json[]): Promise<boolean[]>;
   /** What the screen shows, for the Agent (07 AG-05). */
   context(page: CraftPage, name: string): Promise<CraftContext | null>;
+}
+export interface CraftWorkspace {
+  readonly resourceUri?: string;
+  exportFile(
+    name: string,
+    bytes: Blob | ArrayBuffer | Uint8Array,
+  ): Promise<boolean>;
+  remember(key: string, value: unknown): Promise<void>;
+  recall<T = unknown>(key: string): Promise<T | null>;
+  readonly preferences: Storage;
+  projectFile(uri: string): Promise<File>;
+  notice(message: string): void;
+  desktop(): Promise<boolean>;
+}
+declare global {
+  interface Window {
+    workSystemCraft: CraftWorkspace;
+  }
 }

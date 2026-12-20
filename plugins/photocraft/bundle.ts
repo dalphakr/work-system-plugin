@@ -1,4 +1,45 @@
 import { z } from "zod";
+import type { Embedded } from "./workspace.ts";
+
+const smartSource = z.object({
+  id: z.number().int(),
+  content: z.object({
+    kind: z.literal("smart"),
+    source: z.object({
+      kind: z.literal("embedded"),
+      file_name: z.string(),
+      blob: z.string(),
+    }),
+  }),
+});
+function embeddedImages(layers: unknown[]) {
+  const stack = layers.slice();
+  const images: Embedded[] = [];
+  while (stack.length) {
+    const layer = stack.pop();
+    if (!layer || typeof layer !== "object" || !("content" in layer)) continue;
+    const content = layer.content;
+    if (!content || typeof content !== "object" || !("kind" in content))
+      continue;
+    if (
+      content.kind === "group" &&
+      "children" in content &&
+      Array.isArray(content.children)
+    ) {
+      for (const child of content.children) stack.push(child);
+    }
+    if (content?.kind !== "smart") continue;
+    const item = smartSource.safeParse(layer);
+    if (item.success) {
+      const {
+        id,
+        content: { source },
+      } = item.data;
+      images.push({ id, name: source.file_name, blob: source.blob });
+    }
+  }
+  return images;
+}
 
 const documentInfo = z.object({
   name: z.string(),
@@ -96,7 +137,9 @@ export function bundle(bytes: Uint8Array) {
     checksum(data) === u32(header + 16) && u32(local + 14) === u32(header + 16),
   );
   const manifest = decoder.decode(data);
-  const info = documentInfo.parse(JSON.parse(manifest).document);
+  const record = JSON.parse(manifest);
+  const info = documentInfo.parse(record.document);
+  const embedded = embeddedImages(record.document.layers);
   // The pinned writer places document.id and document.name before any children.
   const field =
     /"document"\s*:\s*\{\s*"id"\s*:\s*(\d+)\s*,\s*"name"\s*:\s*("(?:[^"\\]|\\.)*")/.exec(
@@ -146,5 +189,5 @@ export function bundle(bytes: Uint8Array) {
   function equivalent(other: string) {
     return comparable(manifest) === comparable(other);
   }
-  return { id: field[1], info, manifest, rename, equivalent };
+  return { id: field[1], info, embedded, manifest, rename, equivalent };
 }

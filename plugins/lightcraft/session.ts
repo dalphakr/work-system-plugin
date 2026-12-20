@@ -1,8 +1,18 @@
 import type { CraftPage } from "@work-system/craft-plugin-kit/types";
 import { z } from "zod";
+import { CatalogState, projectLink } from "./catalog.ts";
+import { allowExport, notice } from "./output.ts";
 import { canvas, publish } from "./page-events.ts";
+import { Preferences } from "./preferences.ts";
+import type { ListedPhoto, PhotoHost } from "./project-photos.ts";
 import { changedSettings, type Recipes, type Settings } from "./recipes.ts";
-import { photoTools, recipeTools, resetView, setProtected } from "./tools.ts";
+import {
+  libraryTools,
+  photoTools,
+  recipeTools,
+  resetView,
+  setProtected,
+} from "./tools.ts";
 
 export function decode(text: string) {
   const data = atob(text);
@@ -95,6 +105,10 @@ export class LightSession {
   name = "";
   recipes?: Recipes;
   index = 0;
+  document = 0;
+  private catalog?: CatalogState;
+  private preferences?: Preferences;
+  private switching = false;
   private sample?: Photo;
   private onSelect?: (index: number) => void;
   private readonly references = new Map<number, Reference>();
@@ -109,8 +123,14 @@ export class LightSession {
   constructor(
     readonly page: CraftPage,
     readonly preview: boolean,
+    readonly host: PhotoHost | undefined,
+    readonly types: readonly string[],
     readonly choosePhoto?: () => void,
   ) {}
+
+  get local() {
+    return !!this.catalog && !this.protectedView;
+  }
 
   get id() {
     return this.references.get(this.index)?.id ?? this.photo?.id;
@@ -130,6 +150,17 @@ export class LightSession {
       page.execute("map.tileSource", { offline: true }),
     ]);
     stats.parse(runtime);
+    if (!this.preview && this.host && window.workSystemCraft?.preferences) {
+      this.preferences = new Preferences(
+        page,
+        window.workSystemCraft.preferences,
+      );
+      try {
+        await this.preferences.load();
+      } catch {
+        notice("Some local preferences couldn't be restored.");
+      }
+    }
     this.sample = demo.find(
       (row) => row.path === null && !row.edited && row.id === 1,
     );
@@ -146,26 +177,54 @@ export class LightSession {
     };
     for (const type of ["pointerup", "pointercancel", "blur"])
       window.addEventListener(type, finish, true);
-    for (const type of ["keyup", "input", "drop", "paste", "lightcraft-edit"])
+    window.addEventListener("pagehide", () => void this.saveLocal());
+    for (const type of [
+      "keyup",
+      "input",
+      "drop",
+      "paste",
+      "wheel",
+      "lightcraft-edit",
+    ])
       window.addEventListener(type, () => this.changed(), true);
   }
 
   protect(active: boolean) {
-    this.protectedView = active || this.preview || !this.recipes;
+    this.protectedView =
+      active || this.preview || !(this.recipes || this.catalog);
+    allowExport(this.name, !this.opening && !this.protectedView);
     setProtected(this.protectedView);
   }
 
   private changed() {
-    if (!this.recipes || this.opening || this.protectedView) return;
+    if (this.opening || this.protectedView || this.switching) return;
     clearTimeout(this.timer);
-    this.timer = setTimeout(
-      () => void this.inspect().catch(() => this.report(true)),
-      120,
-    );
+    this.timer = setTimeout(() => {
+      if (this.recipes) void this.inspect().catch(() => this.report(true));
+      void this.saveLocal();
+    }, 120);
+  }
+
+  async saveLocal() {
+    if (!this.local || this.opening || this.switching) return false;
+    const selected = this.recipes?.items[this.index]?.id;
+    const save = this.catalog?.persist(selected);
+    try {
+      await this.preferences?.capture();
+    } catch {
+      notice("Couldn't save local import and display preferences.");
+    }
+    return (await save) ?? false;
   }
 
   private report(dirty: boolean) {
-    if (this.lastDirty === dirty || this.protectedView || this.opening) return;
+    if (
+      !this.recipes ||
+      this.lastDirty === dirty ||
+      this.protectedView ||
+      this.opening
+    )
+      return;
     this.lastDirty = dirty;
     publish("dirty", { dirty });
   }
@@ -173,7 +232,11 @@ export class LightSession {
   // The ephemeral library starts with 24 procedural demo photos. Keep one
   // neutral reference only for recipes. No delete command can reach a disk.
   async open(name: string, bytes: Uint8Array, recipes?: Recipes) {
+    ++this.document;
     this.opening = true;
+    allowExport(name, false);
+    this.catalog?.dispose();
+    this.catalog = undefined;
     clearTimeout(this.timer);
     this.lastDirty = false;
     this.saved = "";
@@ -190,6 +253,18 @@ export class LightSession {
         await page.execute("view.back");
         this.fullscreen = false;
       }
+      const io = window.workSystemCraft;
+      if (
+        this.host &&
+        !this.preview &&
+        typeof io?.remember === "function" &&
+        typeof io?.recall === "function" &&
+        io.resourceUri?.startsWith("ws-file://") &&
+        !io.resourceUri.includes("?")
+      ) {
+        this.catalog = new CatalogState(page, io);
+        await this.catalog.load();
+      }
       const existing = await photos(page);
       const keep = recipes ? this.sample?.id : undefined;
       const ids = existing
@@ -201,22 +276,44 @@ export class LightSession {
           page.execute("photo.deletePermanently", { ids }),
         ]);
       }
+      // These albums belong exclusively to the ephemeral in-frame library.
+      const albums = z
+        .array(z.object({ id: z.number() }))
+        .parse(await page.execute("albums.list"));
+      if (albums.length)
+        await page.execute("album.delete", { ids: albums.map((a) => a.id) });
+      if (!recipes) this.photo = await importPhoto(page, name, bytes);
+      if (this.catalog && this.host) {
+        await this.catalog.reconnect(
+          this.host,
+          this.types,
+          this.photo,
+          (name, data) => importPhoto(page, name, data),
+        );
+      }
       if (recipes) {
         if (!this.sample || !existing.some((row) => row.id === keep))
           throw new Error(
             "Reopen this preset in its own tab to load the reference photo.",
           );
-        await this.choose(0, this.sample.id);
-        if (!this.preview)
+        const index = recipes.items.findIndex(
+          (item) => item.id === this.catalog?.selected,
+        );
+        const selected = Math.max(0, index);
+        await this.choose(selected);
+        if (!this.preview) {
           this.onSelect = recipeTools(
+            page,
             recipes.items,
             (i) => this.choose(i),
             this.choosePhoto,
           );
-      } else {
-        this.photo = await importPhoto(page, name, bytes);
-        await focus(page, this.photo.id);
-        if (!this.preview) photoTools(this.photo, page);
+          this.onSelect(selected);
+        }
+      } else if (this.photo) {
+        await focus(page, this.catalog?.active ?? this.photo.id);
+        if (this.catalog) libraryTools(this.photo, page, this.choosePhoto);
+        else if (!this.preview) photoTools(this.photo, page);
       }
       // The startup dialog opens during the first *drawn* UI pass, which
       // can follow the command inbox. Dismiss it after import, not at ready.
@@ -224,7 +321,7 @@ export class LightSession {
         page.execute("view.back"),
         page.execute("view.detail"),
       ]);
-      if (this.preview || !recipes) {
+      if (this.preview || (!recipes && !this.catalog)) {
         await page.execute("view.fullScreenPreview");
         this.fullscreen = true;
       }
@@ -234,21 +331,35 @@ export class LightSession {
     }
   }
 
-  async applyPhoto(name: string, bytes: Uint8Array) {
-    if (!this.recipes || this.protectedView || this.opening)
+  async applyPhoto(item: ListedPhoto, bytes: Uint8Array) {
+    if (this.protectedView || this.opening || this.switching)
       throw new Error("File is read-only.");
-    const doc = this.recipes;
+    const doc = this.document;
     const old = this.id;
+    this.switching = true;
     try {
-      const row = await importPhoto(this.page, name, bytes);
-      if (this.recipes !== doc || this.protectedView)
-        throw new Error("File changed.");
-      await this.choose(this.index, row.id);
+      const link = projectLink(item);
+      let id = this.catalog?.find(link.uri);
+      if (id === undefined) {
+        const row = await importPhoto(this.page, item.name, bytes);
+        if (this.document !== doc || this.protectedView)
+          throw new Error("File changed.");
+        await this.catalog?.attach(row, link);
+        id = row.id;
+      }
+      if (this.recipes) {
+        await this.choose(this.index, id);
+        const preset = this.recipes.items[this.index];
+        if (preset) this.catalog?.bind(preset.id, link.uri);
+      } else await focus(this.page, id);
     } catch (error) {
-      if (old !== undefined && this.recipes === doc)
+      if (old !== undefined && this.document === doc)
         await focus(this.page, old);
       throw error;
+    } finally {
+      this.switching = false;
     }
+    await this.saveLocal();
   }
 
   async choose(index: number, reference?: number) {
@@ -260,7 +371,8 @@ export class LightSession {
       await focus(page, previous.id);
     } else {
       const original = previous ? await this.value(previous) : item.settings;
-      const master = reference ?? this.sample.id;
+      const master =
+        reference ?? this.catalog?.reference(item.id) ?? this.sample.id;
       await page.execute("library.select", { ids: [master], active: master });
       const {
         ids: [id],
@@ -283,6 +395,7 @@ export class LightSession {
     }
     this.index = index;
     this.onSelect?.(index);
+    this.changed();
   }
 
   private async value(ref: Reference) {
@@ -307,7 +420,11 @@ export class LightSession {
     this.report(token !== this.saved);
     // The browser exposes the last Undo label but not the stack depth.
     // Read-only gestures are blocked before the editor receives them.
-    return { token, undo: 0, busy: this.dragging || this.opening };
+    return {
+      token,
+      undo: 0,
+      busy: this.dragging || this.opening || this.switching,
+    };
   }
 
   async save() {
@@ -318,6 +435,7 @@ export class LightSession {
     if (this.recipes !== doc || this.opening || this.protectedView)
       throw new Error("The linked file changed.");
     const bytes = doc.serialize(values);
+    void this.saveLocal();
     this.saved = token;
     publish("save", { name: this.name, bytes: bytes.buffer });
     this.report(false);

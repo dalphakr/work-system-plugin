@@ -4,6 +4,7 @@ import type {
   Json,
 } from "@work-system/craft-plugin-kit/types";
 import { z } from "zod";
+import { importingMedia } from "./media.ts";
 import { bindProject, linkedProject, open, save, summary } from "./project.ts";
 
 const id = z.number().int().nonnegative();
@@ -162,17 +163,19 @@ export const filmcraft: CraftAdapter = {
     return {
       token: JSON.stringify([path, revision, undo.length, redo.length]),
       undo: undo.length,
-      busy: [
-        dialog,
-        ui.clip_dialog,
-        ui.extras.dialog,
-        ui.color_dialog,
-        ui.gfx_edit,
-        ui.settings,
-        ui.project_panel.dialog,
-        ui.project_panel.rename,
-        ui.script.edit_line,
-      ].some((v) => v != null),
+      busy:
+        !!importingMedia() ||
+        [
+          dialog,
+          ui.clip_dialog,
+          ui.extras.dialog,
+          ui.color_dialog,
+          ui.gfx_edit,
+          ui.settings,
+          ui.project_panel.dialog,
+          ui.project_panel.rename,
+          ui.script.edit_line,
+        ].some((v) => v != null),
     };
   },
   async undo(page) {

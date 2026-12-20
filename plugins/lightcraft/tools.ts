@@ -1,4 +1,11 @@
 import type { CraftPage } from "@work-system/craft-plugin-kit/types";
+import {
+  type Extension,
+  exportFormats,
+  exportImage,
+  exportPreference,
+  notice,
+} from "./output.ts";
 import { canvas } from "./page-events.ts";
 import type { Recipe } from "./recipes.ts";
 import type { Photo } from "./session.ts";
@@ -18,12 +25,79 @@ export function resetView() {
   bar().replaceChildren();
   document.getElementById("lightcraft-pan")?.remove();
   for (const box of document.querySelectorAll<HTMLDialogElement>(
-    ".lightcraft-export, .lightcraft-photos",
+    ".lightcraft-photos",
   ))
     box.close();
 }
 
+function outputTools(
+  page: CraftPage,
+  reference: (() => void) | undefined,
+  recipe: boolean,
+) {
+  const actions = document.createElement("div");
+  const pick = document.createElement("button");
+  pick.textContent = recipe ? "Choose photo" : "Add photo";
+  pick.onclick = () => reference?.();
+  if (reference) actions.append(pick);
+  if (typeof window.workSystemCraft?.exportFile === "function") {
+    const format = document.createElement("select");
+    format.ariaLabel = "Export format";
+    for (const [ext, title] of Object.entries(exportFormats))
+      format.add(new Option(title, ext));
+    format.value = exportPreference(window.workSystemCraft);
+    format.onchange = () => {
+      try {
+        window.workSystemCraft.preferences.setItem(
+          "lightcraft.export",
+          format.value,
+        );
+      } catch {
+        notice("Couldn't remember the selected export format.");
+      }
+    };
+    const button = document.createElement("button");
+    button.textContent = "Export image";
+    button.title =
+      "Save a separate image of the selected photo without source metadata";
+    button.onclick = async () => {
+      button.disabled = true;
+      try {
+        await exportImage(page, format.value as Extension);
+      } catch (error) {
+        notice(error instanceof Error ? error.message : String(error));
+      } finally {
+        button.disabled = false;
+      }
+    };
+    actions.append(format, button);
+  }
+  return { actions, pick };
+}
+
+export function libraryTools(
+  photo: Photo,
+  page: CraftPage,
+  reference: (() => void) | undefined,
+) {
+  const info = document.createElement("span");
+  info.role = "status";
+  info.textContent =
+    "Adjustments and library links are saved locally. Originals stay unchanged.";
+  const file = document.createElement("span");
+  file.textContent = [
+    photo.format,
+    `${photo.width} × ${photo.height}`,
+    photo.previewOnly ? "Embedded preview" : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const { actions } = outputTools(page, reference, false);
+  bar().replaceChildren(file, info, actions);
+}
+
 export function recipeTools(
+  page: CraftPage,
   items: Recipe[],
   choose: (index: number) => Promise<void>,
   reference: (() => void) | undefined,
@@ -38,13 +112,11 @@ export function recipeTools(
   title.textContent = list.options[0]?.text ?? "";
   const info = document.createElement("span");
   info.role = "status";
-  const change = document.createElement("button");
-  change.textContent = "Choose photo";
-  change.title = "Choose a project photo to preview these settings.";
-  const actions = document.createElement("div");
-  if (reference) actions.append(change);
+  const { actions, pick: change } = outputTools(page, reference, true);
   const message = reference
-    ? "Only develop settings are saved. The photo is a temporary reference."
+    ? typeof window.workSystemCraft?.remember === "function"
+      ? "Develop settings save to this file. Project photo links stay local."
+      : "Only develop settings are saved. Reference photos stay in this tab."
     : "Project photos are unavailable. Using a sample photo.";
   info.textContent = message;
   let selected = 0;
@@ -62,7 +134,6 @@ export function recipeTools(
     }
   }
   list.onchange = () => void run(() => choose(list.selectedIndex));
-  change.onclick = () => reference?.();
   tools.replaceChildren(items.length > 1 ? list : title, info, actions);
   return (index: number) => {
     list.selectedIndex = selected = index;

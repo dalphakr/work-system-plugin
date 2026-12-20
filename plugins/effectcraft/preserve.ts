@@ -65,6 +65,15 @@ function compare(original: unknown, encoded: unknown, root = false) {
         (key === "render_queue" && Array.isArray(value) && !value.length))
     )
       continue;
+    // The engine computes availability on this device. A revoked media
+    // grant must not prevent access to Replace Footage.
+    if (
+      key === "missing" &&
+      typeof value === "boolean" &&
+      typeof Reflect.get(encoded, key) === "boolean" &&
+      Object.hasOwn(original, "path")
+    )
+      continue;
     if (!Object.hasOwn(encoded, key))
       throw Error(
         `This version of EffectCraft would drop the field “${key.slice(0, 64)}”.`,

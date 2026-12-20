@@ -1,63 +1,44 @@
-# Work System plugins
+# Work System Plugins
 
-Edit documents, design files, photos, video projects and drawings in [Work System](https://github.com/dalphakr/work-system). Each plugin packages a versioned [ArtCraft](https://github.com/storytold/artcraft) application engine with a Work System file adapter. Install only the editors you need.
+A community collection of installable plugins for [Work System](https://github.com/dalphakr/work-system). Find a tool for your workspace or publish one for other teams to use.
 
-[Browse releases](https://github.com/dalphakr/work-system-plugin/releases/latest) · [Plugin directory](https://github.com/dalphakr/work-system-plugin/releases/latest/download/catalog.json) · [Verify downloads](https://github.com/dalphakr/work-system-plugin/releases/latest/download/SHA256SUMS)
+[Browse the collection](plugins/README.md) · [Download packages](https://github.com/dalphakr/work-system-plugin/releases/latest) · [Contribute a plugin](CONTRIBUTING.md) · [Report an issue](https://github.com/dalphakr/work-system-plugin/issues)
 
-![GridCraft editing a budget workbook in a Work System project](docs/gridcraft.png)
+## Install a plugin
 
-## Install
+1. Open **Custom Apps → Browse plugins** in Work System. Search by name or extension, or choose a category.
+2. Click **Install** to review the plugin. Check what it opens, which screens it adds and which Agent skills it includes.
+3. Select **Add** to make it available to your workspace. Open it from Custom Apps or from a supported project file. Use **Open with** when more than one app handles a format.
 
-1. In a Work System version with the plugin directory, open **Custom Apps → Browse plugins**. Search for a name or a file type such as `.xlsx`.
-2. Select **Install**. Review the version, file types, entry points and skills. **Add** installs it for the workspace.
-3. Open a file from its project or select the plugin in Custom Apps. Use **Open with** to try another editor for a shared extension, such as PDF. Installing a plugin keeps existing file associations.
+<img src="docs/directory.png" alt="Work System’s Browse plugins dialog with name and file type search, categories and package sizes" width="560">
 
-For a manual install, download the ZIP for one editor below. Choose **Custom Apps → + → Add plugin… → Package**. Select the ZIP without unpacking it, then review and add it. GitHub's source code archive is for developers. For offline workspaces, transfer the ZIP to the client and use the same Package flow.
+**Manual installation** · On a compatible host, download the individual plugin ZIP from [Releases](https://github.com/dalphakr/work-system-plugin/releases/latest). Go to **Custom Apps → + → Add plugin… → Package**, select the unopened ZIP and review it. The GitHub source archives contain the repository. For an existing installation, open **Plugin details → Releases → Upload new version**, review the replacement and click **Update**.
 
-The host must support WebAssembly in plugin screens. If your host predates this support, update Work System before installing. These plugins run in the application's isolated screen environment. Browser features, available GPU backends and fonts can affect individual formats.
+**Compatibility** · The in-app directory requires a Work System build with [directory support](https://github.com/dalphakr/work-system/pull/13). For project exports, linked media and desktop handoff, use a host with [file workspace support](https://github.com/dalphakr/work-system/pull/14). Work System 0.1.1677 predates both features. Check each plugin’s README for operating system and graphics requirements. Updates are opt-in.
 
-<img src="docs/directory.png" alt="Browse downloadable editors by name, category or file type" width="560">
+## Plugin directory
 
-## Editors
+[Explore all plugins](plugins/README.md) or [browse the source folders](plugins/). Each plugin has its own installation steps, examples, supported actions and known limitations. The in-app directory reflects the latest published release. The default branch may contain changes that are still under review.
 
-| Plugin and download | What you can edit in place | Import and review notes |
-| --- | --- | --- |
-| [GridCraft](https://github.com/dalphakr/work-system-plugin/releases/latest/download/gridcraft.zip) | Excel workbooks and templates, including `.xlsx`, `.xlsm`, `.xltx`, `.xltm`, CSV and TSV | Formulas, sheets and cell comments. Older Excel, XLSB, ODS and SYLK open for inspection. Delimited files retain a single sheet. |
-| [WordCraft](https://github.com/dalphakr/work-system-plugin/releases/latest/download/wordcraft.zip) | DOCX, DOCM, DOTX, DOTM, ODT, OTT, FODT and RTF | Review legacy DOC and DOT files read-only. |
-| [DeckCraft](https://github.com/dalphakr/work-system-plugin/releases/latest/download/deckcraft.zip) | `.deckcraft`, PPTX, POTX and PPSX | Edit and present slides. Repaired imports stay read-only. |
-| [PdfCraft](https://github.com/dalphakr/work-system-plugin/releases/latest/download/pdfcraft.zip) | PDF | Search, annotate, rearrange pages and run local OCR. Choose PdfCraft in Open with if the built-in PDF viewer is the default. |
-| [FigCraft](https://github.com/dalphakr/work-system-plugin/releases/latest/download/figcraft.zip) | Native `.figcraft` designs and boards | Review designs and prototypes. Imported FIG, JAM, XD and SVG files are read-only. |
-| [VectorCraft](https://github.com/dalphakr/work-system-plugin/releases/latest/download/vectorcraft.zip) | `.vectorcraft`, `.drawcraft` | AI and EPS editing requires a restored VectorCraft payload and a safe single-file save. Other imports are read-only. |
-| [PhotoCraft](https://github.com/dalphakr/work-system-plugin/releases/latest/download/photocraft.zip) | Layered `.pcraft` documents | Inspect photos, graphics and supported camera files. Keep original imports intact. |
-| [LightCraft](https://github.com/dalphakr/work-system-plugin/releases/latest/download/lightcraft.zip) | `.lcpreset` presets and compatible XMP development settings | View photos and camera RAW files. Development changes belong in the settings file. |
-| [FilmCraft](https://github.com/dalphakr/work-system-plugin/releases/latest/download/filmcraft.zip) | `.fcproj` video projects | Work with timelines, titles, effects and sound. Source media remains separate from the project. |
-| [EffectCraft](https://github.com/dalphakr/work-system-plugin/releases/latest/download/effectcraft.zip) | `.ecproj` and `.ecprojx` compositions | Animate layers and composite effects. Imported exchange files stay read-only. |
-| [CADCraft](https://github.com/dalphakr/work-system-plugin/releases/latest/download/cadcraft.zip) | Supported DXF drawings from AutoCAD 2000 through 2018 | View and edit 2D geometry. Unsupported or lossy round trips stay read-only. |
+| What you want to do | Where to start |
+| --- | --- |
+| Open a tool in the sidebar | Look for a **Global** screen. |
+| Use an interactive tool in a conversation | Look for a **Thread** screen. |
+| Work with project files | Check the plugin’s **File** and **Preview** screens, supported extensions and write conditions. |
+| Let an Agent use the tool | Review the included **Skills**, their dependencies and any external services they call. |
 
-All entries use the host's project list, document tabs and read-only previews. The active file, revision and current access rights determine where changes can be written. A plugin can limit editing further if a particular import would lose data. Opening an attachment or a historical revision never grants project write access.
+## Share a plugin
 
-## Working with files
+A team dashboard, a diagram viewer and an interactive planning board can all live here. You can start with a standalone screen, add support for a file format or include skills that help an Agent work with your tool. Choose your own implementation and build tools.
 
-In a writable project, edits are saved to the linked file after a short pause. If another editor changes it first, review the conflict before replacing either copy. A comment points to a location understood by that editor, such as a sheet and range, a slide or a page. Anchor precision varies between engines. Agent context and each plugin's skill are scoped to the selected document and the host's existing permissions.
+Start with the [minimal package example](docs/catalog.md#start-with-a-small-screen). For editors, see [working with project files](docs/file-workspace.md). Read the [Work System plugin guide](https://work-system.dalpha.so/docs/plugins/build/) and [contribution checklist](CONTRIBUTING.md). Add a folder under [plugins/](plugins/), document your plugin and open a pull request. Maintainers review the source and package before including it in a release. The current directory accepts screen packages without a server executable. Project, ZIP and remote server connections still use the host’s existing installation flows.
 
-The application engines are bundled locally. Agent CLI launchers may need network access on first use to fetch their pinned, digest-checked binaries. The host owns file management, shortcuts and permissions. Native desktop services, operating-system dialogs, external workers, linked assets and exports to separate files depend on each adapter. An extension in the directory indicates a handler, not a guarantee of lossless editing of every document. Keep backups of high-value originals.
+## Releases and trust
 
-![A spreadsheet attached to a thread, with a read-only inline preview](docs/thread.png)
+The [latest catalog](https://github.com/dalphakr/work-system-plugin/releases/latest/download/catalog.json) pairs plugin versions with their ZIP sizes and SHA-256 digests. Work System checks downloads against this list. For a manual download, compare the ZIP with [SHA256SUMS](https://github.com/dalphakr/work-system-plugin/releases/latest/download/SHA256SUMS). See [the release process](docs/release.md) for publication details.
 
-## Build and extend
+Keep credentials, private workspace content and personal files out of issues and pull requests. Report suspected security issues through the [Work System security policy](https://github.com/dalphakr/work-system/security/policy).
 
-Use Node.js 22.24 or a compatible newer version, pnpm 12.23.0, Git and `zip`. From the repository root run
+## License
 
-```sh
-node scripts/bootstrap.mjs
-pnpm run check
-pnpm run build
-```
-
-Setup checks out only the required Work System packages at a pinned revision into `.work-system` and applies the project file list patch there. It leaves existing app checkouts untouched. Each engine download is pinned to a release and verified before packaging. Build a single plugin with `pnpm --filter @work-system/gridcraft-screen run pack`. The complete build writes eleven ZIPs, `catalog.json` and `SHA256SUMS` under `artifacts/`.
-
-Read [the adapter guide](docs/adapter-guide.md) and the [shared kit](plugins/craft-kit) to port another application. The [release process](docs/release.md) explains how the in-app list is published.
-
-## Licensing
-
-Work System code is available under [ELv2](LICENSE). Each upstream engine, asset and dependency retains its own license. See [NOTICE](NOTICE), [third-party notices](THIRD_PARTY_NOTICES.md) and the license files inside each plugin package.
+The [repository license](LICENSE) and [notice](NOTICE) cover Work System's own code. Check each plugin's README and included license files for terms that apply to that package and its dependencies. See [third-party notices](THIRD_PARTY_NOTICES.md).

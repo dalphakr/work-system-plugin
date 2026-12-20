@@ -10,6 +10,23 @@ import {
   isBinaryDxf,
   saveRefusal,
 } from "./cadcraft.ts";
+import {
+  base64Text,
+  fontSample,
+  fromBase64,
+  isFont,
+  sampleLines,
+} from "./fonts.ts";
+import { outputName } from "./outputs.ts";
+import { parse, pick } from "./preferences.ts";
+import {
+  describeMissing,
+  folderOf,
+  pickFont,
+  placeOf,
+  placeOfUri,
+  shxKey,
+} from "./references.ts";
 
 const base64 = (text) => Buffer.from(text, "latin1").toString("base64");
 const ascii = (version) =>
@@ -141,4 +158,144 @@ test("a read-only drawing keeps the keys that only look", () => {
   for (const k of ["v", "x", "z"])
     assert.equal(editsOnKey(key(k, { metaKey: true })), true, k);
   assert.equal(editsOnKey(key("a", { isComposing: true })), true);
+});
+
+test("an output keeps CADCraft's file name and never a path", () => {
+  assert.equal(outputName("plan-Model.pdf"), "plan-Model.pdf");
+  assert.equal(outputName("C:\\work\\part.dxf"), "part.dxf");
+  assert.equal(outputName("/tmp/sheet A.png"), "sheet A.png");
+  for (const bad of ["", "..", "dir/", "a\u0007b.dxf", "x".repeat(256)])
+    assert.equal(outputName(bad), null, JSON.stringify(bad));
+});
+
+test("SHX names are looked up as CADCraft looks them up", () => {
+  assert.equal(shxKey("romans.shx"), "romans.shx");
+  assert.equal(shxKey("ROMANS"), "romans.shx");
+  assert.equal(shxKey("C:\\Fonts\\GBCBIG.SHX"), "gbcbig.shx");
+  assert.equal(shxKey("txt"), "txt.shx");
+  for (const other of ["arial.ttf", "CADCraft Stroke", "", null, ".shx"])
+    assert.equal(shxKey(other), null, String(other));
+});
+
+test("a font is read from the drawing's folder, else its only copy in the project", () => {
+  const file = (project, path) => ({
+    path,
+    name: path.split("/").at(-1),
+    resourceUri: `ws-file://${project}/${path.split("/").map(encodeURIComponent).join("/")}`,
+  });
+  const drawing = placeOfUri("ws-file://p1/plans/floor%20one.dxf");
+  assert.deepEqual(drawing, { project: "p1", path: "plans/floor one.dxf" });
+  const beside = file("p1", "plans/RomanS.shx");
+  const elsewhere = file("p1", "fonts/romans.shx");
+  const other = file("p2", "plans/romans.shx");
+  assert.equal(
+    pickFont("romans.shx", drawing, [elsewhere, beside, other]),
+    beside,
+  );
+  assert.equal(pickFont("romans.shx", drawing, [elsewhere, other]), elsewhere);
+  // Two copies elsewhere in the project: which one would be a guess.
+  assert.equal(
+    pickFont("romans.shx", drawing, [elsewhere, file("p1", "lib/romans.shx")]),
+    null,
+  );
+  // Another project's font is never read.
+  assert.equal(pickFont("romans.shx", drawing, [other]), null);
+  assert.equal(folderOf("floor.dxf"), "");
+  for (const bad of [
+    undefined,
+    "",
+    "https://p1/a.dxf",
+    "ws-file://p1/%E0%A4%A.dxf",
+  ])
+    assert.equal(placeOfUri(bad), null, String(bad));
+});
+
+test("without the file's URI its place is its name, or the place remembered with it", () => {
+  const a = {
+    path: "a/plan.dxf",
+    name: "plan.dxf",
+    resourceUri: "ws-file://p1/a/plan.dxf",
+  };
+  const b = {
+    path: "plan.dxf",
+    name: "plan.dxf",
+    resourceUri: "ws-file://p2/plan.dxf",
+  };
+  assert.deepEqual(placeOf("plan.dxf", [a], null), {
+    project: "p1",
+    path: "a/plan.dxf",
+  });
+  assert.equal(placeOf("plan.dxf", [a, b], null), null);
+  assert.deepEqual(
+    placeOf("plan.dxf", [a, b], { project: "p2", path: "plan.dxf" }),
+    { project: "p2", path: "plan.dxf" },
+  );
+  // A remembered place no longer listed is not used.
+  assert.equal(
+    placeOf("plan.dxf", [a, b], { project: "p3", path: "plan.dxf" }),
+    null,
+  );
+});
+
+test("the member's settings leave out the drawing, the host's and desktop paths", () => {
+  const kept = pick(
+    {
+      showToolbar: false,
+      historyLines: 6,
+      docking: { hidden: [] },
+      theme: "dark",
+      interfaceLanguage: "uk",
+      showFileTabs: true,
+      recentFiles: ["/Users/a/b.dxf"],
+      lastLispDir: "/Users/a",
+      dialog: "options",
+    },
+    {
+      PICKBOX: 7,
+      OSMODE: 4133,
+      GRIDUNIT: [1, 1],
+      SNAPUNIT: [1, 1],
+      SAVEFILEPATH: "/tmp",
+      SAVETIME: 10,
+      QNEWTEMPLATE: "/a.dwt",
+      modelBackground: "#202830",
+      theme: "dark",
+      checkUpdatesAtStart: true,
+    },
+  );
+  assert.deepEqual(kept, {
+    version: 1,
+    ui: { docking: { hidden: [] }, historyLines: 6, showToolbar: false },
+    options: { OSMODE: 4133, PICKBOX: 7, modelBackground: "#202830" },
+  });
+  assert.deepEqual(parse(JSON.stringify(kept)), kept);
+  for (const bad of [null, "", "{", '{"version":2,"ui":{},"options":{}}'])
+    assert.equal(parse(bad), null, String(bad));
+});
+
+test("the member hears which references the screen couldn't load", () => {
+  const none = { linked: ["qa.shx"], missing: [], xrefs: [], images: [] };
+  assert.equal(describeMissing(none), "");
+  const text = describeMissing({
+    linked: [],
+    missing: ["romans.shx"],
+    xrefs: [{ name: "part", path: "part.dxf", status: "Not Found" }],
+    images: [{ name: "logo", path: "logo.png", status: "Not Found" }],
+  });
+  assert.match(text, /romans\.shx/);
+  assert.match(text, /part\.dxf, logo\.png aren't shown/);
+});
+
+test("an SHX font opens as a sample drawing whose text uses it", () => {
+  assert.ok(isFont("Fonts/RomanS.SHX"));
+  assert.ok(!isFont("plan.dxf"));
+  const dxf = fontSample("RomanS.SHX");
+  assert.match(dxf, /\r\n {2}2\r\nSHX\r\n[\s\S]*\r\n {2}3\r\nromans\.shx\r\n/);
+  for (const line of sampleLines)
+    assert.ok(dxf.includes(`\r\n${line}\r\n`), line);
+  assert.equal(dxf.match(/\r\nTEXT\r\n/g).length, sampleLines.length + 1);
+  assert.ok(dxf.endsWith("  0\r\nEOF\r\n"));
+  assert.throws(() => fontSample("arial.ttf"));
+  assert.equal(Buffer.from(base64Text("ü"), "base64").toString("utf8"), "ü");
+  assert.deepEqual([...new Uint8Array(fromBase64("AAH/"))], [0, 1, 255]);
 });

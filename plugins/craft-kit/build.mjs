@@ -1,6 +1,16 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import {
+  cp,
+  lstat,
+  mkdir,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -114,7 +124,12 @@ async function bundle(root, entry, alias) {
       },
       dedupe: ["react", "react-dom", "zod"],
     },
-    define: { "process.env.NODE_ENV": JSON.stringify("production") },
+    define: {
+      "process.env.NODE_ENV": JSON.stringify("production"),
+      "import.meta.env.WS_PLUGIN_VERSION": JSON.stringify(
+        JSON.parse(await readFile(join(root, "plugin.json"), "utf8")).version,
+      ),
+    },
     build: {
       write: false,
       lib: { entry: join(root, entry), name: "CraftScreen", formats: ["iife"] },
@@ -286,7 +301,22 @@ export async function buildCraftPlugin(options) {
     const zip = join(root, "build", `${name}.zip`);
     await mkdir(dirname(zip), { recursive: true });
     await rm(zip, { force: true });
-    await promisify(execFile)("zip", ["-qrX", zip, "."], { cwd: dist });
+    // Make the package digest independent of the checkout time, timezone and
+    // filesystem enumeration order. Only touch files in the generated copy.
+    const names = [];
+    const epoch = new Date("2000-01-01T00:00:00Z");
+    for (const path of (await readdir(dist, { recursive: true })).sort()) {
+      const full = join(dist, path);
+      const info = await lstat(full);
+      if (info.isDirectory()) continue;
+      if (!info.isFile()) throw new Error(`Unexpected package entry: ${path}`);
+      await utimes(full, epoch, epoch);
+      names.push(`./${path}`);
+    }
+    await promisify(execFile)("zip", ["-qX", zip, ...names], {
+      cwd: dist,
+      env: { ...process.env, TZ: "UTC" },
+    });
     return { dist, zip };
   }
   return { dist };

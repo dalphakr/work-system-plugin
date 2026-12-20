@@ -1,6 +1,17 @@
 import type { CraftDocument } from "@work-system/craft-plugin-kit/types";
 import { bundle, type PhotoDocument } from "./bundle.ts";
 import { imageSize, type Size } from "./image.ts";
+import { editorPreferences } from "./preferences.ts";
+import { FileTools } from "./tools.ts";
+import {
+  jpeg,
+  type Output,
+  outputName,
+  type Picked,
+  PlacementFile,
+  type ProjectHost,
+  placedSource,
+} from "./workspace.ts";
 
 // Menu accelerators from crates/ui-egui/src/menu_catalog.rs, plus the
 // application's alternate file gestures. The host owns the file lifecycle.
@@ -88,7 +99,7 @@ export class Editor {
   // Route only our queued application commands to the canvas. DOM focus
   // and normal user key events stay with their real target.
   focusTarget(element: Element | null) {
-    return this.opening || this.output ? this.canvas : element;
+    return this.opening || this.output || this.input ? this.canvas : element;
   }
 
   private object?: { url: string; blob: Blob };
@@ -108,24 +119,16 @@ export class Editor {
   private timer?: ReturnType<typeof setTimeout>;
   private failed = false;
   private changed = false;
-  private stored = new Map([
-    [
-      "photocraft.preferences",
-      JSON.stringify({
-        interface: {
-          language: "en",
-          appearanceMode: document.documentElement.classList.contains("dark")
-            ? "dark"
-            : "light",
-        },
-      }),
-    ],
-  ]);
-  readonly preferences = {
-    getItem: (key: string) => this.stored.get(key) ?? null,
-    setItem: (key: string, value: string) => this.stored.set(key, value),
-    removeItem: (key: string) => this.stored.delete(key),
-  };
+  private tools?: FileTools;
+  private placing?: Picked;
+  private delivered?: Picked;
+  private exporting = false;
+  private drop?: DragEvent;
+  private currentUri?: string;
+  readonly preferences = editorPreferences(
+    window.workSystemCraft?.preferences,
+    document.documentElement.classList.contains("dark"),
+  );
 
   constructor(private readonly canvas: HTMLCanvasElement) {
     // rfd 0.17 presents a separate in-page picker on initial navigation.
@@ -149,6 +152,48 @@ export class Editor {
       if (button.isConnected) button.click();
     });
     chooser.observe(document.body, { childList: true, subtree: true });
+    canvas.addEventListener(
+      "pointerdown",
+      (event) => {
+        if (!this.placing || this.gated || event.button !== 0) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        const picked = this.placing;
+        this.cancelPlacement();
+        this.delivered = picked;
+        const transfer = new DataTransfer();
+        transfer.items.add(
+          new PlacementFile([picked.file], picked.file.name, {
+            type: picked.file.type,
+          }),
+        );
+        this.drop = new DragEvent("drop", {
+          dataTransfer: transfer,
+          clientX: event.clientX,
+          clientY: event.clientY,
+          cancelable: true,
+        });
+        try {
+          canvas.dispatchEvent(this.drop);
+          canvas.focus({ preventScroll: true });
+        } finally {
+          this.drop = undefined;
+        }
+      },
+      true,
+    );
+    window.addEventListener(
+      "keydown",
+      (event) => {
+        if (event.key === "Escape") this.delivered = undefined;
+        if (event.key === "Escape" && this.placing) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          this.cancelPlacement();
+        }
+      },
+      true,
+    );
     for (const kind of [
       "pointerdown",
       "touchstart",
@@ -160,7 +205,11 @@ export class Editor {
       canvas.addEventListener(
         kind,
         (event) => {
-          if (this.opening || this.gated || kind === "drop") {
+          if (
+            this.opening ||
+            this.gated ||
+            (kind === "drop" && event !== this.drop)
+          ) {
             event.preventDefault();
             event.stopImmediatePropagation();
           } else if (kind === "pointerdown") this.pressed = true;
@@ -180,7 +229,21 @@ export class Editor {
     ]) {
       window.addEventListener(
         kind,
-        () => {
+        (event) => {
+          // The project chooser and export dialog are host controls. Focus
+          // moving between them isn't an edit in the WebShell.
+          if (
+            !(
+              this.pressed &&
+              (kind === "pointerup" || kind === "pointercancel")
+            ) &&
+            event.target instanceof Element &&
+            event.target.closest(
+              ".photo-panel,.photo-tools,#craft-banners,#rfd-card",
+            )
+          )
+            return;
+          if (kind === "blur" && event.target !== window) return;
           if (kind === "compositionend" || kind === "blur")
             this.composing = false;
           if (
@@ -246,19 +309,35 @@ export class Editor {
       const object = this.object;
       this.object = undefined;
       if (object && element.href === object.url && element.download) {
-        this.output?.(element.download, object.blob);
+        // A capture is internal, including the baseline at open. An
+        // unsolicited native Save (even a late one) never creates a copy.
+        if (this.output) this.output(element.download, object.blob);
+        else if (
+          this.tools &&
+          !this.opening &&
+          !this.gated &&
+          !this.exporting &&
+          /\.(png|jpe?g|webp|tiff?|tga|ico)$/i.test(element.download)
+        ) {
+          const api = window.workSystemCraft;
+          if (api?.resourceUri === this.currentUri)
+            void api
+              .exportFile(element.download, object.blob)
+              .catch(() => api.notice("Couldn’t export this image."));
+        }
       }
       return;
     }
     element.click();
   }
 
-  private key(key: string, command = true, shift = false) {
+  private key(key: string, command = true, shift = false, alt = false) {
     for (const type of ["keydown", "keyup"]) {
       this.canvas.dispatchEvent(
         new KeyboardEvent(`photocraft:${type}`, {
           key,
           ctrlKey: command,
+          altKey: alt,
           shiftKey: shift,
           cancelable: true,
         }),
@@ -311,7 +390,7 @@ export class Editor {
     return () => cancelAnimationFrame(frame);
   }
 
-  private async pick(file: File) {
+  private async pick(file: File, replace = false) {
     await new Promise<void>((resolve, reject) => {
       const cancel = this.deadline(6000, () => {
         this.input = undefined;
@@ -324,30 +403,36 @@ export class Editor {
           resolve();
         },
       };
-      this.key("o");
+      if (replace) this.key("F10", false, true, true);
+      else this.key("o");
     });
     await settle();
   }
 
+  private async download(action: "save" | "png") {
+    if (this.output)
+      throw new Error("Wait for the current file operation to finish.");
+    return new Promise<{ blob: Blob; name: string }>((resolve, reject) => {
+      const cancel = this.deadline(6000, () => {
+        this.output = undefined;
+        reject(
+          new Error(
+            "Finish the current operation in PhotoCraft and try again.",
+          ),
+        );
+      });
+      this.output = (name, blob) => {
+        this.output = undefined;
+        cancel();
+        resolve({ blob, name });
+      };
+      if (action === "png") this.key("F8", false, true, true);
+      else this.key("s");
+    });
+  }
+
   private async snapshot(target: string, id?: string): Promise<Capture> {
-    const file = await new Promise<{ blob: Blob; name: string }>(
-      (resolve, reject) => {
-        const cancel = this.deadline(6000, () => {
-          this.output = undefined;
-          reject(
-            new Error(
-              "Finish the current operation in PhotoCraft and try again.",
-            ),
-          );
-        });
-        this.output = (name, blob) => {
-          this.output = undefined;
-          cancel();
-          resolve({ blob, name });
-        };
-        this.key("s");
-      },
-    );
+    const file = await this.download("save");
     return checkedSave(
       target,
       file.name,
@@ -362,13 +447,26 @@ export class Editor {
 
   readOnly(active: boolean) {
     this.gated = active || this.preview || !this.source?.lossless;
+    this.tools?.allowEditing(!this.gated);
     if (this.gated) {
+      this.cancelPlacement();
+      this.delivered = undefined;
       clearTimeout(this.timer);
       this.pressed = this.pending = this.composing = false;
     }
   }
 
-  async open(name: string, base64: string, preview: boolean) {
+  async open(
+    name: string,
+    base64: string,
+    preview: boolean,
+    host?: ProjectHost,
+  ) {
+    this.tools?.dispose();
+    this.tools = undefined;
+    this.placing = this.delivered = undefined;
+    const api = window.workSystemCraft;
+    this.currentUri = api?.resourceUri;
     this.opening = true;
     this.preview = preview;
     this.gated = true;
@@ -429,6 +527,24 @@ export class Editor {
         };
         // Remain locked until the kit reports the file's actual editability.
       }
+      if (
+        !preview &&
+        host &&
+        api &&
+        this.currentUri?.startsWith("ws-file://")
+      ) {
+        this.tools = new FileTools(
+          api,
+          host,
+          !!this.source?.lossless,
+          () => this.source?.latest.embedded ?? [],
+          {
+            exportCopy: (format) => this.exportCopy(name, format),
+            place: (picked, replace) => this.place(picked, replace),
+            cancel: () => this.cancelPlacement(),
+          },
+        );
+      }
       if (preview && number === 1) {
         this.key("Tab", false);
         await settle();
@@ -437,6 +553,106 @@ export class Editor {
     } finally {
       this.opening = false;
     }
+  }
+
+  private cancelPlacement() {
+    this.placing = undefined;
+    this.tools?.placement();
+  }
+
+  private async place(picked: Picked, replace: boolean) {
+    const source = this.source;
+    if (
+      !source ||
+      this.gated ||
+      this.opening ||
+      this.exporting ||
+      this.input ||
+      this.composing ||
+      this.pressed
+    )
+      throw new Error("Finish the current operation before placing an image.");
+    this.canvas.focus({ preventScroll: true });
+    await this.refresh();
+    if (
+      source !== this.source ||
+      this.gated ||
+      this.currentUri !== window.workSystemCraft.resourceUri
+    )
+      return;
+    if (!replace) {
+      this.placing = picked;
+      this.tools?.placement(picked.file.name);
+      return;
+    }
+    this.delivered = picked;
+    try {
+      await this.pick(picked.file, true);
+      this.activity();
+    } catch {
+      this.delivered = undefined;
+      throw new Error(
+        "Select an embedded Smart Object before replacing its contents.",
+      );
+    }
+  }
+
+  private async exportCopy(name: string, format: Output) {
+    const api = window.workSystemCraft;
+    const generation = this.generation;
+    const source = this.source;
+    if (
+      !api ||
+      !this.tools ||
+      this.exporting ||
+      this.placing ||
+      this.input ||
+      this.pressed ||
+      this.composing
+    )
+      throw new Error("Finish the current operation before exporting.");
+    this.canvas.focus({ preventScroll: true });
+    if (!this.gated && source) this.pending = true;
+    await this.refresh();
+    if (
+      generation !== this.generation ||
+      api.resourceUri !== this.currentUri ||
+      this.opening
+    )
+      return;
+    if (this.failed || this.pending || this.output)
+      throw new Error(
+        "Return to the linked document and finish the current operation.",
+      );
+    const filename = outputName(name, format);
+    this.exporting = true;
+    let bytes: Blob | Uint8Array;
+    try {
+      if (format === "pcraft") {
+        if (!source?.lossless)
+          throw new Error("A layered copy is unavailable for this file.");
+        bytes = source.latest.rename(filename);
+      } else {
+        const png = await this.download("png");
+        if (
+          png.blob.type !== "image/png" ||
+          !png.name.toLowerCase().endsWith(".png")
+        )
+          throw new Error("PhotoCraft didn’t return a PNG image.");
+        bytes = format === "png" ? png.blob : await jpeg(png.blob);
+      }
+    } finally {
+      this.exporting = false;
+      if (this.pending) this.activity();
+    }
+    if (
+      generation !== this.generation ||
+      this.currentUri !== api.resourceUri ||
+      this.opening
+    )
+      return;
+    if (await api.exportFile(filename, bytes))
+      api.preferences.setItem("photocraft.exportFormat", format);
   }
 
   private activity() {
@@ -458,12 +674,27 @@ export class Editor {
   private async check(source: Source) {
     await settle();
     if (this.gated || this.source !== source || this.opening) return;
+    if (this.composing || this.pressed) {
+      this.pending = true;
+      return;
+    }
     if (!this.unsaved() && !this.sequence && !this.failed) return;
     try {
       const capture = await this.snapshot(source.target, source.latest.id);
       if (this.source !== source || this.gated) return;
       this.failed = false;
-      if (source.latest.manifest !== capture.manifest) this.sequence++;
+      if (source.latest.manifest !== capture.manifest) {
+        this.sequence++;
+        if (this.delivered) {
+          const linked = placedSource(
+            source.latest.embedded,
+            capture.embedded,
+            this.delivered,
+          );
+          this.delivered = undefined;
+          if (linked) this.tools?.record(linked);
+        }
+      }
       source.latest = capture;
       this.dirty(capture.manifest !== source.clean);
     } catch {
@@ -477,6 +708,7 @@ export class Editor {
     if (
       this.pending &&
       !this.gated &&
+      !this.exporting &&
       !this.pressed &&
       !this.composing &&
       this.source
@@ -494,7 +726,12 @@ export class Editor {
     return {
       token: String(this.sequence),
       undo: 0,
-      busy: this.pressed || this.composing || this.pending || this.opening,
+      busy:
+        this.exporting ||
+        this.pressed ||
+        this.composing ||
+        this.pending ||
+        this.opening,
     };
   }
 

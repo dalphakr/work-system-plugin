@@ -6,11 +6,13 @@ import { z } from "zod";
 import { formats } from "./formats.ts";
 import {
   assertLinkedPath,
+  bindHost,
   canSaveOpened,
   monitor,
   observe,
   openProject,
   protectionReason,
+  readyActions,
   saveProject,
   setReadOnly,
 } from "./project.ts";
@@ -119,11 +121,13 @@ export const effectcraft: CraftAdapter = {
         void page.request("ui.set", { workspace: layout }).catch(() => {});
       });
     }
+    readyActions(page, preview);
     monitor(page);
   },
   async theme(page, theme) {
     await page.request("ui.set", { theme });
   },
+  bindHost,
   open: openProject,
   save: saveProject,
   readOnly: setReadOnly,

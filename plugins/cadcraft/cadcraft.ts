@@ -6,6 +6,24 @@ import type {
   Json,
 } from "@work-system/craft-plugin-kit/types";
 import { z } from "zod";
+import {
+  base64Text,
+  fontSample,
+  fromBase64,
+  isFont,
+  registerFont,
+} from "./fonts.ts";
+import { notice, sendOutput, workspace } from "./outputs.ts";
+import { Preferences } from "./preferences.ts";
+import {
+  type Host,
+  linkFonts,
+  namedFiles,
+  namedFonts,
+  noReferences,
+  type References,
+  shxKey,
+} from "./references.ts";
 
 // CADCraft's page commands (window.cadcraft, the control channel of
 // docs/control-protocol.md) behind the kit's adapter.
@@ -76,7 +94,7 @@ const prompt = z.object({
   prompt: z.string().nullish(),
   running: z.string().nullish(),
 });
-const saved = z.object({ name: z.string() });
+const output = z.object({ name: z.string(), bytes: z.instanceof(ArrayBuffer) });
 const handle = z.string().regex(/^[0-9A-Fa-f]{1,16}$/);
 const place = z.object({
   space: z.string().min(1),
@@ -174,6 +192,16 @@ type Open = {
    * changes until it closes.
    */
   inBlockEditor: boolean;
+  /**
+   * A Save As made a copy while the drawing had unsaved changes. CADCraft
+   * then counts it as saved, but the Work System file still lacks them, so
+   * it stays unsaved until the screen saves it.
+   */
+  copied: boolean;
+  /** The fonts, xrefs and images the drawing names, as linked or not. */
+  references: References;
+  /** An SHX font shown as sample text, not a drawing. */
+  font: boolean;
 };
 
 const files = new WeakMap<CraftPage, Open>();
@@ -181,6 +209,11 @@ const previews = new WeakMap<CraftPage, boolean>();
 /** Why saving is refused, by the Work System file name opened in this frame. */
 const refusals = new Map<string, string | null>();
 const refusalListeners = new Set<(refusal: string | null) => void>();
+const referenceListeners = new Set<(references: References) => void>();
+/** The host's reads for this File screen, absent in a Preview or attachment. */
+let host: Host | undefined;
+/** Counts opens, so an earlier file's lookups are dropped. */
+let opens = 0;
 
 /** Hears why saving is refused for the file shown, or null when it isn't. */
 export function onSaveRefusal(listener: (refusal: string | null) => void) {
@@ -190,6 +223,16 @@ export function onSaveRefusal(listener: (refusal: string | null) => void) {
 
 function tellRefusal(refusal: string | null) {
   for (const listener of refusalListeners) listener(refusal);
+}
+
+/** Hears which fonts, xrefs and images of the file shown were linked or not. */
+export function onReferences(listener: (references: References) => void) {
+  referenceListeners.add(listener);
+  return () => referenceListeners.delete(listener);
+}
+
+function tellReferences(references: References) {
+  for (const listener of referenceListeners) listener(references);
 }
 
 async function inspectScreen(page: CraftPage) {
@@ -210,26 +253,40 @@ export function drawingOf(files: readonly DrawingFile[], key: string) {
 
 // The page's own events, for the file's drawing only. CADCraft posts every
 // file it would download as cadcraft:save (Save As, exports, WBLOCK, other
-// drawings) and one dirty flag for all its drawings.
+// drawings) and one dirty flag for all its drawings. Only a save under the
+// file's own name is the file. Every other file is the member's output, which
+// the host saves as a new file.
 const relayed = new WeakSet<Event>();
 let listening = false;
+
+/**
+ * CADCraft's web engine writes WBLOCK's file nowhere: wblock builds the bytes
+ * and keeps them only on the desktop (engine/src/cmd/blocks/wblock.rs).
+ */
+export const wblockNotice =
+  "CADCraft's web engine doesn't write WBLOCK files. Export the drawing, or ask the Agent to write the block with the CADCraft skill.";
 
 function listen(page: CraftPage) {
   if (listening) return;
   listening = true;
   const canvas = document.getElementById("cadcraft_canvas");
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let wblockOpen = false;
   const report = async () => {
     const file = files.get(page);
     if (!file || !canvas) return;
     const shown = await inspectScreen(page).catch(() => undefined);
     if (!shown) return;
+    // Said once each time the Write Block dialog opens, before it "writes".
+    const wblock = shown.ui.dialog === "wblock";
+    if (wblock && !wblockOpen && !previews.get(page)) notice(wblockNotice);
+    wblockOpen = wblock;
     const list = shown.session.documents;
     // With other drawings open, CADCraft's one dirty flag can stay set while
     // this drawing changes, so look again while they are open.
     if (list.length > 1) later(1000);
     const target = drawingOf(list, file.key);
-    const dirty = target?.dirty ?? false;
+    const dirty = (target?.dirty ?? false) || file.copied;
     if (file.inBlockEditor && target && target.blockEditor == null) {
       // The Block Editor closed after a save made while it was open: what it
       // put in the drawing is a new edit, though the drawing never stopped
@@ -254,13 +311,18 @@ function listen(page: CraftPage) {
     "cadcraft:save",
     (event) => {
       const file = files.get(page);
-      const name = saved.safeParse(
+      const message = output.safeParse(
         event instanceof CustomEvent ? event.detail : undefined,
-      ).data?.name;
-      if (file && name === file.name) return;
+      );
+      if (file && message.data?.name === file.name) return;
       // Another file, which only the host creates.
       event.stopImmediatePropagation();
-      if (file && name) void follow(page, file, name);
+      if (!file || !message.success || previews.get(page)) return;
+      const { name, bytes } = message.data;
+      // A Save As copy leaves CADCraft's drawing saved, not the file.
+      if (file.dirty) file.copied = true;
+      void follow(page, file, name);
+      void sendOutput(name, bytes);
     },
     true,
   );
@@ -297,13 +359,15 @@ export const narrowWidth = 960;
 /**
  * In a narrow frame, such as a Drawer, hides the Tool Sets, Layers and
  * Properties palettes, and shows the ones it hid again once the frame is wide.
- * A palette the member opens while it is narrow stays open.
+ * A palette the member opens while it is narrow stays open. Returns the
+ * palettes it hides now, which the member's settings still show.
  */
-function fitPalettes(page: CraftPage) {
+function fitPalettes(page: CraftPage): () => Record<string, boolean> {
   const stage = document.getElementById("craft-stage");
-  if (!stage || typeof ResizeObserver === "undefined") return;
-  let narrow = false;
   let hidden: Record<string, boolean> = {};
+  const shown = () => ({ ...hidden });
+  if (!stage || typeof ResizeObserver === "undefined") return shown;
+  let narrow = false;
   let queue = Promise.resolve();
   new ResizeObserver(([entry]) => {
     const width = entry?.contentRect.width ?? 0;
@@ -329,6 +393,7 @@ function fitPalettes(page: CraftPage) {
       })
       .catch(() => {});
   }).observe(stage);
+  return shown;
 }
 
 /** A selection as a comment place: its space and first handles. */
@@ -433,6 +498,14 @@ export const cadcraft: CraftAdapter = {
   async ready(page, { preview }) {
     previews.set(page, preview);
     await page.execute("ui.language", { lang: "en" });
+    // The member's settings from earlier sessions, before the screen's own.
+    // A Preview keeps CADCraft's defaults and saves nothing.
+    const storage = preview ? undefined : workspace()?.preferences;
+    let shown = (): Record<string, boolean> => ({});
+    const kept = storage
+      ? new Preferences(page, storage, () => shown())
+      : undefined;
+    await kept?.restore().catch(() => {});
     // One drawing per screen: the host owns files, so no file tabs.
     await page.request(
       "ui.set",
@@ -449,7 +522,15 @@ export const cadcraft: CraftAdapter = {
           }
         : { showFileTabs: false },
     );
-    if (!preview) fitPalettes(page);
+    if (!preview) shown = fitPalettes(page);
+    if (kept)
+      for (const type of ["keyup", "pointerup"])
+        window.addEventListener(type, () => kept.later(), true);
+  },
+
+  // Reads of the project's SHX fonts for the file shown.
+  bindHost(bound) {
+    host = bound;
   },
 
   async theme(page, theme) {
@@ -458,6 +539,7 @@ export const cadcraft: CraftAdapter = {
 
   async open(page, name, base64) {
     listen(page);
+    if (isFont(name)) return showFont(page, name, base64);
     const before = (await inspectScreen(page)).session.documents;
     const result = opened.parse(
       await page.execute("open", { name, data: base64 }),
@@ -481,11 +563,17 @@ export const cadcraft: CraftAdapter = {
       refusal,
       dirty: false,
       inBlockEditor: false,
+      copied: false,
+      references: noReferences(),
+      font: false,
     });
     refusals.clear();
     refusals.set(name, refusal);
     if (previews.get(page)) await page.execute("zoom.extents", {});
     tellRefusal(previews.get(page) ? null : refusal);
+    const entry = files.get(page);
+    tellReferences(noReferences());
+    if (entry && !previews.get(page)) void lookUp(page, entry, ++opens);
   },
 
   // A DXF CADCraft can't give back as it was opens read-only.
@@ -516,6 +604,7 @@ export const cadcraft: CraftAdapter = {
       });
       file.key = file.name;
       file.inBlockEditor = target.blockEditor != null;
+      file.copied = false;
     } finally {
       if (!target.active && active)
         await page
@@ -576,6 +665,8 @@ export const cadcraft: CraftAdapter = {
   editsOnKey,
 
   async selection(page) {
+    // A font's sample text is made when it opens: comments are on the file.
+    if (files.get(page)?.font) return null;
     const read = await inspectDrawing(page);
     if (!read.selection.length) return null;
     const { entities: picked } = entities.parse(
@@ -590,6 +681,7 @@ export const cadcraft: CraftAdapter = {
   },
 
   async reveal(page, data) {
+    if (files.get(page)?.font) return;
     const target = place.safeParse(data);
     if (!target.success) return;
     const read = await inspectDrawing(page);
@@ -607,6 +699,7 @@ export const cadcraft: CraftAdapter = {
 
   // A comment whose objects are all gone, or whose layout is, is Outdated.
   async missing(page, places) {
+    if (files.get(page)?.font) return places.map(() => false);
     const read = await inspectDrawing(page);
     const parsed = places.map((data) => place.safeParse(data).data);
     const all = [...new Set(parsed.flatMap((item) => item?.handles ?? []))];
@@ -621,19 +714,96 @@ export const cadcraft: CraftAdapter = {
   },
 
   async context(page, name) {
+    const file = files.get(page);
+    if (file?.font)
+      return {
+        text: `${name} is an SHX font, open read-only in CADCraft. It shows the font's letters, digits and the degree, plus-minus and diameter signs as text in that font. Drawings in the same project folder whose text styles name ${shxKey(name) ?? name} draw with it in CADCraft.`,
+        structured: { file: name, kind: "SHX font" },
+      };
     const [read, line] = await Promise.all([
       inspectDrawing(page),
       page.request("cmdline.state", {}).then((value) => prompt.parse(value)),
     ]);
-    return describe(name, read, line, files.get(page)?.refusal ?? null, page);
+    return describe(
+      name,
+      read,
+      line,
+      file?.refusal ?? null,
+      file?.references ?? noReferences(),
+      page,
+    );
   },
 };
+
+/**
+ * Shows an SHX font: opens a sample drawing whose text uses it in place of
+ * the drawings shown before, then registers the font, which draws the
+ * sample again. A font CADCraft can't read fails the open with its reason.
+ */
+async function showFont(page: CraftPage, name: string, base64: string) {
+  const key = shxKey(name);
+  if (!key)
+    throw new Error("CADCraft reads SHX fonts by a file name ending in .shx.");
+  ++opens;
+  const before = (await inspectScreen(page)).session.documents;
+  const title = `${name}.dxf`;
+  await page.execute("open", {
+    name: title,
+    data: base64Text(fontSample(key)),
+  });
+  // The drawings shown before are going: nothing of theirs is saved now.
+  files.delete(page);
+  for (const file of before.toSorted((a, b) => b.index - a.index))
+    await page.execute("close", { index: file.index });
+  await registerFont(key, fromBase64(base64));
+  await page.execute("zoom.extents", {});
+  files.set(page, {
+    name,
+    key: title,
+    version: null,
+    binary: false,
+    refusal: null,
+    dirty: false,
+    inBlockEditor: false,
+    copied: false,
+    references: noReferences(),
+    font: true,
+  });
+  refusals.clear();
+  refusals.set(name, null);
+  tellRefusal(null);
+  tellReferences(noReferences());
+}
+
+/**
+ * Finds what the drawing names outside itself and reads the SHX fonts from
+ * its project. Fonts change only how text is drawn, never the drawing.
+ */
+async function lookUp(page: CraftPage, file: Open, generation: number) {
+  const current = () => opens === generation && files.get(page) === file;
+  try {
+    const [fonts, outside] = await Promise.all([
+      namedFonts(page),
+      namedFiles(page),
+    ]);
+    const found =
+      host && fonts.length
+        ? await linkFonts(host, file.name, fonts, current)
+        : { linked: [], missing: fonts };
+    if (!current()) return;
+    file.references = { ...found, ...outside };
+    tellReferences(file.references);
+  } catch {
+    // The drawing shows as it is; the references are just not listed.
+  }
+}
 
 async function describe(
   name: string,
   read: Drawing,
   line: z.output<typeof prompt>,
   refusal: string | null,
+  references: References,
   page: CraftPage,
 ) {
   const where =
@@ -717,6 +887,29 @@ async function describe(
   if (refusal) {
     structured.saving = refusal;
     lines.push(refusal);
+  }
+  const { linked, missing, xrefs, images } = references;
+  if (linked.length || missing.length || xrefs.length || images.length) {
+    structured.references = {
+      fontsFromProject: linked,
+      missingFonts: missing,
+      xrefs: xrefs.map((x) => ({ ...x })),
+      images: images.map((i) => ({ ...i })),
+    };
+    if (linked.length)
+      lines.push(`SHX fonts read from the project: ${linked.join(", ")}.`);
+    if (missing.length)
+      lines.push(
+        `SHX fonts not found in the project, drawn with CADCraft's own font: ${missing.join(", ")}.`,
+      );
+    if (xrefs.length)
+      lines.push(
+        `External references the web engine can't load: ${xrefs.map((x) => `${x.name} (${x.path})`).join(", ")}.`,
+      );
+    if (images.length)
+      lines.push(
+        `Raster images the web engine can't load: ${images.map((i) => i.path || i.name).join(", ")}.`,
+      );
   }
   return { text: lines.join("\n"), structured };
 }

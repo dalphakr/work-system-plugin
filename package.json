@@ -1,6 +1,6 @@
 {
   "name": "work-system-plugins",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@12.23.0",
@@ -12,8 +12,9 @@
   },
   "scripts": {
     "setup": "node scripts/bootstrap.mjs",
-    "check": "pnpm -r --workspace-concurrency=1 run check",
-    "build": "pnpm -r --workspace-concurrency=1 run pack && node scripts/directory.mjs",
+    "check": "pnpm run check:catalog && node scripts/plugin-index.mjs --check && pnpm -r --workspace-concurrency=1 run check",
+    "check:catalog": "node scripts/directory.mjs --check && node --test --test-concurrency=1 scripts/catalog.test.mjs",
+    "build": "node scripts/directory.mjs --check && pnpm -r --workspace-concurrency=1 run pack && node scripts/directory.mjs",
     "catalog": "node scripts/directory.mjs"
   }
 }

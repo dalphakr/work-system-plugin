@@ -1,7 +1,7 @@
 {
   "name": "figcraft",
-  "version": "0.1.0",
-  "description": "Edit native FigCraft designs and boards, inspect imported artwork and review prototypes.",
+  "version": "0.2.0",
+  "description": "Design and prototype in FigCraft. Link project images and fonts, and export designs and assets as separate files.",
   "interface": {
     "displayName": "FigCraft",
     "composerIcon": "./assets/figcraft.png"
@@ -80,6 +80,30 @@
           "kind": "file",
           "extension": "bmp",
           "icon": "assets/design.svg"
+        },
+        {
+          "name": "TrueType Font",
+          "kind": "file",
+          "extension": "ttf",
+          "icon": "assets/design.svg"
+        },
+        {
+          "name": "OpenType Font",
+          "kind": "file",
+          "extension": "otf",
+          "icon": "assets/design.svg"
+        },
+        {
+          "name": "TrueType Collection",
+          "kind": "file",
+          "extension": "ttc",
+          "icon": "assets/design.svg"
+        },
+        {
+          "name": "OpenType Collection",
+          "kind": "file",
+          "extension": "otc",
+          "icon": "assets/design.svg"
         }
       ],
       "screens": [
@@ -97,7 +121,11 @@
             "jpeg",
             "gif",
             "webp",
-            "bmp"
+            "bmp",
+            "ttf",
+            "otf",
+            "ttc",
+            "otc"
           ],
           "resource": "file.html"
         },
@@ -115,7 +143,11 @@
             "jpeg",
             "gif",
             "webp",
-            "bmp"
+            "bmp",
+            "ttf",
+            "otf",
+            "ttc",
+            "otc"
           ],
           "resource": "file.html"
         },

@@ -1,13 +1,13 @@
 {
   "name": "@work-system/photocraft-screen",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "scripts": {
     "build": "node build.mjs",
     "pack": "node build.mjs --pack",
     "check": "tsc -p tsconfig.json && biome check *.ts *.tsx *.mjs *.json skills/photocraft/scripts/photocraft-cli.mjs && pnpm test",
-    "test": "node --disable-warning=ExperimentalWarning --experimental-transform-types --test photocraft.test.mjs photocraft-cli.test.mjs"
+    "test": "node --disable-warning=ExperimentalWarning --experimental-transform-types --test photocraft.test.mjs photocraft-cli.test.mjs workspace.test.mjs"
   },
   "dependencies": {
     "@work-system/craft-plugin-kit": "workspace:*",

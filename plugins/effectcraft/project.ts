@@ -1,6 +1,11 @@
-import type { CraftPage } from "@work-system/craft-plugin-kit/types";
+import type {
+  CraftAdapter,
+  CraftPage,
+} from "@work-system/craft-plugin-kit/types";
 import { z } from "zod";
+import { installActions } from "./actions.ts";
 import { importCommand, importDocument } from "./formats.ts";
+import { connectMedia, type ProjectMedia } from "./media.ts";
 import { verifyRoundTrip } from "./preserve.ts";
 
 const opened = z.object({
@@ -28,6 +33,8 @@ type Files = {
   saveToBrowser(path?: string): Promise<unknown>;
 };
 type Link = {
+  media?: ProjectMedia;
+  uri?: string;
   imported: boolean;
   reason?: string;
   path: string;
@@ -39,6 +46,66 @@ let files: Files;
 let canvas: HTMLCanvasElement;
 let link: Link | undefined;
 let protectedView = false;
+let host: Parameters<NonNullable<CraftAdapter["bindHost"]>>[0] | undefined;
+let actions: ReturnType<typeof installActions> | undefined;
+let preview = false;
+export function bindHost(connection: NonNullable<typeof host>) {
+  host = connection;
+}
+export function readyActions(page: CraftPage, inline: boolean) {
+  preview = inline;
+  if (!inline && host && window.workSystemCraft) {
+    actions = installActions(page, window.workSystemCraft, {
+      source: () => link,
+      editable: () =>
+        !!link &&
+        !protectedView &&
+        !link.imported &&
+        !link.reason &&
+        !link.saving,
+      host,
+    });
+  }
+}
+
+// Called before the engine clicks a temporary anchor. A consumed download
+// never reaches the kit's general download handler. Private saveCopy checks
+// happen before link is assigned and must never become user-facing exports.
+export function nativeOutput(name: string, body: Blob | undefined) {
+  const source = link;
+  if (!source || preview) return true;
+  if (
+    source.path === `/${name}` &&
+    !source.imported &&
+    /\.ecprojx?$/i.test(name)
+  ) {
+    if (!source.saving && !protectedView && !source.reason) {
+      source.dirty = true;
+      emit("dirty", { dirty: true });
+    }
+    return true;
+  }
+  if (!actions || !body) return false;
+  const outputs = actions.outputs;
+  if (source.media && /\.ecprojx?$/i.test(name)) {
+    const media = source.media;
+    void body
+      .arrayBuffer()
+      .then((bytes) => {
+        return outputs.send(
+          name,
+          media.originalPaths(new Uint8Array(bytes)),
+          source.uri,
+        );
+      })
+      .catch(() =>
+        window.workSystemCraft.notice(
+          "The project copy could not be prepared.",
+        ),
+      );
+  } else void outputs.send(name, body, source.uri);
+  return true;
+}
 export function canSaveOpened(name: string) {
   return !!link && link.path === `/${name}` && !link.imported && !link.reason;
 }
@@ -49,6 +116,7 @@ export function protectionReason() {
 
 export function setReadOnly(active: boolean) {
   protectedView = active;
+  actions?.refresh();
 }
 
 let pointerDown = false;
@@ -94,33 +162,6 @@ export function bindFiles(table: Files, element: HTMLCanvasElement) {
       ) {
         event.preventDefault();
         event.stopImmediatePropagation();
-      }
-    },
-    true,
-  );
-  // A menu Save puts bytes in the table and clicks a download link. Only
-  // Work System writes projects, via its revision and If-Match checks.
-  document.addEventListener(
-    "click",
-    (event) => {
-      const a = event.target;
-      if (
-        a instanceof HTMLAnchorElement &&
-        a.download &&
-        (protectedView || !link || /\.ecprojx?$/i.test(a.download))
-      ) {
-        event.preventDefault();
-        if (
-          link &&
-          !protectedView &&
-          !link.imported &&
-          !link.reason &&
-          !link.saving &&
-          link.path === `/${a.download}`
-        ) {
-          link.dirty = true;
-          emit("dirty", { dirty: true });
-        }
       }
     },
     true,
@@ -228,14 +269,18 @@ export function monitor(page: CraftPage) {
 
 // The engine can drop unrecognized fields or resolve a relative media path
 // to a virtual one. The kit can still display this document read-only.
-async function checkRepresentation(page: CraftPage, bytes: Uint8Array) {
+async function checkRepresentation(
+  page: CraftPage,
+  bytes: Uint8Array,
+  media?: ProjectMedia,
+) {
   const path = "/.work-system/round-trip.ecproj";
   try {
     const copy = saved.parse(await page.execute("file.saveCopy", { path }));
     const encoded = files.readFile(path);
     if (copy.path !== path || !encoded || encoded.byteLength !== copy.bytes)
       return "EffectCraft could not verify that saving would preserve this project.";
-    verifyRoundTrip(bytes, encoded);
+    verifyRoundTrip(bytes, media?.originalPaths(encoded) ?? encoded);
     return undefined;
   } catch (error) {
     return error instanceof Error && error.message
@@ -260,15 +305,26 @@ export async function openProject(
   if (!command && (bytes.length || !/\.ecprojx?$/i.test(name)))
     checkSource(name, bytes);
   const path = `/${name}`;
+  link?.media?.close();
   if (link) files.removeStored(link.path);
   link = undefined;
+  actions?.refresh();
+  const space = window.workSystemCraft;
+  const uri = space?.resourceUri;
+  const media =
+    !command || command === "file.import"
+      ? connectMedia(space, host, files, page)
+      : undefined;
   // workerFile is the release's synchronous virtual file-table insert. Unlike
   // addFile it does not enqueue another open, or mis-import XML as footage.
-  files.workerFile(path, bytes);
   let reason: string | undefined;
   try {
+    const prepared =
+      !command && media && bytes.length ? media.prepare(bytes) : bytes;
+    files.workerFile(path, prepared);
     if (command) {
       await importDocument(page, command, path);
+      if (command === "file.import") media?.registerSource(path, name);
     } else if (!bytes.length) {
       // New files in Work System start empty. Initialize only the virtual
       // file. The first real edit still goes through the host's If-Match.
@@ -284,20 +340,37 @@ export async function openProject(
         if (!(error instanceof NeedsCompatibleEditor)) throw error;
         reason = error.message;
       }
-      if (!reason) reason = await checkRepresentation(page, bytes);
+      const restored = await media?.hydrate(path);
+      if (!reason) reason = await checkRepresentation(page, bytes, media);
+      if (restored) {
+        // Mark the staging edits clean in virtual memory only. At no point
+        // does this call dispatch a save event or change the host revision.
+        const state = await current(page);
+        if (state.path !== path || state.undo !== 0)
+          throw Error("The project changed while linking footage.");
+        if (state.dirty) {
+          const snapshot = saved.parse(await files.saveToBrowser());
+          if (snapshot.path !== path)
+            throw Error("The linked project changed.");
+        }
+      }
     }
     const doc = await current(page);
     if (command ? doc.path !== null : doc.path !== path || doc.dirty)
       throw Error("EffectCraft could not load the source cleanly.");
     link = {
       imported: !!command,
+      media,
+      uri,
       reason,
       path,
       token: doc.token,
       dirty: false,
       saving: false,
     };
+    actions?.refresh();
   } catch (e) {
+    media?.close();
     files.removeStored(path);
     throw e;
   }
@@ -330,9 +403,11 @@ export async function saveProject(page: CraftPage) {
     checkSource(name, bytes);
     source.token = before.token;
     source.dirty = false;
-    emit("save", { name, bytes: bytes.slice().buffer });
+    const output = source.media?.originalPaths(bytes) ?? bytes;
+    emit("save", { name, bytes: output.slice().buffer });
     emit("dirty", { dirty: false });
   } finally {
     source.saving = false;
+    actions?.refresh();
   }
 }

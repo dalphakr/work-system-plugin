@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { captureSettings, restoreSettings } from "./editor-settings.ts";
+import { outputName, outputQueue } from "./outputs.ts";
 import manifest from "./plugin.json" with { type: "json" };
+import { listImages, ProjectImages } from "./project-images.ts";
 import { vectorcraft as app, formats } from "./vectorcraft.ts";
 
 // The shape of command replies was checked in vectorcraft-web 0.26.0.
@@ -71,6 +74,7 @@ function fixture() {
         case "file.close":
           docs.splice(params.index, 1);
           break;
+        case "document.export":
         case "document.save":
           return page.output;
         case "select.set":
@@ -89,6 +93,8 @@ function fixture() {
       return [
         { id: "file.newDialog", shortcut: "Cmd+N" },
         { id: "file.save", shortcut: "Cmd+S" },
+        { id: "file.saveAs", shortcut: "Cmd+Shift+S" },
+        { id: "file.exportAs", shortcut: "Cmd+Shift+E" },
         { id: "file.place", shortcut: "Cmd+Shift+P" },
         { id: "edit.undo", shortcut: "Cmd+Z" },
       ];
@@ -99,7 +105,7 @@ function fixture() {
 test("File and Preview match the registered formats and icons", async () => {
   const ext = manifest.extensions["work-system"];
   assert.equal(manifest.name, app.id);
-  assert.equal(manifest.version, "0.1.0");
+  assert.equal(manifest.version, "0.2.0");
   for (const entry of ext.screens.filter((e) => e.type !== "global"))
     assert.deepEqual(entry.extensions, Object.keys(formats));
   assert.equal(
@@ -264,6 +270,7 @@ test("in-flight input and dialogs defer autosave, read-only keys keep navigation
 });
 
 test("only a guarded capture can settle a pending draft, even after a same-name export", async (t) => {
+  const outputs = [];
   const browser = new EventTarget();
   const canvas = new EventTarget();
   t.after(() => {
@@ -272,6 +279,12 @@ test("only a guarded capture can settle a pending draft, even after a same-name 
   });
   globalThis.document = Object.assign(canvas, { getElementById: () => canvas });
   globalThis.window = Object.assign(browser, {
+    workSystemCraft: {
+      exportFile: async (name, data) => {
+        outputs.push([name, data.byteLength]);
+        return false;
+      },
+    },
     matchMedia: () => Object.assign(new EventTarget(), { matches: false }),
   });
   const { page, docs } = fixture();
@@ -295,11 +308,14 @@ test("only a guarded capture can settle a pending draft, even after a same-name 
     bytes: new ArrayBuffer(1),
   });
   emit("dirty", { dirty: false });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(outputs, [["Logo copy.vectorcraft", 1]]);
   assert.deepEqual(writes, []);
   assert.deepEqual(flags, [true]);
   await app.save(page);
   assert.deepEqual(flags, [true, false]);
   assert.equal(writes.length, 1);
+  assert.equal(outputs.length, 1);
   assert.equal(writes[0].name, "Logo.vectorcraft");
   assert.equal(Buffer.from(writes[0].bytes).toString(), "abc");
   assert.equal(docs[0].dirty, false);
@@ -328,4 +344,202 @@ test("an outdated anchor clears only its own engine diagnostic", async () => {
   await app.open(page, "Source.vectorcraft", "YWJj");
   assert.deepEqual(await app.missing(page, [{ ids: [7] }]), [true]);
   assert.equal(status, "Existing drawing notice");
+});
+
+test("Save As cannot retarget subsequent drawing captures or override the loss guard", async () => {
+  const { page, docs, commands } = fixture();
+  await app.open(page, "House.drawcraft", "H4sI");
+  docs[0].path = "Outline.eps";
+  await app.encode(page, "vectorcraft");
+  assert.deepEqual(commands.at(-1), {
+    command: "document.export",
+    params: { format: "vectorcraft", compress: true },
+  });
+  page.output.warnings = ["Unsupported operation"];
+  await assert.rejects(app.save(page), /Unsupported/);
+});
+
+test("a separate output uses a leaf name, survives cancellation and drops stale work", async () => {
+  assert.equal(outputName("logo.AI", "Logo.ai"), "logo copy.AI");
+  assert.throws(() => outputName("../logo.ai", "Logo.ai"));
+  const calls = [];
+  const workspace = {
+    async exportFile(name) {
+      calls.push(name);
+      if (name === "A.pdf") throw Error("unavailable");
+      return false;
+    },
+    notice: () => calls.push("notice"),
+  };
+  const queue = outputQueue(
+    { request: async (_, params) => calls.push(params.status) },
+    workspace,
+  );
+  const data = { name: "A.pdf", bytes: new Uint8Array([10]) };
+  await Promise.all([
+    queue("A.ai", data, () => true),
+    queue("A.ai", { ...data, name: "B.svg" }, () => true),
+    queue("A.ai", data, () => false),
+  ]);
+  assert.deepEqual(calls, ["A.pdf", "notice", "B.svg", "Export canceled."]);
+});
+
+test("editor preferences are allowlisted in both directions", async () => {
+  const calls = [];
+  const prefs = {
+    animatedZoom: false,
+    anchorSize: 5,
+    secret: "x",
+    recoveryPath: "/example",
+    autoSave: true,
+  };
+  const page = {
+    uiInspect: async () => ({
+      ui: {
+        control_bar: false,
+        view: {
+          smart_guides: true,
+          grid: false,
+          rulers: true,
+          bounding_box: false,
+        },
+      },
+    }),
+    execute: async (cmd, params) =>
+      cmd === "prefs.get" ? { prefs } : calls.push([cmd, params]),
+    request: async (cmd, params) => calls.push([cmd, params]),
+  };
+  const settings = await captureSettings(page);
+  assert.deepEqual(settings.values, { animatedZoom: false, anchorSize: 5 });
+  await restoreSettings(page, {
+    preferences: {
+      getItem: () => JSON.stringify({ ...settings, values: prefs }),
+    },
+  });
+  assert.deepEqual(calls, [
+    ["prefs.set", { values: settings.values, documentUnits: false }],
+    ["ui.set", settings.view],
+  ]);
+});
+
+function linkFixture() {
+  const root = "ws-file://TEST/Plan.vectorcraft";
+  const item = {
+    resourceUri: "ws-file://TEST/media/logo.png",
+    kind: "file",
+    projectName: "Project",
+    source: "local",
+    path: "media/logo.png",
+    name: "logo.png",
+  };
+  const state = {
+    permitted: true,
+    writable: true,
+    dirty: false,
+    reads: 0,
+    revision: 1,
+    edits: 0,
+    key: "first",
+    bytes: 1,
+  };
+  const host = {
+    request: async () => ({
+      items: state.permitted
+        ? [item, { ...item, resourceUri: "ws-file://OTHER/a.png" }]
+        : [],
+    }),
+  };
+  const workspace = {
+    resourceUri: root,
+    recall: async () => state.stored,
+    remember: async (_, data) => {
+      state.stored = structuredClone(data);
+    },
+    projectFile: async (uri) => {
+      assert.equal(uri, item.resourceUri);
+      state.reads++;
+      state.onRead?.();
+      return new File([Uint8Array.of(state.bytes)], "logo.png");
+    },
+  };
+  const page = {
+    docInspect: async () => ({
+      uid: 1,
+      revision: state.revision,
+      dirty: state.dirty,
+      selection: [9],
+    }),
+    uiInspect: async () => ({
+      documents: [{}],
+      fileDialog: null,
+      placing: [],
+      opening: [],
+      dialogs: [],
+    }),
+    execute: async (cmd, params) => {
+      if (cmd === "links.list")
+        return { links: [{ id: 9, linked: false, status: "embedded" }] };
+      if (cmd === "document.node")
+        return { id: 9, kind: { type: "image", key: state.key } };
+      if (cmd === "file.place.info")
+        return { format: "png", pixelWidth: 12, pixelHeight: 6, warnings: [] };
+      if (cmd === "file.place") {
+        assert.equal(params.link, false);
+        state.revision++;
+        return { ids: [9], linked: false };
+      }
+      assert.equal(cmd, "links.replaceEmbedded");
+      assert.deepEqual(params.ids, [9]);
+      state.edits++;
+      state.revision++;
+      state.key = "changed";
+      return { replaced: [9] };
+    },
+  };
+  const reopen = () =>
+    new ProjectImages(page, host, workspace, 1, () => state.writable);
+  return { item, state, reopen, host, root };
+}
+
+test("reopen and update only the linked raster, with metadata scoped to its project", async () => {
+  const { item, state, reopen, host, root } = linkFixture();
+  assert.deepEqual(await listImages(host, "png", root), [item]);
+  await reopen().link(item, false);
+  assert.deepEqual(Object.keys(state.stored[0]).sort(), [
+    "digest",
+    "id",
+    "key",
+    "source",
+    "type",
+    "uri",
+  ]);
+  const images = reopen();
+  assert.equal(await images.refresh(), 0);
+  state.bytes = 2;
+  assert.equal(await images.refresh(), 1);
+  assert.equal(state.edits, 1);
+  await images.unlink(9);
+  state.bytes = 3;
+  assert.equal(await reopen().refresh(), 0);
+  assert.equal(state.edits, 1);
+});
+
+test("permission loss, manual replacement, dirty and concurrent changes cannot overwrite a project image", async () => {
+  for (const reason of ["removed", "edited", "dirty", "revision", "revoked"]) {
+    const { item, state, reopen } = linkFixture();
+    await reopen().link(item, false);
+    state.bytes = 2;
+    if (reason === "removed") state.permitted = false;
+    if (reason === "edited") state.key = "manual";
+    if (reason === "dirty") state.dirty = true;
+    if (reason === "revision") state.onRead = () => state.revision++;
+    if (reason === "revoked")
+      state.onRead = () => {
+        state.writable = false;
+      };
+    await assert.rejects(reopen().refresh());
+    if (["removed", "edited", "dirty"].includes(reason))
+      assert.equal(state.reads, 1);
+    assert.equal(state.edits, 0);
+  }
 });

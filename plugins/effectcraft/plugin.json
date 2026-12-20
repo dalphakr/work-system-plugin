@@ -1,6 +1,6 @@
 {
   "name": "effectcraft",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Edit motion graphics, animate layers and composite visual effects in EffectCraft projects.",
   "interface": {
     "displayName": "EffectCraft",
@@ -74,6 +74,234 @@
           "kind": "file",
           "extension": "omf",
           "icon": "assets/effectcraft.svg"
+        },
+        {
+          "name": "PNG Image Footage",
+          "kind": "file",
+          "extension": "png",
+          "icon": "assets/effectcraft.svg"
+        },
+        {
+          "name": "JPG Image Footage",
+          "kind": "file",
+          "extension": "jpg",
+          "icon": "assets/effectcraft.svg"
+        },
+        {
+          "name": "JPEG Image Footage",
+          "kind": "file",
+          "extension": "jpeg",
+          "icon": "assets/effectcraft.svg"
+        },
+        {
+          "name": "TIF Image Footage",
+          "kind": "file",
+          "extension": "tif",
+          "icon": "assets/effectcraft.svg"
+        },
+        {
+          "name": "TIFF Image Footage",
+          "kind": "file",
+          "extension": "tiff",
+          "icon": "assets/effectcraft.svg"
+        },
+        {
+          "name": "GIF Image Footage",
+          "kind": "file",
+          "extension": "gif",
+          "icon": "assets/effectcraft.svg"
+        },
+        {
+          "name": "WEBP Image Footage",
+          "kind": "file",
+          "extension": "webp",
+          "icon": "assets/effectcraft.svg"
+        },
+        {
+          "name": "BMP Image Footage",
+          "kind": "file",
+          "extension": "bmp",
+          "icon": "assets/effectcraft.svg"
+        },
+        {
+          "name": "TGA Image Footage",
+          "kind": "file",
+          "extension": "tga",
+          "icon": "assets/effectcraft.svg"
+        },
+        {
+          "name": "EXR Image Footage",
+          "kind": "file",
+          "extension": "exr",
+          "icon": "assets/effectcraft.svg"
+        },
+        {
+          "name": "HDR Image Footage",
+          "kind": "file",
+          "extension": "hdr",
+          "icon": "assets/effectcraft.svg"
+        },
+        {
+          "name": "SVG Image Footage",
+          "kind": "file",
+          "extension": "svg",
+          "icon": "assets/effectcraft.svg"
+        },
+        {
+          "name": "PSD Image Footage",
+          "kind": "file",
+          "extension": "psd",
+          "icon": "assets/effectcraft.svg"
+        },
+        {
+          "name": "PSB Image Footage",
+          "kind": "file",
+          "extension": "psb",
+          "icon": "assets/effectcraft.svg"
+        },
+        {
+          "name": "PCRAFT Image Footage",
+          "kind": "file",
+          "extension": "pcraft",
+          "icon": "assets/effectcraft.svg"
+        },
+        {
+          "name": "PDF Image Footage",
+          "kind": "file",
+          "extension": "pdf",
+          "icon": "assets/effectcraft.svg"
+        },
+        {
+          "name": "AI Image Footage",
+          "kind": "file",
+          "extension": "ai",
+          "icon": "assets/effectcraft.svg"
+        },
+        {
+          "name": "EPS Image Footage",
+          "kind": "file",
+          "extension": "eps",
+          "icon": "assets/effectcraft.svg"
+        },
+        {
+          "name": "VECTORCRAFT Image Footage",
+          "kind": "file",
+          "extension": "vectorcraft",
+          "icon": "assets/effectcraft.svg"
+        },
+        {
+          "name": "DPX Image Footage",
+          "kind": "file",
+          "extension": "dpx",
+          "icon": "assets/effectcraft.svg"
+        },
+        {
+          "name": "CIN Image Footage",
+          "kind": "file",
+          "extension": "cin",
+          "icon": "assets/effectcraft.svg"
+        },
+        {
+          "name": "MP4 Video Footage",
+          "kind": "file",
+          "extension": "mp4",
+          "icon": "assets/effectcraft.svg"
+        },
+        {
+          "name": "MOV Video Footage",
+          "kind": "file",
+          "extension": "mov",
+          "icon": "assets/effectcraft.svg"
+        },
+        {
+          "name": "WEBM Video Footage",
+          "kind": "file",
+          "extension": "webm",
+          "icon": "assets/effectcraft.svg"
+        },
+        {
+          "name": "M4V Video Footage",
+          "kind": "file",
+          "extension": "m4v",
+          "icon": "assets/effectcraft.svg"
+        },
+        {
+          "name": "MKV Video Footage",
+          "kind": "file",
+          "extension": "mkv",
+          "icon": "assets/effectcraft.svg"
+        },
+        {
+          "name": "AVI Video Footage",
+          "kind": "file",
+          "extension": "avi",
+          "icon": "assets/effectcraft.svg"
+        },
+        {
+          "name": "MXF Video Footage",
+          "kind": "file",
+          "extension": "mxf",
+          "icon": "assets/effectcraft.svg"
+        },
+        {
+          "name": "WAV Audio Footage",
+          "kind": "file",
+          "extension": "wav",
+          "icon": "assets/effectcraft.svg"
+        },
+        {
+          "name": "AIF Audio Footage",
+          "kind": "file",
+          "extension": "aif",
+          "icon": "assets/effectcraft.svg"
+        },
+        {
+          "name": "AIFF Audio Footage",
+          "kind": "file",
+          "extension": "aiff",
+          "icon": "assets/effectcraft.svg"
+        },
+        {
+          "name": "MP3 Audio Footage",
+          "kind": "file",
+          "extension": "mp3",
+          "icon": "assets/effectcraft.svg"
+        },
+        {
+          "name": "FLAC Audio Footage",
+          "kind": "file",
+          "extension": "flac",
+          "icon": "assets/effectcraft.svg"
+        },
+        {
+          "name": "GLB 3D Model Footage",
+          "kind": "file",
+          "extension": "glb",
+          "icon": "assets/effectcraft.svg"
+        },
+        {
+          "name": "GLTF 3D Model Footage",
+          "kind": "file",
+          "extension": "gltf",
+          "icon": "assets/effectcraft.svg"
+        },
+        {
+          "name": "OBJ 3D Model Footage",
+          "kind": "file",
+          "extension": "obj",
+          "icon": "assets/effectcraft.svg"
+        },
+        {
+          "name": "STL 3D Model Footage",
+          "kind": "file",
+          "extension": "stl",
+          "icon": "assets/effectcraft.svg"
+        },
+        {
+          "name": "FBX 3D Model Footage",
+          "kind": "file",
+          "extension": "fbx",
+          "icon": "assets/effectcraft.svg"
         }
       ],
       "screens": [
@@ -90,7 +318,45 @@
             "otio",
             "edl",
             "aaf",
-            "omf"
+            "omf",
+            "png",
+            "jpg",
+            "jpeg",
+            "tif",
+            "tiff",
+            "gif",
+            "webp",
+            "bmp",
+            "tga",
+            "exr",
+            "hdr",
+            "svg",
+            "psd",
+            "psb",
+            "pcraft",
+            "pdf",
+            "ai",
+            "eps",
+            "vectorcraft",
+            "dpx",
+            "cin",
+            "mp4",
+            "mov",
+            "webm",
+            "m4v",
+            "mkv",
+            "avi",
+            "mxf",
+            "wav",
+            "aif",
+            "aiff",
+            "mp3",
+            "flac",
+            "glb",
+            "gltf",
+            "obj",
+            "stl",
+            "fbx"
           ],
           "resource": "file.html"
         },
@@ -107,7 +373,45 @@
             "otio",
             "edl",
             "aaf",
-            "omf"
+            "omf",
+            "png",
+            "jpg",
+            "jpeg",
+            "tif",
+            "tiff",
+            "gif",
+            "webp",
+            "bmp",
+            "tga",
+            "exr",
+            "hdr",
+            "svg",
+            "psd",
+            "psb",
+            "pcraft",
+            "pdf",
+            "ai",
+            "eps",
+            "vectorcraft",
+            "dpx",
+            "cin",
+            "mp4",
+            "mov",
+            "webm",
+            "m4v",
+            "mkv",
+            "avi",
+            "mxf",
+            "wav",
+            "aif",
+            "aiff",
+            "mp3",
+            "flac",
+            "glb",
+            "gltf",
+            "obj",
+            "stl",
+            "fbx"
           ],
           "resource": "file.html"
         },

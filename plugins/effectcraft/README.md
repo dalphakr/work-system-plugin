@@ -1,27 +1,54 @@
 # EffectCraft for Work System
 
-Open an EffectCraft project from the project tree or the plugin’s file list. The same editor handles JSON projects (`.ecproj`) and XML project copies (`.ecprojx`). Select a composition, set the playhead, and select layers to attach a Work System comment to that point in time. Preview shows the Composition panel. The full editor follows the host theme.
+[EffectCraft](https://getartcraft.com/apps/effectcraft) is the open-source motion graphics and visual effects editor in the [ArtCraft](https://getartcraft.com/) family. Composite footage, animate text and shapes, edit keyframes and expressions, set up 3D cameras and lights, and render a frame or a movie. Plugin **0.2.0** runs the [official EffectCraft 0.26.0 web engine](https://github.com/storytold/effectcraft/releases/tag/v0.26.0) inside the Work System file screen. The editor and its fonts are bundled in the package.
 
-An empty native file starts a blank project. Its first edit triggers the first Work System write. Narrow editors open in the Minimal workspace with a Composition viewer and Timeline. The Window menu can reopen individual panels.
+## Install
 
-## Read-only imports
+Open **Custom Apps → Browse plugins** in Work System. Find **EffectCraft**, choose **Install**, review its file types and skill, then select **Add**.
 
-After Effects projects (`.aep`, `.aepx`), Essential Graphics templates (`.ectemplate`), dotLottie animations (`.lottie`) and timelines (`.fcpxml`, `.otio`, `.edl`, `.aaf`, `.omf`) open through the engine’s importers. They have no safe in-place export. The After Effects importer can refuse a project with unsupported features. Import warnings and offline media can affect the viewer.
+For a manual installation, download `effectcraft.zip` from the [community plugin releases](https://github.com/dalphakr/work-system-plugin/releases). Choose **Custom Apps → + → Add plugin… → Package** and select the unopened ZIP.
 
-## Editing and saving
+Open a project file or use **Open with → EffectCraft** for a shared extension. The EffectCraft entry in Custom Apps lists compositions and interchange documents. Opening a media file directly creates a read-only composition for inspection.
 
-The packaged EffectCraft 0.26.0 engine runs locally. Its composition, timeline, layer, keyframe, mask, shape, text, effects, expression, animation, tracking and rendering tools use the upstream engine. Use the menus when Work System reserves a keyboard shortcut. Work System owns file selection, save, revision checks, conflict resolution and draft recovery.
+Use a Work System version with packaged WebAssembly, project file access and export support. The screen requires WebGPU or WebGL 2.
 
-Edits are captured in the original project format. Work System writes only to the linked file. To work on another project, open it from Work System. The editor opens a project read-only if it reports repairs, identifies a newer writer or would lose fields or change media paths in a trial save. A mismatched encoding or invalid project fails to open.
+## Files
 
-Media is referenced by path. An imported clip is available in the current editor’s memory and is not embedded by saving a project. Keep source media and fonts available separately. Reopening a project does not grant access to neighboring files. Check for missing footage before rendering.
+| Use | Extensions |
+| --- | --- |
+| Save edits to the linked project | `.ecproj` (JSON), `.ecprojx` (XML) |
+| Inspect imported projects and templates | `.aep`, `.aepx`, `.ectemplate`, `.lottie` |
+| Inspect imported timelines | `.fcpxml`, `.otio`, `.edl`, `.aaf`, `.omf` |
+| Link or inspect images and graphics | `.png`, `.jpg`, `.jpeg`, `.tif`, `.tiff`, `.gif`, `.webp`, `.bmp`, `.tga`, `.exr`, `.hdr`, `.dpx`, `.cin`, `.svg`, `.psd`, `.psb`, `.pcraft`, `.pdf`, `.ai`, `.eps`, `.vectorcraft` |
+| Link or inspect video | `.mp4`, `.mov`, `.webm`, `.m4v`, `.mkv`, `.avi`, `.mxf` |
+| Link or inspect audio and models | `.wav`, `.aif`, `.aiff`, `.mp3`, `.flac`, `.glb`, `.gltf`, `.obj`, `.stl`, `.fbx` |
 
-## Runtime and distribution
+An empty native file starts a blank project. Work System saves the first edit and subsequent changes using the original format, file revision and conflict checks. A trial serialization guards against data loss. Projects that need repair, identify a newer writer, or contain fields that would be dropped open read-only when the engine can read them. The After Effects importer may reject unsupported content. Container, codec, font and embedded-resource support depends on the engine.
 
-The plugin includes the official [EffectCraft web release](https://github.com/storytold/effectcraft/releases/tag/v0.26.0), the app icon, license texts and notices. The kit patches the glue’s startup query and module location. The plugin inlines the release’s audio worklet and prevents native file pickers from replacing the host project. No desktop process, remote viewer, service worker or network access is needed to open a project. The optional Agent CLI needs a verified download on first use.
+## Link footage
 
-WebGPU or WebGL 2 is required. The host blocks workers, so viewing and jobs share the main thread. Long renders can block interaction. The sandbox has no persistent browser workspace, native filesystem access, system font scan or desktop extensions. Use the Agent skill with authorized paths for file-based renders and interchange exports when browser downloads are unavailable.
+In an editable native project, choose **Project media…**, select the file type and a file from the same Work System project, then choose **Add to composition** or an existing footage item to replace. With no active composition, adding footage creates one. The native Import menu and disk drops supply session-only bytes. To keep that footage, put it in the project and use **Project media…** to replace the temporary item.
 
-## Build
+Native project saves keep project-relative references. When a file reopens, the plugin checks the current project listing and reads permitted files again. The plugin remembers link records and format choices on the device. The project can also resolve its relative paths without those records. The media stays in the project. If a file moves or access changes, use **Project media…** to replace the affected footage. The plugin does not follow arbitrary disk paths, network URLs or dependencies inside a linked file, such as external textures. Keep relative folder layouts intact when moving a composition.
 
-In this workspace package run `pnpm run check`, `pnpm run build` or `pnpm run pack`. Packaging verifies the pinned archive and creates `build/effectcraft.zip`. The two screens are self-contained. File and Preview share the embedded engine.
+## Render and export
+
+- Choose **Export… → Current frame · PNG** to save the image at the playhead. **Project copy** exports the current engine project separately. The host’s **Save a copy** copies the linked source. When converting a directly opened image or clip into a native project, save the copy beside that media file.
+- Choose a PNG sequence, GIF, MP4, MOV or WebM preset and **Add to queue**. Review the checked jobs in **Render Queue**, set the output range and resolution, then choose **Render**. Each completed download goes to Work System. Multiple outputs from a single render, including image sequences, arrive in one ZIP. The presets choose distinct filenames. If you edit the queue manually, give each output a unique filename because the web engine drops duplicate names.
+- After a cancelled or unsuccessful output save, use **Retry save** before closing the tab. Pending output bytes are held in memory for that file. A render does not replace the linked project. Queue settings are part of the project.
+
+The MP4 presets use HEVC or AV1. The MOV presets use ProRes or uncompressed video. In the pinned web release, the native H.264 queue option failed to create its encoder thread pool during testing. Use a tested preset or the installed desktop editor for that workflow. Long renders share the editor thread. Some effects fall back to the CPU.
+
+## Work System integration
+
+Set the playhead and select layers to anchor a comment to a composition, time and layer IDs. The Agent receives a bounded summary of the active composition, selected layers, work area and missing footage. [The included skill](skills/effectcraft/SKILL.md) describes the pinned CLI. Its first use requires a verified release download. Narrow screens use a compact workspace and Preview maximizes the composition viewer.
+
+When available, **Open in EffectCraft desktop** asks Work System to save pending edits and hand the file to the trusted installed editor. The host controls availability and activation. System fonts, external helpers, optional model downloads and desktop extensions depend on the desktop installation. Inline previews, attachments and historical revisions do not grant additional media access.
+
+## Build and verification
+
+Run `pnpm run check`, `pnpm run build` and `pnpm run pack` in this package from a configured [plugin workspace](../../README.md). The build verifies the upstream web archive against SHA-256 `90a61a506926a33ea283c4949bbb3eb0856373e91dae989dd5ce2b213e663c9a` and produces `build/effectcraft.zip`. The adapter tests cover source identity, link scope, preservation of integer timestamps, retry behavior and comment anchors. Synthetic Chrome checks with the real engine and a local host fixture covered PNG, MP4, WAV and OBJ restoration, footage replacement, cancelled output retries, animated GIF, MP4 and a batch ZIP with a PNG sequence. Live workspace permissions and desktop activation require integration testing.
+
+## Licensing
+
+EffectCraft and its app icon are available under MIT or Apache-2.0. See the [upstream source](https://github.com/storytold/effectcraft/tree/v0.26.0), [icon license](licenses/effectcraft-icon-LICENSE.txt) and [attributions](licenses/effectcraft-ATTRIBUTION.md). The package includes the original license texts, NOTICE and third-party terms. Work System code is covered by the [repository license](../../LICENSE).

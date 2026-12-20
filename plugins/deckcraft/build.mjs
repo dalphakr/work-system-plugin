@@ -1,5 +1,14 @@
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { buildCraftPlugin } from "@work-system/craft-plugin-kit/build";
+import fonts from "./licenses/document-fonts.json" with { type: "json" };
 import { version } from "./skills/deckcraft/scripts/deckcraft-cli.mjs";
+
+for (const [path, digest] of Object.entries(fonts.sha256)) {
+  const bytes = await readFile(new URL(path, import.meta.url));
+  if (createHash("sha256").update(bytes).digest("hex") !== digest)
+    throw new Error(`Unexpected digest for ${path}`);
+}
 
 // Tagged source supplies ATTRIBUTION.md and the ICC notice absent from the web zip.
 const { zip } = await buildCraftPlugin({

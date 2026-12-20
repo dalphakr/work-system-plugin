@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { filmcraft } from "./filmcraft.ts";
+import { digest, MediaLinks, mapPaths, relativePath } from "./links.ts";
+import { movie } from "./mp4.ts";
 import { savedProject } from "./project.ts";
 
 const ticks = 254016000000;
@@ -255,4 +257,168 @@ test("host owns project shortcuts while the editor keeps bin and media commands"
   assert.deepEqual(await filmcraft.fileShortcuts(page), ["Cmd+O", "Cmd+S"]);
   assert.equal(filmcraft.editsOnKey({ key: " " }), false);
   assert.equal(filmcraft.editsOnKey({ key: "Delete" }), true);
+});
+
+test("same-project paths round-trip safely with Unicode and independent folders", () => {
+  const doc = "ws-file://qa/edit/short.fcproj";
+  assert.equal(
+    relativePath(doc, "ws-file://qa/edit/%ED%95%9C%20%23.mov"),
+    "한 #.mov",
+  );
+  assert.equal(
+    relativePath(doc, "ws-file://qa/shots/video.mp4"),
+    "../shots/video.mp4",
+  );
+  for (const bad of [
+    "ws-file://else/clip.mp4",
+    "file:///clip",
+    "ws-file://qa/%2e%2e/movie",
+    "ws-file://qa/dir%2Fmovie",
+    "ws-file://qa/name?x",
+    "ws-file://qa/edit/C%3Afilm",
+    "ws-file://qa/edit/%00",
+    "ws-file://qa/x%5cy",
+    "ws-file://qa/%ZZ",
+  ]) {
+    assert.equal(relativePath(doc, bad), undefined);
+  }
+});
+
+test("the virtual path rewrite preserves i64 ticks, labels and fallback fields", () => {
+  const raw =
+    '{"label":"/files/clip.mp4","ticks":9007199254740993,"media":{"File":{"path":"/files/clip.mp4"}},"proxy":{"File":{"path":"/files/clip (2).mp4"}}}';
+  const mapped = mapPaths(
+    raw,
+    new Map([
+      ["/files/clip.mp4", "../footage/clip.mp4"],
+      ["/files/clip (2).mp4", "../proxies/clip.mp4"],
+    ]),
+  );
+  assert.match(mapped, /9007199254740993/);
+  const data = JSON.parse(mapped);
+  assert.equal(data.label, "/files/clip.mp4");
+  assert.equal(data.media.File.path, "../footage/clip.mp4");
+  assert.equal(data.proxy.File.path, "../proxies/clip.mp4");
+  assert.throws(() => mapPaths(raw, new Map([["wrong", "other"]])));
+});
+
+test("reopen checks granted bytes, records no binary data and never guesses a proxy", async (t) => {
+  const documentUri = "ws-file://qa/edit/short.fcproj";
+  const original = "ws-file://qa/shots/video.mp4";
+  const proxy = "ws-file://qa/proxies/video.mp4";
+  const pick = (uri) => new File([uri], "video.mp4");
+  let stored = null;
+  const reads = [],
+    notices = [];
+  const host = {
+    resourceUri: documentUri,
+    notice: (s) => notices.push(s),
+    remember: async (_k, value) => {
+      stored = JSON.stringify(value);
+    },
+    recall: async () => JSON.parse(stored),
+    projectFile: async (uri) => {
+      reads.push(uri);
+      return pick(uri);
+    },
+  };
+  globalThis.window = { workSystemCraft: host };
+  t.after(() => {
+    delete globalThis.window;
+  });
+  const links = new MediaLinks(host);
+  const files = [original, proxy];
+  for (const [i, uri] of files.entries())
+    links.picked(`/files/${i}`, { uri, sha256: await digest(pick(uri)) });
+  const ref = (path) => ({ File: { path } });
+  const text = JSON.stringify({
+    project: {
+      items: {
+        5: {
+          kind: {
+            Media: {
+              identity: { fingerprint: "abcd" },
+              media: ref("/files/0"),
+              proxy: ref("/files/1"),
+            },
+          },
+        },
+      },
+    },
+  });
+  const saved = await links.capture(text, true);
+  assert.equal(saved.includes("ws-file:"), false);
+  assert.equal(JSON.parse(stored).length, 2);
+  const registrations = [];
+  const api = {
+    async importFiles([file]) {
+      registrations.push(await file.text());
+      return {
+        items: [1],
+        paths: [`/files/${registrations.length - 1}`],
+        errors: [],
+      };
+    },
+  };
+  const second = new MediaLinks(host);
+  assert.equal(await second.restore(saved, api), text);
+  assert.deepEqual(reads, files);
+  assert.deepEqual(registrations, files);
+  assert.equal(await second.capture(text, true), saved);
+  host.projectFile = async (uri) => {
+    if (uri === original) throw new Error("Permission revoked");
+    return pick("different bytes");
+  };
+  await assert.rejects(second.validate(), /Permission revoked/);
+  const cold = new MediaLinks(host);
+  assert.equal(await cold.restore(saved, api), saved);
+  assert.equal(notices.length, 1);
+  assert.deepEqual(registrations, files);
+  host.projectFile = async () => {
+    throw new Error("Should not read");
+  };
+  const unrelated = saved.replace("abcd", "efgh");
+  assert.equal(await new MediaLinks(host).restore(unrelated, api), unrelated);
+  assert.equal(notices.length, 1);
+});
+
+test("MP4 handoff requires a keyframe, codec configuration and the FilmCraft audio container", () => {
+  const cut = {
+    config: Uint8Array.of(1),
+    width: 480,
+    height: 270,
+    num: 24000,
+    den: 1001,
+    samples: [Uint8Array.of(0)],
+    keys: [1],
+  };
+  const broken = Uint8Array.of(0, 0, 0, 20, 109, 111, 111, 118);
+  assert.throws(() => movie(broken, { ...cut, keys: [] }), /first video frame/);
+  assert.throws(
+    () => movie(broken, { ...cut, config: new Uint8Array() }),
+    /first video frame/,
+  );
+  assert.throws(() => movie(broken, cut), /audio track/);
+});
+
+test("a detached proxy cannot block use of its original, and restoration checks that grant again", async () => {
+  const uri = "ws-file://qa/proxy/video.mp4";
+  const host = {
+    resourceUri: "ws-file://qa/doc.fcproj",
+    async projectFile() {
+      throw Error("revoked");
+    },
+  };
+  const links = new MediaLinks(host);
+  links.picked("/files/video (2).mp4", { uri, sha256: "0".repeat(64) });
+  const status = { path: "/files/video.mp4", proxy: null };
+  const api = {
+    async execute(command) {
+      assert.equal(command, "media.status");
+      return [status];
+    },
+  };
+  await links.validate(api);
+  status.proxy = { path: "/files/video (2).mp4" };
+  await assert.rejects(links.validate(api), /revoked/);
 });

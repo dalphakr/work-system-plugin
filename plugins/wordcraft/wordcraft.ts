@@ -7,6 +7,9 @@ import type {
   Json,
 } from "@work-system/craft-plugin-kit/types";
 import { z } from "zod";
+import { lastExport, opened as openedAgain } from "./outputs.ts";
+import { bindProjectFiles, restoreFonts } from "./project-files.ts";
+import { screen, screenId } from "./screen.ts";
 
 // WordCraft's page commands (wordcraft-cli commands, window.wordcraft) behind
 // the kit's adapter. The command ids and parameters are WordCraft 0.21.0's.
@@ -27,8 +30,8 @@ const selected = z.object({
   text: z.string().catch(""),
   format: z.object({ styleName: z.string().nullish() }).nullish(),
 });
-const opened = z.object({ id: z.number().int() });
-const screen = z.object({
+const openResult = z.object({ id: z.number().int() });
+const uiState = z.object({
   caret: z.unknown(),
   dialogs: z.array(z.unknown()).catch([]),
   documents: z
@@ -205,59 +208,16 @@ export function editsOnKey(event: Key) {
   return true;
 }
 
-/** The engine's document each page shows: the file the screen opened. */
-const shown = new WeakMap<CraftPage, number>();
 const previews = new WeakSet<CraftPage>();
-/** The opened file's name, which every save of the screen goes back to. */
-let openedName: string | undefined;
-/** The screen is asking WordCraft to save (the kit waits for its bytes). */
-let saving = false;
-
-function extensionOf(name: string) {
-  const dot = name.lastIndexOf(".");
-  return dot < 0 ? "" : name.slice(dot + 1).toLowerCase();
-}
+/** Pages whose added fonts came back already. */
+const fontsRestored = new WeakSet<CraftPage>();
 
 function fileNameOf(path: string) {
   return path.split(/[\\/]/).pop() ?? path;
 }
 
-const posted = z
-  .object({
-    name: z.string(),
-    saveAs: z.boolean().optional(),
-    bytes: z.instanceof(ArrayBuffer),
-  })
-  .passthrough();
-
-/**
- * WordCraft's File tab can still Save As or Export to another Word or
- * OpenDocument file. That posts wordcraft:save with saveAs, which the kit
- * drops because only the host makes files, and the app then reports no
- * unsaved changes, which would hide edits the stored file doesn't have. The
- * save reaches the kit as the opened file's own: the kit counts the app as
- * saved but still stores the edits, and the screen's next save goes back to
- * the opened file's name. Bytes of another type never stand in for a save the
- * screen asked for.
- */
-export function routeSaveAs(canvas: EventTarget | null) {
-  canvas?.addEventListener("wordcraft:save", (event) => {
-    if (!(event instanceof CustomEvent)) return;
-    const save = posted.safeParse(event.detail);
-    const name = openedName;
-    if (!save.success || !save.data.saveAs || !name) return;
-    if (saving && extensionOf(save.data.name) !== extensionOf(name)) return;
-    event.stopImmediatePropagation();
-    canvas.dispatchEvent(
-      new CustomEvent("wordcraft:save", {
-        detail: { ...save.data, name, saveAs: false },
-      }),
-    );
-  });
-}
-
 async function inspectScreen(page: CraftPage) {
-  return screen.parse(await page.uiInspect({}));
+  return uiState.parse(await page.uiInspect({}));
 }
 
 /** Runs a command on the screen's document, whichever document the app shows. */
@@ -266,7 +226,7 @@ async function onShown(
   command: string,
   params: Record<string, unknown> = {},
 ) {
-  const doc = shown.get(page);
+  const doc = screenId(page);
   if (doc === undefined) return page.execute(command, params);
   return page.request("engine.execute", { command, params, doc });
 }
@@ -319,7 +279,18 @@ export const wordcraft: CraftAdapter = {
 
   async ready(page, { preview }) {
     if (preview) previews.add(page);
+    screen.preview = preview;
     await page.execute("ui.language", { value: "en" });
+    // Fonts added from project files on earlier visits, read again with the
+    // member's access. The document lays out again as each one arrives.
+    if (!fontsRestored.has(page)) {
+      fontsRestored.add(page);
+      void restoreFonts(page).catch(() => {});
+    }
+  },
+
+  bindHost(host) {
+    bindProjectFiles(host);
   },
 
   async theme(page, theme) {
@@ -327,31 +298,54 @@ export const wordcraft: CraftAdapter = {
   },
 
   async open(page, name, base64) {
-    const result = opened.parse(
+    const result = openResult.parse(
       await page.execute("file.open", { path: name, data: base64 }),
     );
-    shown.set(page, result.id);
-    openedName = name;
+    Object.assign(screen, {
+      page,
+      id: result.id,
+      name,
+      bytes: base64,
+      active: result.id,
+      requested: undefined,
+    });
+    openedAgain();
     await closeOthers(page, result.id);
     await settleView(page);
   },
 
-  // Save writes the opened file under its own name: wordcraft:save with
-  // saveAs false, and the document counts as saved. After a Save As in the
-  // File tab the document has another name: saving it under the opened name
-  // again (routeSaveAs passes that save on) makes it the opened file again.
+  // Save writes the screen's file under its own name: wordcraft:save with
+  // saveAs false, and the document counts as saved. After a Save As in another
+  // format the document has another name. Saving it under the file's name
+  // again makes it the screen's file again: WordCraft posts that save with
+  // saveAs true, which the save hook hands the kit as the file's own.
   async save(page) {
-    saving = true;
+    const doc = screenId(page);
+    const name = screen.name;
+    const { documents } = await inspectScreen(page);
+    const path = documents.find((item) => item.id === doc)?.path;
+    // WordCraft posts a save only for the document it shows. Show the
+    // screen's file for the save when the member is in another document.
+    const active = documents.find((item) => item.active)?.id;
+    const away = doc !== undefined && active !== undefined && active !== doc;
+    if (away) {
+      screen.switching = true;
+      await page.execute("view.switchWindows", { id: doc });
+    }
+    screen.requested = name;
     try {
-      const doc = shown.get(page);
-      const { documents } = await inspectScreen(page);
-      const path = documents.find((item) => item.id === doc)?.path;
-      const name = openedName;
       if (name && path && fileNameOf(path) !== name)
         await onShown(page, "file.save", { path: name });
       else await onShown(page, "file.save");
     } finally {
-      saving = false;
+      screen.requested = undefined;
+      if (away)
+        await page
+          .execute("view.switchWindows", { id: active })
+          .catch(() => {})
+          .finally(() => {
+            screen.switching = false;
+          });
     }
   },
 
@@ -361,15 +355,45 @@ export const wordcraft: CraftAdapter = {
     );
   },
 
+  // Work System's Save while WordCraft shows a document made or opened in it
+  // (File › New, Open): that document is saved as a separate file. The
+  // screen's file is saved as usual otherwise.
+  async saveSeparate(page) {
+    const { documents } = await inspectScreen(page);
+    const active = documents.find((doc) => doc.active);
+    const own = screenId(page);
+    if (!active || own === undefined || active.id === own) return undefined;
+    screen.active = active.id;
+    const before = lastExport();
+    await page.request("engine.execute", {
+      command: "file.save",
+      params: {},
+      doc: active.id,
+    });
+    const after = lastExport();
+    // No separate file: WordCraft refused the save and says why.
+    return after !== before && (await after) === true;
+  },
+
   async inspect(page) {
     const [undo, state] = await Promise.all([
       onShown(page, "edit.undoHistory"),
       inspectScreen(page),
     ]);
     const steps = history.parse(undo);
+    const own = screenId(page);
+    const shownHere =
+      own === undefined ||
+      state.documents.some((doc) => doc.id === own && doc.active);
     return {
-      // Typing merges into one undo step, so the caret tells those edits apart.
-      token: JSON.stringify([steps.depth, steps.undo, steps.redo, state.caret]),
+      // Typing merges into one undo step, so the caret tells those edits
+      // apart. The caret is another document's while the member is there.
+      token: JSON.stringify([
+        steps.depth,
+        steps.undo,
+        steps.redo,
+        shownHere ? state.caret : null,
+      ]),
       undo: steps.depth,
       busy: state.dialogs.length > 0 || state.ui.backstage,
     };

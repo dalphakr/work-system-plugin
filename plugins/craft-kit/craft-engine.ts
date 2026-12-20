@@ -20,7 +20,7 @@ declare global {
 
 export type CraftEvents = {
   dirty(dirty: boolean): void;
-  separateOutput(): void;
+  separateOutput(bytes: Uint8Array, name: string): void;
   /** The app posted a save of its document under this name. */
   saved(bytes: Uint8Array, name: string): void;
   /**
@@ -191,7 +191,10 @@ export async function startCraftEngine(
     if (message.data.saveAs || message.data.export) {
       // Some engines follow a separate output with dirty=false. It cannot
       // acknowledge the linked file or satisfy a pending save request.
-      events.separateOutput();
+      events.separateOutput(
+        new Uint8Array(message.data.bytes),
+        message.data.name,
+      );
       return;
     }
     events.saved(new Uint8Array(message.data.bytes), message.data.name);

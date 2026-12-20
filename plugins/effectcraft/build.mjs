@@ -24,10 +24,34 @@ const { zip } = await buildCraftPlugin({
     const binding = "const ret = arg0.files;";
     if (glue?.split(binding).length !== 3)
       throw Error("Unexpected file picker bindings in the release.");
+    // The standalone web host clicks a temporary anchor for *every*
+    // download, even internal saveCopy checks. Hand the exact Blob to the
+    // adapter before the host removes the element or revokes the URL.
+    const create = "const ret = URL.createObjectURL(arg1);";
+    const revoke = "URL.revokeObjectURL(getStringFromWasm0(arg0, arg1));";
+    const click = "arg0.click();";
+    if ([create, revoke, click].some((expr) => glue.split(expr).length !== 2))
+      throw Error("Unexpected EffectCraft download bindings.");
+    const routed =
+      `
+      const outputBlobs=new Map();
+      let routeDownload;
+      export function installDownloadRoute(route){ routeDownload=route; }
+    ` +
+      glue
+        .replace(create, `${create} outputBlobs.set(ret,arg1);`)
+        .replace(
+          revoke,
+          "const url=getStringFromWasm0(arg0,arg1); outputBlobs.delete(url); URL.revokeObjectURL(url);",
+        )
+        .replace(
+          click,
+          "if(!(arg0 instanceof HTMLAnchorElement && arg0.download && routeDownload?.(arg0.download,outputBlobs.get(arg0.href))))arg0.click();",
+        );
     files.set(
       glueName,
       Buffer.from(
-        glue.replaceAll(
+        routed.replaceAll(
           binding,
           `
       const selected=arg0.files;

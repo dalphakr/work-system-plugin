@@ -39,7 +39,7 @@ node "$cli" exec file.newSequence name=Opening width=1920 height=1080 fps=24 --s
 
 ## Media and output
 
-The project references media. Browser imports live in the current virtual file table, and desktop paths can show offline in the screen. For durable media, use authorized workspace files with the CLI. Check `probe` before importing and inspect the result and offline list afterward. Avoid relinking unrelated or missing sources by name alone.
+File → Import in Work System records selected media as project-relative paths and keeps the local grant metadata outside the document. Reopen checks the source bytes and current permissions. A dropped file, a desktop-only path or a grant from a different installation can be offline. Keep the project folder layout intact. Caption imports are stored in the sequence. Check `probe` before importing and inspect the result and offline list afterward. Avoid relinking unrelated or missing sources by name alone.
 
 ```sh
 node "$cli" probe shots/intro.mov
@@ -50,3 +50,8 @@ node "$cli" --project Cut.fcproj export review.mp4 --format h264
 ```
 
 Render only requested deliverables or use an authorized temporary path for checks. Export to a new destination. Check the command exit status and `offlineMedia` before reporting success. A file can exist with placeholder frames after an offline error. Report the affected item IDs and which frames or ranges were verified. Use the headless CLI directly, without a persistent server.
+
+
+For a browser MP4, use the File tab’s **Export MP4** action and keep the tab open. It uses the active sequence, full-resolution Program frames and an AAC mix. For other render settings use the authorized headless export above or the installed desktop editor. Confirm the destination separately from the project save.
+
+To prepare proxies with the native CLI, check the selected item IDs and media first. Run `node "$cli" describe media.createProxies`. Use `items` for the inspected IDs, an unused authorized `destination`, a supported preset such as `h264_quarter`, and `wait=true`. Use `attach=true` and `--save` only when the user requested a project edit. Verify originals and proxies with `exec media.status`. A CLI path alone cannot grant the web editor access. The member can select the generated file through **Clip → Proxy → Attach Proxies**.

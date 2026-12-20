@@ -1,7 +1,7 @@
 {
   "name": "lightcraft",
-  "version": "0.1.0",
-  "description": "Edit LightCraft presets and XMP develop settings, and inspect photos and camera raw files.",
+  "version": "0.2.0",
+  "description": "Develop photos and camera raw files, organize project references, edit presets and LightCraft XMP, and export images.",
   "interface": {
     "displayName": "LightCraft",
     "composerIcon": "./assets/lightcraft.png"

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { deckcraft, formats } from "./deckcraft.ts";
+import { withDocumentFonts } from "./document-font.ts";
 import { checkPackage } from "./package-format.ts";
 
 // Saved by the 0.20.0 web engine from a blank slide and one synthetic rounded rectangle.
@@ -95,7 +96,7 @@ test("all screens agree on formats and only matching writers can edit", () => {
   );
   const host = manifest.extensions["work-system"];
   assert.equal(manifest.name, deckcraft.id);
-  assert.equal(manifest.version, "0.1.0");
+  assert.equal(manifest.version, "0.2.0");
   assert.deepEqual(
     host.fileTypes.map((t) => t.extension),
     Object.keys(formats),
@@ -129,7 +130,9 @@ test("host opening replaces the start deck and refuses saves after switching or 
   class Canvas extends EventTarget {}
   const canvas = new Canvas();
   globalThis.HTMLCanvasElement = Canvas;
-  globalThis.document = { getElementById: () => canvas };
+  globalThis.document = {
+    getElementById: (id) => (id === "deckcraft_canvas" ? canvas : null),
+  };
   t.after(() => {
     Reflect.deleteProperty(globalThis, "document");
     Reflect.deleteProperty(globalThis, "HTMLCanvasElement");
@@ -167,8 +170,18 @@ test("host opening replaces the start deck and refuses saves after switching or 
   post("Shape.deckcraft", false);
   assert.deepEqual(accepted, ["Shape.deckcraft"]);
   post("Shape.deckcraft", true);
-  post("Shape.deckcraft", false);
-  assert.equal(accepted.length, 1);
+  assert.deepEqual(accepted, ["Shape.deckcraft", "Shape copy.deckcraft"]);
+  await deckcraft.save(page);
+  screen.documents[0].path = "Shape.pptx";
+  post("Shape.pptx", true);
+  await deckcraft.save(page);
+  assert.equal(
+    await deckcraft.encode(page, "deckcraft"),
+    native.toString("base64"),
+  );
+  assert.deepEqual(calls.at(-1), ["file.saveBytes", { format: "deckcraft" }]);
+  await assert.rejects(deckcraft.encode(page, "pptx"));
+  post("Unrelated.deckcraft", true);
   await assert.rejects(deckcraft.save(page));
   await open();
   screen.documents.push({ path: "Unrelated.deckcraft" });
@@ -180,7 +193,7 @@ test("host opening replaces the start deck and refuses saves after switching or 
   repaired = true;
   await assert.rejects(open(), /overwritten/);
   await assert.rejects(deckcraft.save(page));
-  assert.equal(calls.filter((c) => c[0] === "file.save").length, 1);
+  assert.equal(calls.filter((c) => c[0] === "file.save").length, 3);
   repaired = false;
   await open();
   await assert.rejects(
@@ -331,5 +344,53 @@ test("a read-only burst and ribbon Undo both return to the saved history positio
     await deckcraft.undo(page);
     assert.equal(position, 1);
     assert.equal((await deckcraft.inspect(page)).undo, 0);
+  }
+});
+
+test("File and Preview register the offline fonts before layout and reuse them on reopen", async () => {
+  const data = ["Inter", "NanumGothic"].map((name) =>
+    readFileSync(
+      new URL(`./fonts/${name}-Regular.ttf`, import.meta.url),
+    ).toString("base64"),
+  );
+  for (const preview of [false, true]) {
+    const events = [];
+    const page = {
+      async execute(command, params) {
+        assert.equal(params.data, data[events.length]);
+        events.push(command);
+        return { faces: 1 };
+      },
+    };
+    const adapter = withDocumentFonts(
+      {
+        async ready(_, options) {
+          assert.equal(options.preview, preview);
+          events.push("ready");
+        },
+        async open() {
+          events.push("open");
+        },
+      },
+      {
+        Inter: `data:font/ttf;base64,${data[0]}`,
+        "Nanum Gothic": `data:font/ttf;base64,${data[1]}`,
+      },
+    );
+    await adapter.ready(page, { preview });
+    await adapter.open(page);
+    await adapter.open(page);
+    assert.deepEqual(events, ["font.add", "font.add", "ready", "open", "open"]);
+  }
+});
+
+test("a missing or rejected font stops initialization", async () => {
+  const page = { execute: async () => ({ faces: 0 }) };
+  const adapter = { ready: () => assert.fail("unexpected layout") };
+  for (const url of ["font.ttf", "data:font/ttf;base64,AA=="]) {
+    await assert.rejects(
+      withDocumentFonts(adapter, { "Nanum Gothic": url }).ready(page, {}),
+      /Nanum Gothic/,
+    );
   }
 });

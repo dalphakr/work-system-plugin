@@ -1,0 +1,24 @@
+{
+  "sources": {
+    "Inter Regular": {
+      "copyright": "Copyright (c) 2016 The Inter Project Authors",
+      "license": "OFL-1.1",
+      "notice": "OFL-Inter.txt",
+      "source": "https://github.com/storytold/vectorcraft/tree/v0.26.0/assets/fonts",
+      "file": "Inter-Regular.ttf"
+    },
+    "Nanum Gothic Regular": {
+      "copyright": "Copyright (c) 2010 NHN Corporation",
+      "license": "OFL-1.1",
+      "notice": "OFL-nanum-gothic.txt",
+      "source": "https://github.com/storytold/vectorcraft/releases/download/v0.26.0/vectorcraft-web-0.26.0.zip",
+      "file": "fonts/76f45ef4a6bcff34/NanumGothic-Regular.ttf"
+    }
+  },
+  "sha256": {
+    "fonts/Inter-Regular.ttf": "40d692fce188e4471e2b3cba937be967878f631ad3ebbbdcd587687c7ebe0c82",
+    "licenses/OFL-Inter.txt": "262481e844521b326f5ecd053e59b98c8b2da78c8ee1bdbb6e8174305e54935a",
+    "fonts/NanumGothic-Regular.ttf": "76f45ef4a6bcff344c837c95a7dcc26e017e38b5846d5ae0cdcb5b86be2e2d31",
+    "licenses/OFL-nanum-gothic.txt": "eeacf16032901d0ed0456876ec77b8f0fda6b3fecec7d972f8543eb602e6c30f"
+  }
+}

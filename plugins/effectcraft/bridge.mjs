@@ -1,11 +1,12 @@
 // EffectCraft's standalone release installs no page API or canvas events on its
 // own. Keep the engine's public control protocol and provide the kit's facade.
 import init, * as ec from "craft-native";
-import { bindFiles } from "./project.ts";
+import { bindFiles, nativeOutput } from "./project.ts";
 
 export default async function start(options) {
   const canvas = document.getElementById("effectcraft_canvas");
   await init(options);
+  ec.installDownloadRoute(nativeOutput);
   await ec.start(canvas.id);
   const request = (method, params = {}) => ec.request(method, params);
   const execute = (command, params = {}) =>

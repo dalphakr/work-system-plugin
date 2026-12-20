@@ -5,7 +5,11 @@ import type {
   Json,
 } from "@work-system/craft-plugin-kit/types";
 import { z } from "zod";
+import { trackSettings } from "./editor-settings.ts";
+import { outputQueue } from "./outputs.ts";
 import manifest from "./plugin.json" with { type: "json" };
+import { type ProjectHost, ProjectImages } from "./project-images.ts";
+import { projectTools } from "./project-tools.ts";
 
 const id = z.number().int().nonnegative();
 const rect = z.object({
@@ -16,6 +20,7 @@ const rect = z.object({
 });
 const summary = z.object({
   uid: id,
+  path: z.string().nullish(),
   revision: id,
   dirty: z.boolean(),
   history: z.array(z.string()),
@@ -96,6 +101,9 @@ const sessions = new WeakMap<
 // A File frame has one active source. The host still owns permissions,
 // reference, attachment, draft, conflict, and revision checks.
 let writableName: string | undefined;
+let host: ProjectHost | undefined;
+let project: ReturnType<typeof projectTools> | undefined;
+let readOnly = true;
 const previews = new WeakSet<CraftPage>();
 const approved = new WeakSet<Event>();
 const settling = new WeakSet<CraftPage>();
@@ -150,7 +158,12 @@ function publish(kind: string, detail: object) {
   canvas.dispatchEvent(event);
 }
 
-async function encoded(page: CraftPage, format: string, compress: boolean) {
+async function encoded(
+  page: CraftPage,
+  format: string,
+  compress: boolean,
+  hasPath = false,
+) {
   const options =
     format === "vectorcraft"
       ? { compress }
@@ -158,7 +171,11 @@ async function encoded(page: CraftPage, format: string, compress: boolean) {
         ? { useArtboards: false }
         : { aiVersion: "pdf", pdfCompatible: true };
   const output = result.parse(
-    await page.execute("document.save", { format, options }),
+    // Save As retargets VectorCraft's internal path, even on the web. Serialize
+    // without that path so subsequent source saves keep their original format.
+    hasPath
+      ? await page.execute("document.export", { format, ...options })
+      : await page.execute("document.save", { format, options }),
   );
   if (
     output.format !== format ||
@@ -187,7 +204,12 @@ async function serialize(page: CraftPage) {
     view.fileDialog != null
   )
     throw Error("Finish the active drawing operation first.");
-  const output = await encoded(page, current.format, current.compress);
+  const output = await encoded(
+    page,
+    current.format,
+    current.compress,
+    !!doc.path,
+  );
   const raw = atob(output.dataBase64);
   const bytes = new Uint8Array(raw.length);
   for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
@@ -207,16 +229,26 @@ export const vectorcraft: CraftAdapter = {
   canSaveOpened(name) {
     return name === writableName;
   },
+  bindHost(connection) {
+    host = connection;
+  },
+  readOnly(value) {
+    readOnly = value;
+    project?.accessChanged();
+  },
   async ready(page, { preview }) {
     if (preview) previews.add(page);
     else await watchDock(page);
+    const workspace = preview ? undefined : window.workSystemCraft;
+    const output = workspace && outputQueue(page, workspace);
+    if (workspace?.preferences) await trackSettings(page, workspace);
     const release = () => interacting.delete(page);
     for (const type of ["pointerdown", "compositionstart"])
       window.addEventListener(type, () => interacting.add(page), true);
     for (const type of ["pointerup", "pointercancel", "compositionend", "blur"])
       window.addEventListener(type, release, true);
     // All browser downloads (including exports) carry saveAs:false. Only a
-    // response to our own document.save may reach Work System's pending write.
+    // response to a guarded capture may reach Work System's pending write.
     document.addEventListener(
       "vectorcraft:save",
       (e) => {
@@ -224,16 +256,20 @@ export const vectorcraft: CraftAdapter = {
         e.stopImmediatePropagation();
         const current = sessions.get(page);
         if (current?.dirty) current.exportPending = true;
-        // File > Save As and Export would otherwise claim a browser download.
-        // The bridge can only write the source the host provided.
-        queueMicrotask(() => {
-          void page
-            .request("ui.set", {
-              status:
-                "Work System saves the linked drawing only. No separate file was created.",
-            })
-            .catch(() => {});
-        });
+        if (
+          !current ||
+          !(e instanceof CustomEvent) ||
+          !output ||
+          !workspace ||
+          e.target !== document.getElementById("vectorcraft_canvas")
+        )
+          return;
+        const uri = workspace.resourceUri;
+        void output(
+          current.name,
+          e.detail,
+          () => sessions.get(page) === current && workspace.resourceUri === uri,
+        );
       },
       true,
     );
@@ -266,6 +302,8 @@ export const vectorcraft: CraftAdapter = {
     await page.execute("window.brightness", { brightness: theme });
   },
   async open(page, name, base64) {
+    project?.dispose();
+    project = undefined;
     writableName = undefined;
     const ext = name.split(".").pop()?.toLowerCase() ?? "";
     if (!Object.hasOwn(formats, ext)) throw Error("Unsupported drawing type.");
@@ -331,12 +369,22 @@ export const vectorcraft: CraftAdapter = {
     await page.execute("view.fitAll", {});
     if (editable && !previews.has(page)) writableName = name;
     const warning = file.warnings[0];
-    if (
-      !previews.has(page) &&
-      (warning ||
-        check.ui?.status?.startsWith("Work System saves the linked drawing"))
-    )
-      await page.request("ui.set", { status: warning ?? "" }).catch(() => {});
+    if (!previews.has(page) && warning)
+      await page.request("ui.set", { status: warning }).catch(() => {});
+    if (!host || previews.has(page) || !editable) return;
+    const workspace = window.workSystemCraft;
+    const uri = workspace?.resourceUri;
+    if (!uri?.startsWith("ws-file://")) return;
+    const current = sessions.get(page);
+    const enabled = () =>
+      !readOnly &&
+      writableName === name &&
+      current === sessions.get(page) &&
+      workspace.resourceUri === uri;
+    const images = new ProjectImages(page, host, workspace, doc.uid, enabled);
+    project = projectTools(page, host, workspace, images, enabled, () =>
+      interacting.has(page),
+    );
   },
   async save(page) {
     const { current, bytes, snapshot } = await serialize(page);
@@ -373,6 +421,7 @@ export const vectorcraft: CraftAdapter = {
       undo: doc.history.length,
       busy:
         interacting.has(page) ||
+        !!project?.busy() ||
         view.dialogs.length > 0 ||
         view.fileDialog != null ||
         view.opening.length > 0 ||
@@ -400,7 +449,7 @@ export const vectorcraft: CraftAdapter = {
       ...new Set(
         commands.flatMap((c) =>
           c.shortcut &&
-          /^file\.(?:new|close|open|save|revert|print|export)/.test(c.id)
+          /^file\.(?:new|close|open|save$|revert|print)/.test(c.id)
             ? [c.shortcut]
             : [],
         ),
@@ -409,6 +458,8 @@ export const vectorcraft: CraftAdapter = {
   },
   editsOnKey(e) {
     if (e.isComposing) return true;
+    if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "s")
+      return false;
     if (e.ctrlKey || e.metaKey)
       return !["c", "a", "0", "-", "=", "+"].includes(e.key.toLowerCase());
     return ![

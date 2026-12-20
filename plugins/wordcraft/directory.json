@@ -1,0 +1,4 @@
+{
+  "category": "Documents",
+  "editable": ["docx", "docm", "dotx", "dotm", "odt", "ott", "fodt", "rtf"]
+}

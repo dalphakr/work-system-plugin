@@ -8,10 +8,17 @@ async function run(id: string, params: Record<string, unknown> = {}) {
   const text = await command(id, JSON.stringify(params));
   if (typeof text !== "string") throw new Error("Missing LightCraft response.");
   if (
-    /^(develop|history|edit|crop|mask|spot|profile|preset|version|pointColor|beforeAfter)\./.test(
+    (/^(develop|history|edit|crop|mask|spot|profile|preset|version|pointColor|beforeAfter|album|photo)\./.test(
       id,
     ) &&
-    id !== "develop.get"
+      !["develop.get", "photo.inspect", "history.list"].includes(id)) ||
+    ([
+      "library.sort",
+      "library.preferences",
+      "library.xmpPreferences",
+      "view.navigate",
+    ].includes(id) &&
+      Object.keys(params).length)
   )
     window.dispatchEvent(new Event("lightcraft-edit"));
   return JSON.parse(text);

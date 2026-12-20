@@ -5,10 +5,10 @@ Work System requests `https://github.com/dalphakr/work-system-plugin/releases/la
 ## Build and verify
 
 1. Set the release number in the root `package.json`. Bump changed plugin manifests and package versions, including those rebuilt with a changed kit. Keep previously published tags and assets immutable.
-2. In a clean checkout, use the pinned pnpm version and a supported Node version. Run `node scripts/bootstrap.mjs`, `pnpm run check` and `pnpm run build`. If the bootstrap pin changes, move the old generated checkout aside before setup.
-3. Check the per-plugin notices, engine archive and CLI digests, icon, storage permissions and format matrix. Run `cd artifacts && shasum -a 256 -c SHA256SUMS`. The checksum file covers the catalog and all ZIPs in the current build.
-4. Exercise the actual ZIPs against a disposable Work System workspace. Confirm the review step, workspace installation, member visibility, Global, Preview and File. Reopen a changed document and verify that a read-only input cannot write.
-5. Commit source, tests and notices. Exclude the bootstrap checkout, dependencies, engine caches and build outputs.
+2. In a clean checkout, use the pinned pnpm version and a supported Node version. Run `node scripts/bootstrap.mjs`, `node scripts/plugin-index.mjs`, `pnpm run check` and `pnpm run build`. If the bootstrap pin changes, move the old generated checkout aside before setup.
+3. Check each plugin’s notices, dependencies, permissions, entry points and any supported file formats. Verify external downloads against pinned digests. Run `cd artifacts && shasum -a 256 -c SHA256SUMS`. The checksum file covers the catalog and all ZIPs in the current build.
+4. Exercise the actual ZIPs against a disposable Work System workspace. Confirm the review step, workspace installation, member visibility and all declared entry points. For editors, reopen a changed document and verify that a read-only input cannot write.
+5. Review the generated list and the readme linked from each entry. Commit the index, source, tests and notices. Exclude the bootstrap checkout, dependencies, engine caches and build outputs.
 
 ## Publish
 
@@ -18,4 +18,4 @@ If a release is defective, select the previous known-good release as Latest when
 
 ## Catalog contract
 
-`schemaVersion` is 1. Entries contain a stable name, display name, description, plugin version, category, file extensions, editable and conditional formats, compressed size, SHA-256 and an optional local PNG thumbnail. The host determines download locations. A catalog entry cannot specify an arbitrary download server. The index is limited to 512 KiB and the Work System package limit is 100 MiB for both ZIP and expanded content. These editors do not declare server programs.
+`schemaVersion` is 1. Entries contain a stable name, display name, description, plugin version, category, file extensions, editable and conditional formats, compressed size, SHA-256 and an optional local PNG thumbnail. The host determines download locations. A catalog entry cannot specify an arbitrary download server. The index is limited to 512 KiB and the Work System package limit is 100 MiB for both ZIP and expanded content. The directory accepts packages with screens and no server program.

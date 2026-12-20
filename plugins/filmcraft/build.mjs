@@ -1,4 +1,3 @@
-import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { buildCraftPlugin } from "@work-system/craft-plugin-kit/build";
 import { version } from "./skills/filmcraft/scripts/filmcraft-cli.mjs";
@@ -21,7 +20,7 @@ const { zip } = await buildCraftPlugin({
   entry,
   licenses,
   wrapGlue: fileURLToPath(new URL("./web.mjs", import.meta.url)),
-  async transformFiles(files) {
+  transformFiles(files) {
     for (const name of files.keys()) {
       if (/^OFL-.*\.txt$/.test(name)) licenses[name] = name;
     }
@@ -53,14 +52,12 @@ const { zip } = await buildCraftPlugin({
       )
       .replace(click, "void pickMedia(arg0);")
       .replaceAll(readFiles, "const ret = mediaFiles(arg0.files);");
-    files.set(
-      "snippets/media.js",
-      await readFile(new URL("./media.mjs", import.meta.url)),
-    );
+    // Both entry points must share the current document and picker state.
+    const media = fileURLToPath(new URL("./media.ts", import.meta.url));
     files.set(
       entry.glue,
       Buffer.from(
-        `import {mediaFiles,pickMedia} from "./snippets/media.js";\n${patched}`,
+        `import {mediaFiles,pickMedia} from ${JSON.stringify(media)};\n${patched}`,
       ),
     );
   },
