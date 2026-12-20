@@ -1,4 +1,5 @@
 import "@work-system/craft-plugin-kit/style.css";
+import "./preview.css";
 import { startCraftFile } from "@work-system/craft-plugin-kit/file";
 import { pdfcraft } from "./pdfcraft.ts";
 

@@ -1,5 +1,6 @@
 import type { CraftPage } from "@work-system/craft-plugin-kit/types";
 import { z } from "zod";
+import { syncEditingTools } from "./actions.ts";
 import { capturePrint } from "./print.ts";
 import { forgetRemovedFonts } from "./project-files.ts";
 import { notice, screen } from "./screen.ts";
@@ -25,6 +26,7 @@ const posted = z
   .passthrough();
 const dirtyMessage = z.object({ dirty: z.boolean() });
 const inspected = z.object({
+  dialogs: z.array(z.unknown()).catch([]),
   documents: z
     .array(
       z.object({
@@ -39,6 +41,7 @@ const inspected = z.object({
     .object({
       backstage: z.boolean().catch(false),
       backstagePage: z.string().nullish().catch(null),
+      ribbonCollapsed: z.boolean().optional(),
     })
     .catch({ backstage: false, backstagePage: null }),
 });
@@ -106,7 +109,7 @@ export function lastExport() {
   return exports;
 }
 
-async function inspect(page: CraftPage) {
+export async function inspectFile(page: CraftPage) {
   return inspected.parse(await page.uiInspect({}));
 }
 
@@ -118,7 +121,9 @@ async function inspect(page: CraftPage) {
  */
 async function pointBack(page: CraftPage, id: number, name: string) {
   for (let i = 0; i < 20; i++) {
-    const doc = (await inspect(page)).documents.find((item) => item.id === id);
+    const doc = (await inspectFile(page)).documents.find(
+      (item) => item.id === id,
+    );
     const path = doc?.path ? fileNameOf(doc.path) : undefined;
     if (!doc || path === name) return;
     if (path && extensionOf(path) === extensionOf(name)) {
@@ -136,7 +141,7 @@ async function pointBack(page: CraftPage, id: number, name: string) {
 /** A document saved as a separate file closes here; the screen's file stays. */
 async function closeSaved(page: CraftPage, id: number, name: string) {
   if (id === screen.id) return;
-  const docs = (await inspect(page)).documents;
+  const docs = (await inspectFile(page)).documents;
   if (!docs.some((doc) => doc.id === id)) return;
   await page.execute("file.closeDocument", { id, force: true });
   if (screen.id !== undefined)
@@ -150,6 +155,7 @@ let timer: ReturnType<typeof setTimeout> | undefined;
 let checking = Promise.resolve();
 let toldAboutDocuments = false;
 const ours = new WeakSet<Event>();
+let onReopen: ((page: CraftPage, name: string) => Promise<void>) | undefined;
 let onBackstage: (page: CraftPage, backstagePage: string | null) => void =
   () => {};
 
@@ -160,11 +166,12 @@ let onBackstage: (page: CraftPage, backstagePage: string | null) => void =
  */
 async function check(canvas: EventTarget) {
   const { page, id, name } = screen;
-  if (!page || id === undefined || !name) return;
-  const { documents: docs, ui } = await inspect(page);
+  if (screen.preview || !page || id === undefined || !name) return;
+  const { documents: docs, ui } = await inspectFile(page);
+  if (screen.preview || screen.page !== page || id !== screen.id) return;
   screen.active = docs.find((doc) => doc.active)?.id;
-  if (!screen.preview)
-    onBackstage(page, ui.backstage ? (ui.backstagePage ?? null) : null);
+  if (screen.active === id) syncEditingTools(page, id, ui.ribbonCollapsed);
+  onBackstage(page, ui.backstage ? (ui.backstagePage ?? null) : null);
   const own = docs.find((doc) => doc.id === id);
   if (!own) {
     await reopen(page, name, docs);
@@ -209,6 +216,8 @@ async function reopen(
         .execute("file.closeDocument", { id: doc.id, force: true })
         .catch(() => {});
   await page.execute("ui.backstage", { value: false });
+  if (screen.page === page && screen.id === opened.id && !screen.preview)
+    await onReopen?.(page, name);
   notice(`${name} stays open in this tab. Close the tab to close it.`);
 }
 
@@ -226,10 +235,13 @@ async function toBase64(bytes: Uint8Array) {
 export function watchEngine(
   canvas: EventTarget | null,
   backstage?: (page: CraftPage, backstagePage: string | null) => void,
+  reopened?: (page: CraftPage, name: string) => Promise<void>,
 ) {
   if (!canvas) return;
   if (backstage) onBackstage = backstage;
+  if (reopened) onReopen = reopened;
   const later = (delay: number) => {
+    if (screen.preview) return;
     clearTimeout(timer);
     timer = setTimeout(() => {
       checking = checking.then(() => check(canvas)).catch(() => {});
@@ -261,12 +273,14 @@ export function watchEngine(
     "wordcraft:save",
     (event) => {
       if (ours.has(event) || !(event instanceof CustomEvent)) return;
+      if (screen.preview) event.stopImmediatePropagation();
       const save = posted.safeParse(event.detail);
       if (!save.success) return;
       if (!save.data.saveAs && capturePrint(save.data.name, save.data.bytes)) {
         event.stopImmediatePropagation();
         return;
       }
+      if (screen.preview) return;
       const { page, name: opened, id } = screen;
       const other =
         screen.active !== undefined && id !== undefined && screen.active !== id;

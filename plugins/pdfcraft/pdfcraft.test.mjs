@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { fileActions } from "../craft-kit/menu.ts";
+import { pdfActions } from "./actions.ts";
 import { OutputQueue } from "./output.ts";
 import {
   anchor,
@@ -10,6 +12,7 @@ import {
   targetFor,
 } from "./pdfcraft.ts";
 import { PdfPreferences } from "./preferences.ts";
+import { groupThreads, initials, threadLayout } from "./threads.ts";
 
 const file = {
   doc: 7,
@@ -21,12 +24,12 @@ const file = {
 const active = { doc: 7, page: 2, selected_pages: [], selected_comment: null };
 const state = { documents: [file], active };
 
-test("the package opens only PDFs with the same engine in File and Preview", async () => {
+test("the package associates only PDFs with the File and Preview entry", async () => {
   const manifest = JSON.parse(
     await readFile(new URL("plugin.json", import.meta.url)),
   );
   assert.equal(manifest.name, pdfcraft.id);
-  assert.equal(manifest.version, "0.3.0");
+  assert.equal(manifest.version, "0.3.1");
   const ext = manifest.extensions["work-system"];
   assert.deepEqual(
     ext.fileTypes.map((f) => f.extension),
@@ -156,6 +159,7 @@ test("an annotation keeps its page and one-based annotation number", () => {
 async function session(t, options = {}) {
   class Canvas extends EventTarget {}
   const canvas = new Canvas();
+  canvas.clientWidth = options.width ?? 1118;
   globalThis.HTMLCanvasElement = Canvas;
   globalThis.document = {
     getElementById: (id) => (id === "pdfcraft_canvas" ? canvas : null),
@@ -238,7 +242,18 @@ async function session(t, options = {}) {
   await pdfcraft.ready(page, { preview: !!options.preview });
   canvas.addEventListener("pdfcraft:save", (e) => writes.push(e.detail));
   await load();
-  return { page, commands, writes, load, emit, data, doc, outputs, notices };
+  return {
+    page,
+    canvas,
+    commands,
+    writes,
+    load,
+    emit,
+    data,
+    doc,
+    outputs,
+    notices,
+  };
 }
 
 test("the host receives only a verified in-place save and can reload one tab", async (t) => {
@@ -281,7 +296,8 @@ for (const [label, options] of Object.entries({
     await assert.rejects(pdfcraft.save(page));
     assert.equal(writes.length, 0);
     if (options.preview) {
-      assert.ok(commands.some(([cmd]) => cmd === "view.fit_one_page"));
+      assert.deepEqual(fileActions(), []);
+      assert.ok(!commands.some(([cmd]) => cmd === "ui.workspace"));
       assert.ok(!commands.some(([cmd]) => cmd === "file.save"));
     }
   });
@@ -513,4 +529,396 @@ test("printing rejects changed or restricted PDFs before sending any pages", asy
     printPdf({ commands: async () => ({ commands: [] }) }, bytes),
     /not available/,
   );
+});
+
+test("attachment Preview returns the actual PDF without requesting the editor", async () => {
+  const bytes = new TextEncoder().encode("%PDF-1.7\npage content\n%%EOF");
+  const output = await pdfcraft.preview({
+    name: "campaign.pdf",
+    bytes,
+    signal: new AbortController().signal,
+    engine: () => assert.fail("preview must not start the editor"),
+  });
+  assert.equal(output, bytes);
+});
+
+test("the typed PDF menu preserves page actions, has no placement commands and keeps exports separate", async () => {
+  const invoked = [];
+  const options = {
+    page: 1,
+    pages: 3,
+    zoom: 88.2,
+    writable: true,
+    disabled: new Set(["edit.undo", "export.image"]),
+    invoke: async (command) => {
+      invoked.push(command);
+    },
+  };
+  for (const width of [410, 474, 600, 601, 704, 1118, 1424]) {
+    const actions = pdfActions({ ...options, width });
+    assert.equal(new Set(actions.map((a) => a.id)).size, actions.length);
+    assert.ok(actions.filter((a) => a.menu).every((a) => a.menu.length <= 32));
+    assert.ok(
+      actions.every(
+        (a) =>
+          a.label.length <= 80 &&
+          !/^(?:Print|Open in|Save now|Save a copy|Split view|New tab|Open comments)/i.test(
+            a.label,
+          ),
+      ),
+    );
+    const header = actions.filter((a) => a.placement === "toolbar");
+    assert.equal(
+      header.some((a) => a.label === "1 / 3 · 88%"),
+      width > 600,
+    );
+    assert.ok(header.some((a) => a.label === "Find in PDF"));
+    assert.ok(header.some((a) => a.menu === "Annotate"));
+    assert.ok(header.some((a) => a.menu === "Fill & Sign"));
+    assert.ok(actions.find((a) => a.label === "Undo").disabled);
+    assert.equal(
+      actions.filter((a) => a.group === "export" && a.disabled).length,
+      3,
+    );
+    assert.ok(actions.every((a) => a.group !== "export" || !a.placement));
+    if (width === 1118) for (const a of actions) if (!a.disabled) await a.run();
+  }
+  for (const id of [
+    "edit.find",
+    "comment.highlight",
+    "sign.fill.signature",
+    "page.rotate",
+    "page.insert",
+    "protect.password",
+    "form.prepare",
+    "ocr.recognize",
+    "file.properties",
+    "view.palette",
+    "file.save_as",
+    "optimize.reduce",
+    "export.text",
+    "export.all_images",
+  ]) {
+    assert.ok(invoked.includes(id), id);
+  }
+});
+
+test("a bound command rechecks its document, modal state, permission and native enablement", async (t) => {
+  const { doc, commands, load } = await session(t);
+  const action = (label) => fileActions().find((a) => a.label === label);
+  const sent = () =>
+    commands.filter(([m]) => m === "ui.workspace").map(([, p]) => p);
+  assert.deepEqual(sent(), [{ id: "bind", doc: 7, writable: true }]);
+  const annotate = action("Highlight");
+  await annotate.run();
+  assert.deepEqual(sent().at(-1), { id: "comment.highlight", doc: 7 });
+  doc.dialog = "properties";
+  await annotate.run();
+  doc.dialog = null;
+  doc.disabled_commands = ["comment.highlight"];
+  await annotate.run();
+  assert.ok(action("Highlight").disabled);
+  doc.disabled_commands = [];
+  const before = action("Rotate page");
+  doc.active.doc = 9;
+  await before.run();
+  doc.active.doc = 7;
+  await load();
+  await before.run();
+  const fresh = action("Rotate page");
+  pdfcraft.readOnly(true);
+  await fresh.run();
+  await settle();
+  assert.ok(!action("Rotate page"));
+  assert.ok(!fileActions().some((a) => a.group === "export"));
+  assert.equal(sent().length, 4);
+  assert.deepEqual(sent().at(-1), {
+    id: "permission",
+    doc: 7,
+    writable: false,
+  });
+  await action("Find in PDF").run();
+  assert.equal(sent().at(-1).id, "edit.find");
+});
+
+test("compression and split PDF delivery cannot become Save As or source writes", async (t) => {
+  const { page, emit, data, outputs, writes, commands } = await session(t, {
+    io: (name) => name !== "cancel.pdf",
+  });
+  const send = (id, name) =>
+    emit("save", { id, name, saveAs: true, bytes: data.buffer });
+  send("pdf-output", file.name);
+  send("pdf-extract-7-1", "first.pdf");
+  send("pdf-extract-7-1", "cancel.pdf");
+  send("pdf-extract-7-1", "skipped.pdf");
+  await settle();
+  assert.deepEqual(
+    outputs.map((o) => o.name),
+    [file.name, "first.pdf", "cancel.pdf"],
+  );
+  assert.deepEqual(
+    commands
+      .filter(([m, p]) => m === "ui.workspace" && p.extraction)
+      .map(([, p]) => p.saved),
+    [true, false, false],
+  );
+  assert.equal(writes.length, 0);
+  assert.equal(await pdfcraft.saveSeparate(page), undefined);
+  await pdfcraft.save(page);
+  assert.equal(writes.length, 1);
+});
+
+test("a page action cannot silently follow a changed page selection", async (t) => {
+  const { doc, commands } = await session(t);
+  const previous = fileActions().find((a) => a.label === "Delete page…");
+  doc.active.selected_pages = [1, 2];
+  await previous.run();
+  assert.equal(
+    commands.filter(([m, p]) => m === "ui.workspace" && p.id === "page.delete")
+      .length,
+    0,
+  );
+  await fileActions()
+    .find((a) => a.label === "Delete page…")
+    .run();
+  assert.equal(
+    commands.filter(([m, p]) => m === "ui.workspace" && p.id === "page.delete")
+      .length,
+    1,
+  );
+});
+
+test("no extraction confirmation is sent after the host withdraws edit access", async (t) => {
+  let finish;
+  const { commands, emit, data } = await session(t, {
+    io: () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  });
+  emit("save", {
+    id: "pdf-extract-7-2",
+    name: "page.pdf",
+    saveAs: true,
+    bytes: data.buffer,
+  });
+  await settle();
+  pdfcraft.readOnly(true);
+  finish(true);
+  await settle();
+  assert.ok(!commands.some(([m, p]) => m === "ui.workspace" && p.extraction));
+});
+
+test("page and annotation anchors use projected paper edges, CSS scale and visible bounds", () => {
+  const groups = groupThreads([
+    { page: 1, annotation: 1, id: "one", author: "Mina Kim" },
+    { page: 1, annotation: 1, id: "two", author: "June Lee" },
+    { page: 1, annotation: 1, id: "one", author: "Mina Kim" },
+    { page: 2, pages: [2, 4], id: "three", author: "한글" },
+    { page: 1, annotation: 2, id: "missing", author: "" },
+  ]);
+  assert.equal(initials("Mina Kim"), "MK");
+  assert.equal(initials("한글"), "한");
+  assert.deepEqual(
+    groups.map((g) => g.target),
+    [
+      [1, 1, 1],
+      [2, null, 4],
+    ],
+  );
+  assert.deepEqual(groups[0].ids, ["one", "two"]);
+  const frame = {
+    revision: 1,
+    width: 559,
+    height: 400,
+    positions: [
+      [0, 490, 152, 84, 0, 559, 400],
+      [1, 490, 290, 84, 0, 559, 400],
+    ],
+  };
+  assert.deepEqual(
+    threadLayout(groups, frame, 1118, 800).map((r) => [r.x, r.y]),
+    [
+      [992, 290],
+      [992, 580],
+    ],
+  );
+  const narrow = {
+    ...frame,
+    width: 410,
+    positions: [[0, 394, 152, 0, 0, 410, 400]],
+  };
+  assert.equal(threadLayout(groups, narrow, 410, 400)[0].x, 364);
+  for (const row of [
+    [0, 490, -5, 84, 0, 559, 400],
+    [0, 490, 396, 84, 0, 559, 400],
+    [1, 490, -1, 84, 0, 559, 400],
+    [0, 549, 55, 0, 0, 500, 400],
+    [4, 490, 100, 0, 0, 559, 400],
+  ]) {
+    assert.deepEqual(
+      threadLayout(groups, { ...frame, positions: [row] }, 1118, 800),
+      [],
+    );
+  }
+});
+
+test("only matching visible PDF anchors open the current Work System threads synchronously", async (t) => {
+  const { page, canvas, commands, emit, load } = await session(t);
+  const nodes = [];
+  class Element {
+    style = {};
+    children = [];
+    events = {};
+    isConnected = true;
+    append(...items) {
+      this.children.push(...items);
+    }
+    replaceChildren(...items) {
+      for (const c of this.children) c.remove();
+      this.children = items;
+    }
+    remove() {
+      this.isConnected = false;
+      for (const c of this.children) c.remove();
+    }
+    addEventListener(type, fn) {
+      this.events[type] = fn;
+    }
+    setAttribute() {}
+    getBoundingClientRect() {
+      return { left: 992, right: 1036, top: 337, bottom: 365 };
+    }
+  }
+  globalThis.document.createElement = () => new Element();
+  canvas.parentElement = { append: (layer) => nodes.push(layer) };
+  canvas.isConnected = true;
+  canvas.getBoundingClientRect = () => ({
+    left: 0,
+    top: 47,
+    width: 1118,
+    height: 800,
+  });
+  const calls = [];
+  const open = async (...args) => {
+    calls.push(args);
+  };
+  const places = [
+    { id: "ws-a", author: "Mina Kim", data: { page: 1, annotation: 1 } },
+    { id: "ws-b", author: "Jo Lee", data: { page: 1, annotation: 1 } },
+    { id: "wrong", author: "Wrong place", data: { page: 1, slide: 3 } },
+    { id: "bad", author: "Wrong annotation", data: { page: 1, annotation: 0 } },
+  ];
+  pdfcraft.comments(page, places, open);
+  const last = () => commands.filter(([, p]) => p?.id === "markers").at(-1)[1];
+  assert.deepEqual(last().targets, [[1, 1, 1]]);
+  assert.ok(!JSON.stringify(last()).includes("Mina"));
+  const revision = last().revision;
+  const send = (positions) =>
+    emit(
+      "positions",
+      JSON.stringify({ revision, width: 1118, height: 800, positions }),
+    );
+  send([]);
+  assert.equal(nodes.length, 0);
+  const visible = [[0, 980, 304, 168, 0, 1118, 800]];
+  send(visible);
+  const button = nodes.at(-1).children[0];
+  assert.deepEqual(
+    button.children.map((c) => c.textContent),
+    ["MK", "JL"],
+  );
+  const event = { isTrusted: true, detail: 1, clientX: 1004, clientY: 351 };
+  button.events.click({ ...event, isTrusted: false });
+  button.events.click({ ...event, clientY: 100 });
+  assert.equal(calls.length, 0);
+  button.events.click(event);
+  button.events.click(event);
+  assert.deepEqual(calls, [[["ws-a", "ws-b"], 1004, 351]]);
+  await settle();
+  send([]);
+  assert.equal(button.isConnected, false);
+  send(visible);
+  const second = nodes.at(-1).children[0];
+  pdfcraft.comments(page, [], open);
+  assert.deepEqual(last().targets, []);
+  send(visible);
+  second.events.click(event);
+  assert.equal(calls.length, 1);
+  assert.ok(!nodes.at(-1).isConnected);
+  pdfcraft.comments(page, places, open);
+  send(visible);
+  assert.ok(!nodes.at(-1).isConnected);
+  await load();
+  assert.deepEqual(last().targets, []);
+  pdfcraft.readOnly(true);
+  pdfcraft.comments(page, places, open);
+  assert.deepEqual(last().targets, []);
+});
+
+test("Preview never registers positions and protected files never export XFDF", async (t) => {
+  const { page, emit, commands, outputs } = await session(t, {
+    io: () => true,
+    preview: true,
+  });
+  pdfcraft.comments(
+    page,
+    [{ id: "ws", author: "Member", data: { page: 1 } }],
+    async () => assert.fail(),
+  );
+  assert.ok(!commands.some(([, p]) => p?.id === "markers"));
+  emit("save", {
+    id: "pdf-xfdf",
+    saveAs: true,
+    name: "test.xfdf",
+    bytes: new ArrayBuffer(24),
+  });
+  await settle();
+  assert.deepEqual(outputs, []);
+});
+
+test("annotation XFDF uses the separate download path and cancellation leaves conditional PDF save intact", async (t) => {
+  let accept = false;
+  const { page, commands, writes, outputs, emit, data, doc } = await session(
+    t,
+    { io: () => accept },
+  );
+  const action = () =>
+    fileActions().find((a) => a.label === "PDF annotations (.xfdf)");
+  doc.disabled_commands = ["comment.export"];
+  await action().run();
+  assert.equal(action().disabled, true);
+  assert.ok(!commands.some(([, p]) => p.id === "comment.export"));
+  doc.disabled_commands = [];
+  await pdfcraft.reveal(page, { page: 1 });
+  assert.equal(action().disabled, false);
+  await action().run();
+  assert.ok(commands.some(([, p]) => p.id === "comment.export" && p.doc === 7));
+  const xml =
+    '<?xml version="1.0" encoding="UTF-8"?>\n<xfdf xmlns="http://ns.adobe.com/xfdf/"><annots><text page="0" rect="1,2,3,4"><contents>주석</contents></text></annots><f href="Report.pdf"/></xfdf>';
+  const out = {
+    id: "pdf-xfdf",
+    name: "Report.xfdf",
+    saveAs: true,
+    bytes: new TextEncoder().encode(xml).buffer,
+  };
+  emit("save", out);
+  await settle();
+  assert.equal(await pdfcraft.saveSeparate(page), undefined);
+  assert.equal(writes.length, 0);
+  accept = true;
+  emit("save", out);
+  await settle();
+  assert.equal(outputs.length, 2);
+  assert.equal(outputs[1].bytes.type, "application/vnd.adobe.xfdf");
+  assert.equal(await outputs[1].bytes.text(), xml);
+  emit("save", { ...out, name: "Report.pdf" });
+  pdfcraft.readOnly(true);
+  emit("save", out);
+  await settle();
+  assert.equal(outputs.length, 2);
+  pdfcraft.readOnly(false);
+  await pdfcraft.save(page);
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].bytes, data.buffer);
 });

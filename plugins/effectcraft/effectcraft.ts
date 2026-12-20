@@ -3,7 +3,8 @@ import type {
   CraftPage,
 } from "@work-system/craft-plugin-kit/types";
 import { z } from "zod";
-import { formats } from "./formats.ts";
+import { anchor } from "./comments.ts";
+import { formats, importCommand } from "./formats.ts";
 import { renderFrame } from "./outputs.ts";
 import {
   assertLinkedPath,
@@ -16,6 +17,7 @@ import {
   readyActions,
   saveProject,
   setReadOnly,
+  updateComments,
 } from "./project.ts";
 
 export { formats };
@@ -54,11 +56,6 @@ const composition = z.object({
   workArea: z.tuple([z.number(), z.number()]),
   layers: z.array(layer),
 });
-const anchor = z.object({
-  comp: id,
-  time: z.number().nonnegative(),
-  layers: z.array(id).max(128),
-});
 const ui = z.object({ dialog: z.unknown(), keyboardFocus: z.unknown() });
 const commands = z.array(
   z.object({ id: z.string(), shortcut: z.string().nullish() }),
@@ -96,9 +93,11 @@ function exists(
   );
 }
 
-// The default dock reserves over 600 points for the two side panels.
-export function workspace(width: number) {
-  return width < 800 ? "Minimal" : width < 1040 ? "Small Screen" : "Default";
+// Composition panels adapt in Rust. Resizing never discards a dock layout.
+export function previewTimes(duration: number, fps: number) {
+  if (duration <= 0 || fps <= 0 || duration * fps < 6) return [];
+  const last = Math.max(0, Math.ceil(duration * fps) - 1);
+  return Array.from({ length: 6 }, (_, i) => Math.round((last * i) / 5) / fps);
 }
 
 export const effectcraft: CraftAdapter = {
@@ -108,22 +107,13 @@ export const effectcraft: CraftAdapter = {
   emptyTitle: "No EffectCraft projects yet",
   query: () => "?empty&lang=en&storage=memory&noworkers&nosw",
   async ready(page, { preview }) {
-    await page.request("ui.set", { home: false, menuBar: !preview });
-    if (preview) {
-      await page.execute("window.maximizePanel", { panel: "Composition" });
-    } else {
-      let layout = workspace(window.innerWidth);
-      if (layout !== "Default")
-        await page.request("ui.set", { workspace: layout });
-      window.addEventListener("resize", () => {
-        const next = workspace(window.innerWidth);
-        if (next === layout) return;
-        layout = next;
-        void page.request("ui.set", { workspace: layout }).catch(() => {});
-      });
-    }
+    await page.request("ui.set", {
+      home: false,
+      menuBar: false,
+      workspace: "Default",
+    });
     readyActions(page, preview);
-    monitor(page);
+    if (!preview) monitor(page);
   },
   async theme(page, theme) {
     await page.request("ui.set", { theme });
@@ -131,6 +121,122 @@ export const effectcraft: CraftAdapter = {
   bindHost,
   open: openProject,
   save: saveProject,
+  async preview({ name, bytes, engine, signal }) {
+    signal.throwIfAborted();
+    const ext = name.split(".").pop()?.toLowerCase();
+    if (!ext || !Object.hasOwn(formats, ext) || !bytes.length)
+      throw Error("EffectCraft preview unavailable.");
+    if (
+      ext === "png" &&
+      [137, 80, 78, 71, 13, 10, 26, 10].every((v, i) => bytes[i] === v)
+    )
+      return bytes;
+    if (
+      (ext === "jpg" || ext === "jpeg") &&
+      bytes[0] === 255 &&
+      bytes[1] === 216 &&
+      bytes[2] === 255
+    )
+      return bytes;
+    if (
+      ext === "pdf" &&
+      new TextDecoder().decode(bytes.subarray(0, 5)) === "%PDF-"
+    )
+      return bytes;
+    const page = await engine();
+    signal.throwIfAborted();
+    const doc = await project(page);
+    if (doc.path !== (importCommand(name) ? null : `/${name}`))
+      throw Error("The linked project changed.");
+    const id =
+      doc.activeComp ?? doc.items.find((i) => i.type === "Composition")?.id;
+    if (
+      id === undefined ||
+      !doc.items.some((i) => i.type === "Composition" && i.id === id)
+    )
+      throw Error("No composition to preview.");
+    const comp = await info(page, id);
+    signal.throwIfAborted();
+    if (comp.id !== id) throw Error("The composition changed.");
+    const offline = doc.items.some((i) => i.missing);
+    function summaryOnly() {
+      const body = document.createElement("article");
+      body.className = "p-4 text-sm break-words";
+      const title = document.createElement("h2");
+      title.className = "font-medium";
+      title.textContent = comp.name;
+      const details = document.createElement("p");
+      details.textContent = `${comp.duration.toFixed(3)} s · ${comp.width} × ${comp.height} · ${comp.frameRate} fps`;
+      const reason = document.createElement("p");
+      reason.textContent = comp.layers.length
+        ? "Media offline."
+        : "This composition has no layers.";
+      body.append(title, details, reason);
+      for (const layer of comp.layers.slice(0, 4)) {
+        const row = document.createElement("p");
+        row.textContent = `${layer.name} · ${layer.type}`;
+        body.append(row);
+      }
+      return body;
+    }
+    if (!comp.layers.length) return summaryOnly();
+    const time =
+      doc.activeComp === id && doc.time >= 0 && doc.time < comp.duration
+        ? doc.time
+        : 0;
+    const frames = previewTimes(comp.duration, comp.frameRate);
+    const root = document.createElement("div");
+    root.className = "ec-preview";
+    root.style.setProperty("--ec-aspect", String(comp.width / comp.height));
+    const main = document.createElement("div");
+    const duration = document.createElement("span");
+    const seconds = Math.ceil(comp.duration);
+    duration.textContent = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+    const picture = async (parent: HTMLElement, at: number, side: number) => {
+      signal.throwIfAborted();
+      const data = await renderFrame(page, id, at, side);
+      signal.throwIfAborted();
+      const img = document.createElement("img");
+      const url = URL.createObjectURL(new Blob([data], { type: "image/png" }));
+      signal.addEventListener("abort", () => URL.revokeObjectURL(url), {
+        once: true,
+      });
+      img.src = url;
+      img.alt = `${comp.name} · ${at.toFixed(3)} s`;
+      img.draggable = false;
+      await img.decode();
+      signal.throwIfAborted();
+      parent.append(img);
+    };
+    try {
+      await picture(main, time, 1600);
+    } catch (error) {
+      signal.throwIfAborted();
+      if (offline) return summaryOnly();
+      throw error;
+    }
+    if (offline)
+      duration.textContent = `Media offline · ${duration.textContent}`;
+    main.append(duration);
+    root.append(main);
+    if (
+      frames.length &&
+      !offline &&
+      window.innerWidth > 760 &&
+      window.innerWidth - (window.innerHeight * comp.width) / comp.height > 120
+    ) {
+      const strip = document.createElement("div");
+      strip.className = "ec-frames";
+      try {
+        for (const at of frames) await picture(strip, at, 360);
+        root.append(strip);
+      } catch {
+        signal.throwIfAborted();
+        // One failed secondary frame does not erase the main frame.
+      }
+    }
+    return root;
+  },
   async print(page, name) {
     const { activeComp, time, path } = await project(page);
     if (path !== null && path !== `/${name}`)
@@ -192,6 +298,7 @@ export const effectcraft: CraftAdapter = {
       "/",
     ].includes(key);
   },
+  comments: updateComments,
   async selection(page) {
     const doc = await project(page);
     if (doc.activeComp === null) return null;

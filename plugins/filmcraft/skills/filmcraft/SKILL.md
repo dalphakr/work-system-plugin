@@ -39,7 +39,7 @@ node "$cli" exec file.newSequence name=Opening width=1920 height=1080 fps=24 --s
 
 ## Media and output
 
-File → Import in Work System records selected media as project-relative paths and keeps the local grant metadata outside the document. Reopen checks the source bytes and current permissions. A dropped file, an unselected path or a grant from a different installation can be offline. Keep the project folder layout intact. Caption imports are stored in the sequence. Check `probe` before importing and inspect the result and offline list afterward. Avoid relinking unrelated or missing sources by name alone.
+Import in the Work System file header records selected media as project-relative paths and keeps the local grant metadata outside the document. Reopen checks the source bytes and current permissions. A dropped file, an unselected path or a grant from a different installation can be offline. Keep the project folder layout intact. Caption imports are stored in the sequence. Check `probe` before importing and inspect the result and offline list afterward. Avoid relinking unrelated or missing sources by name alone.
 
 ```sh
 node "$cli" probe shots/intro.mov
@@ -55,4 +55,4 @@ Render only requested deliverables or use an authorized temporary path for check
 
 Use **Background render** for the entire active sequence and **Create proxy** for one original project video. Pick MP4 (H.264 with AAC) or MOV (Motion JPEG with PCM), choose the frame size and an unused output name, then queue the job. If AVC is unavailable or its frame order check fails, use MOV. A render uses all authorized originals from the saved snapshot. A proxy uses the full untrimmed video and takes half or quarter dimensions. Once the host confirms acceptance, the file tab may close. Keep Work System open, monitor the job and save the finished result. Report acceptance and completion separately.
 
-Use **Clip → Proxy → Attach Proxies** on the original to select a saved proxy. Verify timing, then use **View → Toggle Proxies** for playback. **Export MP4** in the action row is a separate immediate operation that requires the tab to remain open. Never assume that a path known to a command is authorized for a background job.
+Select the original in the Media (Project) panel, then choose **Clip → Attach proxy to first Project selection**. The first Project item is the target even if the timeline selection differs. Verify timing, then use **Proxies** above the monitor for playback. **Export → MP4 video (.mp4)** in the file menu is a separate immediate operation that requires the tab to remain open. Never assume that a path known to a command is authorized for a background job.

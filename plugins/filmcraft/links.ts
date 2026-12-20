@@ -162,7 +162,7 @@ export class MediaLinks {
       row.path !== path
     )
       throw new Error(
-        "Choose the original with File → Import or Link Media before queuing it.",
+        "Choose the original with Import or Relink media before queuing it.",
       );
     return verifiedFile(this.host, row);
   }
@@ -184,7 +184,7 @@ export class MediaLinks {
       this.previous = await this.records();
     } catch {
       notice(
-        "Couldn’t read the saved media links. Use Link Media to reconnect.",
+        "Couldn’t read the saved media links. Use Relink media to reconnect.",
       );
       return text;
     }
@@ -217,7 +217,7 @@ export class MediaLinks {
     }
     if (unavailable)
       notice(
-        "Linked media changed or is unavailable. Use Link Media to verify the source, or attach the proxy again.",
+        "Linked media changed or is unavailable. Use Relink media to verify the source, or attach the proxy again.",
       );
     return mapPaths(text, paths);
   }

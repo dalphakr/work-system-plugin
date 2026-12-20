@@ -4,11 +4,13 @@ import test from "node:test";
 import {
   anchorPlace,
   clipRange,
+  displayAccess,
   formats,
   gridcraft,
   sheetReference,
 } from "./gridcraft.ts";
 import { hangulSubset } from "./hangul-font.ts";
+import { editingActions } from "./header.ts";
 import { koreanPdf } from "./korean-pdf.ts";
 import { gridPreferences } from "./preferences.ts";
 import { exportWorkbook, insertPicture, outputType } from "./workbook-io.ts";
@@ -370,4 +372,72 @@ test("printing asks for all sheets and rejects an incomplete byte count", async 
     return { base64: btoa("%PDF-1.7"), bytes: 300, pages: 2 };
   };
   await assert.rejects(printWorkbook({ execute }), /complete/);
+});
+
+test("the header dispatches native actions only to its own workbook", async () => {
+  const { page, active } = await spreadsheet();
+  const calls = [];
+  page.request = async (method, params) => calls.push([method, params]);
+  await displayAccess(page, false);
+  assert.deepEqual(calls.shift(), [
+    "ui.workSystemAccess",
+    { doc: 42, readOnly: false },
+  ]);
+  let pictures = 0;
+  const commands = editingActions(
+    page,
+    () => true,
+    false,
+    (task) => task(),
+    async () => {
+      pictures++;
+    },
+  );
+  assert.equal(new Set(commands.map(({ id }) => id)).size, commands.length);
+  const groups = new Set();
+  for (const command of commands) {
+    if (command.placement === "toolbar")
+      groups.add(command.menu ?? command.label);
+    await command.run();
+    if (command.id === "insert-project-picture") {
+      assert.equal(pictures, 1);
+      assert.equal(calls.length, 0);
+    } else {
+      assert.deepEqual(calls.splice(0), [
+        ["ui.workSystem", { doc: 42, action: command.id }],
+      ]);
+    }
+  }
+  assert.deepEqual([...groups], ["Undo", "Redo", "Insert", "Format", "Data"]);
+  active.doc++;
+  await assert.rejects(
+    commands.find((c) => c.id === "row-above").run(),
+    /project workbook/,
+  );
+  assert.equal(calls.length, 0);
+});
+
+test("a delayed header action cannot edit after revocation", async () => {
+  const { page } = await spreadsheet();
+  let writable = true;
+  const access = () => writable;
+  const run = (task) => task();
+  const actions = editingActions(page, access, false, run);
+  assert.ok(!actions.some(({ id }) => id === "insert-project-picture"));
+  const calls = [];
+  page.request = async (method, params) => calls.push([method, params]);
+  const outstanding = actions.find((c) => c.id === "bold").run();
+  writable = false;
+  await displayAccess(page, true);
+  await outstanding;
+  for (const item of actions) await item.run();
+  assert.deepEqual(editingActions(page, access, false, run), []);
+  writable = true;
+  for (const item of editingActions(page, access, true, run)) {
+    assert.ok(item.disabled);
+    await item.run();
+  }
+  assert.deepEqual(calls, [
+    ["ui.workSystemAccess", { doc: 42, readOnly: true }],
+  ]);
 });

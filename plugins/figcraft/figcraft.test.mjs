@@ -27,7 +27,7 @@ const save = {
 
 test("only native files have a save target, and both screens match the manifest", () => {
   assert.equal(manifest.name, figcraft.id);
-  assert.equal(manifest.version, "0.3.0");
+  assert.equal(manifest.version, "0.3.1");
   const ws = manifest.extensions["work-system"];
   assert.deepEqual(
     ws.fileTypes.map((t) => t.extension).sort(),
@@ -498,4 +498,171 @@ test("REST resolution only considers named local placeholders", async () => {
       ],
     ],
   );
+});
+
+test("the workspace keeps one design command surface and preserves board-specific tools", async () => {
+  const { editorActions } = await import("./actions.ts");
+  const calls = [];
+  const run = async (...args) => calls.push(args);
+  const wide = editorActions(false, true, false, run);
+  const narrow = editorActions(false, true, true, run);
+  const board = editorActions(true, true, true, run);
+  const readOnly = editorActions(false, false, false, run);
+  const toolbar = (items) => [
+    ...new Set(
+      items
+        .filter((item) => item.placement === "toolbar")
+        .map((item) => item.menu?.toLowerCase() ?? item.id),
+    ),
+  ];
+  assert.deepEqual(toolbar(wide), [
+    "move",
+    "frame",
+    "rectangle",
+    "pen",
+    "text",
+    "present",
+  ]);
+  assert.deepEqual(toolbar(narrow), ["present"]);
+  assert.deepEqual(toolbar(readOnly), ["present"]);
+  assert.ok(board.some((item) => item.id === "timer"));
+  assert.ok(
+    !board.some((item) => item.id === "present" || item.menu === "Mode"),
+  );
+  for (const menu of [wide, narrow, board, readOnly]) {
+    assert.equal(new Set(menu.map((item) => item.id)).size, menu.length);
+    assert.ok(
+      menu.every(
+        (item) =>
+          !/new tab|split|open in|share|install|^save$/i.test(item.label),
+      ),
+    );
+  }
+  for (const action of wide.filter(
+    (a) => (a.menu && a.menu !== "Mode") || a.id === "text",
+  ))
+    await action.run();
+  assert.deepEqual(
+    calls.map(([id]) => id),
+    [
+      "move",
+      "hand",
+      "scale",
+      "frame",
+      "section",
+      "slice",
+      "rectangle",
+      "line",
+      "arrow",
+      "ellipse",
+      "polygon",
+      "star",
+      "pen",
+      "pencil",
+      "shapeBuilder",
+      "text",
+      "textOnPath",
+      "document",
+      "comment",
+      "annotation",
+    ],
+  );
+  assert.ok(calls.every(([, needsEdit]) => needsEdit));
+  calls.length = 0;
+  for (const action of readOnly) await action.run();
+  assert.ok(calls.every(([, needsEdit]) => !needsEdit));
+});
+
+test("stale, revoked and disposed header commands cannot dispatch to a new document", async (t) => {
+  const { attachTools } = await import("./controls.ts");
+  const { fileActions } = await import("../craft-kit/menu.ts");
+  const win = globalThis.window;
+  const doc = globalThis.document;
+  globalThis.window = Object.assign(new EventTarget(), { innerWidth: 1118 });
+  globalThis.document = Object.assign(new EventTarget(), {
+    getElementById: () => null,
+  });
+  t.after(() => {
+    if (win) globalThis.window = win;
+    else delete globalThis.window;
+    if (doc) globalThis.document = doc;
+    else delete globalThis.document;
+  });
+  let live = true;
+  const requests = [];
+  const page = {
+    docInspect: async () => ({ id: source.id, kind: "design", selection: [] }),
+    request: async (method, payload) => requests.push([method, payload]),
+  };
+  const tools = attachTools(
+    page,
+    {},
+    {},
+    { id: source.id, name },
+    { setWritable() {} },
+    () => live,
+  );
+  t.after(() => tools.dispose());
+  tools.protect(false);
+  const actions = fileActions();
+  assert.equal(actions.find((a) => a.id === "add-asset").placement, "toolbar");
+  const pen = actions.find((a) => a.id === "pen");
+  const history = actions.find((a) => a.id === "history");
+  await pen.run();
+  assert.deepEqual(requests.at(-1), [
+    "ui.set",
+    { workSystem: { source: source.id, action: "pen" } },
+  ]);
+  window.innerWidth = 480;
+  window.dispatchEvent(new Event("resize"));
+  assert.equal(
+    fileActions().some((a) => a.id === "pen"),
+    false,
+  );
+  tools.protect(true);
+  const after = requests.length;
+  await pen.run();
+  live = false;
+  await history.run();
+  tools.dispose();
+  live = true;
+  await history.run();
+  assert.equal(requests.length, after);
+  assert.equal(fileActions().length, 0);
+});
+
+test("a board preview renders all visible content without any editing action or file write", async () => {
+  const { detailFrame, previewDesign } = await import("./preview.ts");
+  const rows = [
+    { id: 1, type: "FRAME", name: "Mobile", width: 320, height: 680 },
+    { id: 2, type: "FRAME", name: "Desktop", width: 1600, height: 900 },
+    {
+      id: 3,
+      type: "FRAME",
+      visible: false,
+      name: "Secret",
+      width: 6000,
+      height: 6000,
+    },
+    { id: 4, type: "TEXT", name: "Caption" },
+  ];
+  assert.equal(detailFrame(rows), rows[1]);
+  assert.equal(detailFrame(rows.slice(1)), undefined);
+  const calls = [];
+  const page = {
+    request: async (...args) => {
+      calls.push(args);
+      return { format: "png", data: "iVBORw0KGgo=" };
+    },
+  };
+  const signal = new AbortController();
+  const render = () =>
+    previewDesign(page, 8, "Board", rows, true, signal.signal);
+  assert.equal((await render()).length, 8);
+  assert.deepEqual(calls, [
+    ["ui.render", { document: 8, ids: [1, 2, 4], scale: 1 }],
+  ]);
+  signal.abort();
+  await assert.rejects(render(), { name: "AbortError" });
+  assert.equal(calls.length, 1);
 });

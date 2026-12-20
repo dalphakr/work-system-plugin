@@ -1,0 +1,42 @@
+{
+  "schema": 1,
+  "capability": "work-system.project-file.create",
+  "grants": [
+    {
+      "plugin": "deckcraft",
+      "version": "0.3.1",
+      "extensions": ["deckcraft"]
+    },
+    {
+      "plugin": "effectcraft",
+      "version": "0.3.1",
+      "extensions": ["ecproj", "ecprojx", "ectemplate"]
+    },
+    {
+      "plugin": "figcraft",
+      "version": "0.3.1",
+      "extensions": ["figcraft"]
+    },
+    {
+      "plugin": "filmcraft",
+      "version": "0.3.1",
+      "extensions": ["fcproj"]
+    },
+    {
+      "plugin": "lightcraft",
+      "version": "0.3.1",
+      "extensions": ["lcpreset"]
+    },
+    {
+      "plugin": "photocraft",
+      "version": "0.3.1",
+      "extensions": ["pcraft"]
+    },
+    {
+      "plugin": "vectorcraft",
+      "version": "0.3.1",
+      "extensions": ["drawcraft", "vctemplate", "vectorcraft"]
+    }
+  ],
+  "signature": "AqcO6xdJSwwmQO4QSA3QQb6vRQJJfX/K0EYMGyXYNM4fQuehPOthqWungOgXn6R5LMWq07o85qIz1MU3mItgCg=="
+}

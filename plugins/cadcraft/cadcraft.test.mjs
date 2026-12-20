@@ -265,7 +265,7 @@ test("the member's settings leave out the drawing, the host's and desktop paths"
   );
   assert.deepEqual(kept, {
     version: 1,
-    ui: { docking: { hidden: [] }, historyLines: 6, showToolbar: false },
+    ui: { docking: { hidden: [] }, historyLines: 6 },
     options: { OSMODE: 4133, PICKBOX: 7, modelBackground: "#202830" },
   });
   assert.deepEqual(parse(JSON.stringify(kept)), kept);
@@ -325,4 +325,97 @@ test("printing never sends a partial drawing or a mislabeled export", async () =
     printDrawing({ execute: async () => ({ data: btoa("DXF"), bytes: 3 }) }),
     /complete/,
   );
+});
+
+test("The five primary actions and grouped tools call native CADCraft commands", async () => {
+  const { drawingTools, invokeTool } = await import("./commands.ts");
+  assert.equal(
+    new Set(drawingTools.map((t) => t.id)).size,
+    drawingTools.length,
+  );
+  assert.deepEqual(
+    drawingTools.filter((t) => t.placement === "toolbar").map((t) => t.label),
+    ["Undo", "Redo", "Layers", "Properties", "Measure"],
+  );
+  assert.deepEqual(
+    drawingTools
+      .filter((t) => t.menu === "Drawing setup")
+      .map((t) => t.command),
+    ["Modeling", "ui.dialog.layers", "xref", "style", "dimstyle", "units"],
+  );
+  assert.deepEqual(
+    drawingTools
+      .filter((t) => t.menu === "Plot and publish")
+      .map((t) => t.command),
+    ["plot", "publish", "pdfbook", "pagesetup"],
+  );
+  const calls = [];
+  const page = {
+    request: (method, p) => calls.push([method, p]),
+    execute: (method, p) => calls.push([method, p]),
+  };
+  for (const tool of drawingTools)
+    await invokeTool(page, tool.command, "Project.DXF");
+  await invokeTool(page, "Drawing version", "Project.DXF");
+  assert.deepEqual(
+    calls
+      .filter(([method]) => method === "ui.workspace")
+      .map(([, params]) => params.group),
+    ["Modeling", "All commands", "Drawing version"],
+  );
+  assert.deepEqual(
+    calls
+      .filter(([method]) => method === "ui.menu.invoke")
+      .map(([, params]) => params.command),
+    [
+      "ui.panel.layers",
+      "ui.panel.properties",
+      "dist",
+      "ui.dialog.layers",
+      "xref",
+      "style",
+      "dimstyle",
+      "units",
+      "plot",
+      "publish",
+      "pagesetup",
+      "ui.dialog.find",
+      "options",
+      "ui.dialog.commands",
+    ],
+  );
+  assert.deepEqual(
+    calls.filter(([method]) => !method.startsWith("ui.")),
+    [
+      ["u", {}],
+      ["redo", {}],
+      ["pdfbook", { path: "Project.pdf" }],
+    ],
+  );
+});
+
+test("Only two distinct groups of small sheet text get preview enlargements", async () => {
+  const { details } = await import("./preview.ts");
+  const label = (x, y) => ({
+    geometry: { insert: { x, y }, height: 2, value: "Example" },
+  });
+  const bounds = [
+    [0, 0],
+    [190, 85],
+  ];
+  const entries = [
+    label(147, 70),
+    label(147, 66),
+    label(146, 10),
+    label(165, 6),
+  ];
+  const windows = details(bounds, { entities: entries });
+  assert.equal(windows.length, 2);
+  assert.ok(windows[0][0][1] > windows[1][1][1]);
+  assert.deepEqual(details(bounds, { entities: entries.slice(0, 3) }), []);
+  assert.deepEqual(
+    details(bounds, { entities: entries.map(() => label(55, 20)) }),
+    [],
+  );
+  assert.deepEqual(details(bounds, {}), []);
 });

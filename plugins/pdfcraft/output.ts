@@ -1,6 +1,6 @@
 import type { CraftWorkspace } from "@work-system/craft-plugin-kit/types";
 
-export type Output = { name: string; bytes: ArrayBuffer };
+export type Output = { name: string; bytes: ArrayBuffer; mime?: string };
 
 export function workspace(): CraftWorkspace | undefined {
   return typeof window === "undefined" ? undefined : window.workSystemCraft;
@@ -14,7 +14,7 @@ export class OutputQueue {
 
   constructor(private readonly canSend: () => boolean) {}
 
-  deliver({ name, bytes }: Output): Promise<boolean> {
+  deliver({ name, bytes, mime }: Output): Promise<boolean> {
     if (!this.batch) {
       this.batch = { stopped: false };
       queueMicrotask(() => {
@@ -28,7 +28,10 @@ export class OutputQueue {
       const io = workspace();
       if (!io || io.resourceUri !== source) return false;
       try {
-        const saved = await io.exportFile(name, bytes);
+        const saved = await io.exportFile(
+          name,
+          mime ? new Blob([bytes], { type: mime }) : bytes,
+        );
         if (!saved) {
           batch.stopped = true;
           io.notice(

@@ -43,7 +43,9 @@ export function startJob(adapter: CraftAdapter) {
       const file =
         data instanceof Blob
           ? data
-          : new Blob([data.slice().buffer], { type: "video/mp4" });
+          : new Blob([data.slice().buffer], {
+              type: "application/octet-stream",
+            });
       if (!file.size) throw Error("The video is empty.");
       port.postMessage({ type: "done", file });
     } catch (error) {

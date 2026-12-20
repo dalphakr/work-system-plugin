@@ -6,6 +6,8 @@ import type {
   Json,
 } from "@work-system/craft-plugin-kit/types";
 import { z } from "zod";
+import { type FileAction, setFileActions } from "../craft-kit/menu.ts";
+import { drawingTools, invokeTool } from "./commands.ts";
 import {
   base64Text,
   fontSample,
@@ -15,7 +17,8 @@ import {
 } from "./fonts.ts";
 import { notice, sendOutput, workspace } from "./outputs.ts";
 import { Preferences } from "./preferences.ts";
-import { printDrawing } from "./print.ts";
+import { previewDrawing } from "./preview.ts";
+import { type DrawingFormat, printDrawing } from "./print.ts";
 import {
   type Host,
   linkFonts,
@@ -259,6 +262,9 @@ export function drawingOf(files: readonly DrawingFile[], key: string) {
 // the host saves as a new file.
 const relayed = new WeakSet<Event>();
 let listening = false;
+// The web engine also uses saveAs:false for downloads with the same
+// suggested filename. Only the adapter's own capture can acknowledge Save.
+let sourceSave: Open | undefined;
 
 /**
  * CADCraft's web engine writes WBLOCK's file nowhere: wblock builds the bytes
@@ -315,7 +321,8 @@ function listen(page: CraftPage) {
       const message = output.safeParse(
         event instanceof CustomEvent ? event.detail : undefined,
       );
-      if (file && message.data?.name === file.name) return;
+      if (file && sourceSave === file && message.data?.name === file.name)
+        return;
       // Another file, which only the host creates.
       event.stopImmediatePropagation();
       if (!file || !message.success || previews.get(page)) return;
@@ -323,7 +330,12 @@ function listen(page: CraftPage) {
       // A Save As copy leaves CADCraft's drawing saved, not the file.
       if (file.dirty) file.copied = true;
       void follow(page, file, name);
-      void sendOutput(name, bytes);
+      void sendOutput(
+        name.toLowerCase() === file.name.toLowerCase()
+          ? name.replace(/\.dxf$/i, " copy.dxf")
+          : name,
+        bytes,
+      );
     },
     true,
   );
@@ -484,6 +496,128 @@ export function editsOnKey(
   return key.length === 1 || key === "Backspace" || key === "Delete";
 }
 
+async function renderDrawing(
+  page: CraftPage,
+  name: string,
+  format: DrawingFormat = "pdf",
+) {
+  const file = files.get(page);
+  const shown = await inspectScreen(page);
+  const target = file && drawingOf(shown.session.documents, file.key);
+  if (!file || file.name !== name || !target?.active)
+    throw new Error("Return to the project drawing before rendering.");
+  if (
+    shown.session.running ||
+    shown.ui.dialog ||
+    shown.closePrompt ||
+    target.blockEditor != null
+  )
+    throw new Error(
+      "Finish the current drawing command or close the editor before rendering.",
+    );
+  const bytes = await printDrawing(page, format);
+  const current = drawingOf(
+    (await inspectScreen(page)).session.documents,
+    file.key,
+  );
+  if (
+    files.get(page) !== file ||
+    !current?.active ||
+    target.revision !== current.revision
+  )
+    throw new Error("The drawing changed during rendering.");
+  return bytes;
+}
+
+let readOnly = false;
+let activePage: CraftPage | undefined;
+let releaseActions: (() => void) | undefined;
+
+function drawingActions(page: CraftPage, file: Open) {
+  const io = workspace();
+  const uri = io?.resourceUri;
+  if (
+    !io?.exportFile ||
+    !uri?.startsWith("ws-file://") ||
+    new URL(uri).searchParams.has("ref")
+  )
+    return;
+  const current = () => files.get(page) === file && uri === io.resourceUri;
+  let working = false;
+  const formats: DrawingFormat[] = ["dxf", "pdf", "png", "svg"];
+  const actions: FileAction[] = formats.map((format) => ({
+    id: `export-${format}`,
+    group: "export",
+    label:
+      format === "dxf"
+        ? "Drawing version (.dxf)"
+        : `${format.toUpperCase()} (.${format})`,
+    icon: "download",
+    async run() {
+      if (!current() || working) return;
+      working = true;
+      try {
+        if (format === "dxf") {
+          const shown = await inspectScreen(page);
+          if (!current()) return;
+          if (
+            !drawingOf(shown.session.documents, file.key)?.active ||
+            shown.closePrompt ||
+            shown.session.documents.some((d) => d.blockEditor != null)
+          )
+            throw Error("Return to the project drawing to export.");
+          await invokeTool(page, "Drawing version", file.name);
+          return;
+        }
+        const bytes = await renderDrawing(page, file.name, format);
+        const base = file.name.replace(/\.dxf$/i, "");
+        if (current()) await io.exportFile?.(`${base}.${format}`, bytes);
+      } catch (error) {
+        if (current())
+          notice(
+            error instanceof Error && error.name === "Error"
+              ? error.message
+              : "Couldn’t export the drawing.",
+          );
+      } finally {
+        working = false;
+      }
+    },
+  }));
+  for (const { command, edits, ...tool } of drawingTools) {
+    actions.push({
+      ...tool,
+      disabled: !!edits && (readOnly || !!file.refusal),
+      async run() {
+        if (!current() || working) return;
+        const shown = await inspectScreen(page);
+        if (!current()) return;
+        if (
+          shown.session.running ||
+          shown.ui.dialog ||
+          shown.closePrompt ||
+          !drawingOf(shown.session.documents, file.key)?.active
+        )
+          return notice(
+            "Finish the current command and return to the project drawing.",
+          );
+        if (edits && (readOnly || file.refusal)) return;
+        working = true;
+        try {
+          await invokeTool(page, command, file.name);
+          if (current())
+            document
+              .getElementById("cadcraft_canvas")
+              ?.focus({ preventScroll: true });
+        } finally {
+          working = false;
+        }
+      },
+    });
+  }
+  return setFileActions("cadcraft", actions);
+}
+
 export const cadcraft: CraftAdapter = {
   id: "cadcraft",
   title: "CADCraft",
@@ -501,32 +635,51 @@ export const cadcraft: CraftAdapter = {
     await page.execute("ui.language", { lang: "en" });
     // The member's settings from earlier sessions, before the screen's own.
     // A Preview keeps CADCraft's defaults and saves nothing.
-    const storage = preview ? undefined : workspace()?.preferences;
+    if (preview) {
+      await page.request("ui.set", {
+        showToolsets: false,
+        showPalettes: false,
+        showViewcube: false,
+        showCommandLine: false,
+        showStatusBar: false,
+        showToolbar: false,
+        showFileTabs: false,
+        inWindowMenu: false,
+      });
+      return;
+    }
+    const storage = workspace()?.preferences;
     let shown = (): Record<string, boolean> => ({});
     const kept = storage
       ? new Preferences(page, storage, () => shown())
       : undefined;
+    await page.request("ui.set", {
+      showToolsets: false,
+      showPalettes: false,
+      showViewcube: false,
+      historyLines: 0,
+    });
     await kept?.restore().catch(() => {});
-    // One drawing per screen: the host owns files, so no file tabs.
-    await page.request(
-      "ui.set",
-      preview
-        ? {
-            showFileTabs: false,
-            showToolbar: false,
-            showPalettes: false,
-            showToolsets: false,
-            showCommandLine: false,
-            showStatusBar: false,
-            showViewcube: false,
-            inWindowMenu: false,
-          }
-        : { showFileTabs: false },
-    );
-    if (!preview) shown = fitPalettes(page);
+    // File controls live in the Work System menu. Keep CAD tools and the command line.
+    await page.request("ui.set", {
+      showFileTabs: false,
+      inWindowMenu: false,
+      showToolbar: false,
+    });
+    shown = fitPalettes(page);
     if (kept)
       for (const type of ["keyup", "pointerup"])
         window.addEventListener(type, () => kept.later(), true);
+  },
+
+  readOnly(active) {
+    if (readOnly === active) return;
+    readOnly = active;
+    const page = activePage;
+    const file = page && files.get(page);
+    if (!page || !file || file.font || previews.get(page)) return;
+    releaseActions?.();
+    releaseActions = drawingActions(page, file);
   },
 
   // Reads of the project's SHX fonts for the file shown.
@@ -539,7 +692,12 @@ export const cadcraft: CraftAdapter = {
   },
 
   async open(page, name, base64) {
-    listen(page);
+    if (!previews.get(page)) {
+      releaseActions?.();
+      releaseActions = undefined;
+      listen(page);
+      activePage = page;
+    }
     if (isFont(name)) return showFont(page, name, base64);
     const before = (await inspectScreen(page)).session.documents;
     const result = opened.parse(
@@ -549,6 +707,10 @@ export const cadcraft: CraftAdapter = {
     // the last first so the earlier indexes stay put.
     for (const file of before.toSorted((a, b) => b.index - a.index))
       await page.execute("close", { index: file.index });
+    // A stored paper layout or viewport can leave most of Model off screen.
+    // Both commands adjust the view only, without editing the DXF.
+    await page.execute("layout.set", { name: "Model" });
+    await page.execute("zoom.extents", {});
     const start = head(base64);
     const read = await inspectDrawing(page);
     const refusal = saveRefusal({
@@ -568,18 +730,21 @@ export const cadcraft: CraftAdapter = {
       references: noReferences(),
       font: false,
     });
+    if (previews.get(page)) return;
     refusals.clear();
     refusals.set(name, refusal);
-    if (previews.get(page)) await page.execute("zoom.extents", {});
-    tellRefusal(previews.get(page) ? null : refusal);
+    tellRefusal(refusal);
     const entry = files.get(page);
     tellReferences(noReferences());
-    if (entry && !previews.get(page)) void lookUp(page, entry, ++opens);
+    if (entry) {
+      releaseActions = drawingActions(page, entry);
+      void lookUp(page, entry, ++opens);
+    }
   },
 
   // A DXF CADCraft can't give back as it was opens read-only.
   canSaveOpened(name) {
-    return !refusals.get(name);
+    return !isFont(name) && !refusals.get(name);
   },
 
   // Save As under the file's own name, at the version and encoding the file
@@ -587,6 +752,8 @@ export const cadcraft: CraftAdapter = {
   // writes the drawing, posts it as cadcraft:save and counts it as saved.
   async save(page) {
     const file = files.get(page);
+    if (previews.get(page) || file?.font)
+      throw new Error("This file is read-only.");
     if (!file) throw new Error("No drawing is open.");
     if (file.refusal || !file.version)
       throw new Error(file.refusal ?? "This DXF has no version.");
@@ -598,6 +765,7 @@ export const cadcraft: CraftAdapter = {
     if (!target.active)
       await page.execute("document.switch", { index: target.index });
     try {
+      sourceSave = file;
       await page.execute("saveas", {
         path: file.name,
         version: file.version,
@@ -607,6 +775,7 @@ export const cadcraft: CraftAdapter = {
       file.inBlockEditor = target.blockEditor != null;
       file.copied = false;
     } finally {
+      sourceSave = undefined;
       if (!target.active && active)
         await page
           .execute("document.switch", { index: active.index })
@@ -614,34 +783,29 @@ export const cadcraft: CraftAdapter = {
     }
   },
 
-  async print(page, name) {
+  async preview({ name, signal, engine }) {
+    signal.throwIfAborted();
+    const page = await engine();
+    signal.throwIfAborted();
+    if (!previews.get(page))
+      throw new Error("Preview unavailable for this file.");
     const file = files.get(page);
-    const shown = await inspectScreen(page);
-    const target = file && drawingOf(shown.session.documents, file.key);
-    if (!file || file.name !== name || !target?.active)
-      throw new Error("Return to the project drawing before printing.");
-    if (
-      shown.session.running ||
-      shown.ui.dialog ||
-      shown.closePrompt ||
-      target.blockEditor != null
-    )
-      throw new Error(
-        "Finish the current drawing command or close the editor before printing.",
-      );
-    const bytes = await printDrawing(page);
-    const current = drawingOf(
-      (await inspectScreen(page)).session.documents,
-      file.key,
+    if (!file || file.name !== name) throw Error("Drawing unavailable.");
+    const info = await inspectDrawing(page);
+    const warning =
+      info.skipped.count || info.readNotes.length
+        ? "Some drawing records could not be shown."
+        : null;
+    return previewDrawing(
+      page,
+      name,
+      info.extents ?? null,
+      warning,
+      file.font,
+      signal,
     );
-    if (
-      files.get(page) !== file ||
-      !current?.active ||
-      target.revision !== current.revision
-    )
-      throw new Error("The drawing changed during printing.");
-    return bytes;
   },
+  print: renderDrawing,
 
   async encode(page, format) {
     return bytes.parse(await page.execute("document.bytes", { format })).data;
@@ -774,7 +938,7 @@ async function showFont(page: CraftPage, name: string, base64: string) {
   const key = shxKey(name);
   if (!key)
     throw new Error("CADCraft reads SHX fonts by a file name ending in .shx.");
-  ++opens;
+  if (!previews.get(page)) ++opens;
   const before = (await inspectScreen(page)).session.documents;
   const title = `${name}.dxf`;
   await page.execute("open", {
@@ -799,6 +963,7 @@ async function showFont(page: CraftPage, name: string, base64: string) {
     references: noReferences(),
     font: true,
   });
+  if (previews.get(page)) return;
   refusals.clear();
   refusals.set(name, null);
   tellRefusal(null);

@@ -1,6 +1,8 @@
 import type { CraftPage } from "@work-system/craft-plugin-kit/types";
-import { lastExport, outputName } from "./outputs.ts";
-import { screen } from "./screen.ts";
+import { type FileAction, setFileActions } from "../craft-kit/menu.ts";
+import { attachActions, detachActions } from "./actions.ts";
+import { inspectFile, lastExport, outputName } from "./outputs.ts";
+import { notice, screen } from "./screen.ts";
 
 // In a browser host, WordCraft's File › Save As and File › Export buttons ask
 // for a native save dialog, which the page can't open ("No file dialog can
@@ -122,6 +124,95 @@ async function run(page: CraftPage, format: Format, name: string) {
   return after === before ? undefined : after;
 }
 
+const template: Format = {
+  label: "Word template (.dotx)",
+  extension: "dotx",
+  command: "file.saveAs",
+};
+
+let unregister: (() => void) | undefined;
+let registration: object | undefined;
+
+export function clearCopies() {
+  detachActions();
+  unregister?.();
+  unregister = undefined;
+  registration = undefined;
+  panel?.remove();
+  panel = undefined;
+  shownFor = "";
+}
+
+export async function registerCopies(page: CraftPage, opened: string) {
+  const doc = screen.id;
+  if (doc === undefined) return;
+  const token = {};
+  registration = token;
+  const current = () =>
+    registration === token &&
+    !screen.preview &&
+    screen.page === page &&
+    screen.name === opened &&
+    screen.id === doc;
+  let exporting = false;
+  const make = async (format: Format) => {
+    if (!current() || exporting) return;
+    exporting = true;
+    try {
+      const id = screen.id;
+      const { documents, dialogs } = await inspectFile(page);
+      if (!current() || screen.id !== id) return;
+      if (
+        id === undefined ||
+        screen.switching ||
+        dialogs?.length ||
+        !documents.some((doc) => doc.id === id && doc.active)
+      ) {
+        notice(
+          "Return to the project document and close any dialog before exporting.",
+        );
+        return;
+      }
+      screen.active = id;
+      const name = copyName(opened, format.extension);
+      const saved = await run(page, format, name);
+      if (saved === undefined && current())
+        notice("WordCraft couldn't export this document.");
+    } catch {
+      if (current()) notice("WordCraft couldn't export this document.");
+    } finally {
+      exporting = false;
+    }
+  };
+  const formats = [
+    exportFormats[0],
+    exportFormats.at(-1),
+    exportFormats[1],
+    template,
+    ...exportFormats.slice(2, -1),
+  ];
+  const exports = formats
+    .filter((entry): entry is Format => !!entry)
+    .map(
+      (format): FileAction => ({
+        id: `export-${format.params?.format ?? format.extension}`,
+        label:
+          format.extension === "png"
+            ? "PNG · current page (.png)"
+            : format.extension === "pdf"
+              ? "PDF (.pdf)"
+              : format.label.replace("*.", "."),
+        group: "export",
+        icon: format.extension === "png" ? "image" : "download",
+        run: () => make(format),
+      }),
+    );
+  await attachActions(page, doc, (commands) => {
+    if (current())
+      unregister = setFileActions("wordcraft", [...commands, ...exports]);
+  });
+}
+
 let panel: HTMLElement | undefined;
 let shownFor = "";
 
@@ -142,7 +233,7 @@ export function showCopies(page: CraftPage, backstagePage: string | null) {
   panel?.remove();
   panel = undefined;
   const opened = screen.name;
-  if (!want || !opened) return;
+  if (!want || !opened || screen.preview) return;
   const stage = document.getElementById("craft-stage");
   if (!stage) return;
   const box = element("div");

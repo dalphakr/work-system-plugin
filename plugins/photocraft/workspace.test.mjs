@@ -133,3 +133,106 @@ test("rendered and layered outputs have their own names and a single drop suppli
   assert.equal(first.status, "fulfilled");
   assert.equal(second.status, "rejected");
 });
+
+test("header actions honor the native enabled set and separate the command groups", async () => {
+  const { commandItems, headerCommands } = await import("./commands.ts");
+  const received = [];
+  const actions = commandItems(
+    new Set(["edit.redo", "select.inverse", "more"]),
+    (id) => received.push(id),
+  );
+  assert.deepEqual(
+    actions.filter((a) => a.placement === "toolbar").map((a) => a.label),
+    ["Undo", "Redo"],
+  );
+  assert.deepEqual(
+    [...new Set(actions.flatMap((a) => a.menu ?? []))],
+    ["Image", "Select", "Filter", "View"],
+  );
+  assert.equal(new Set(actions.map((a) => a.id)).size, headerCommands.length);
+  for (const item of actions) item.run();
+  assert.deepEqual(received, ["edit.redo", "select.inverse", "more"]);
+});
+
+test("inspector associates only authorized, unambiguous Smart Object sources", async () => {
+  const { layerSources } = await import("./commands.ts");
+  const embedded = [
+    { id: 12, blob: "a", name: "Sky.png" },
+    { id: 15, blob: "b", name: "Sky.png" },
+  ];
+  const record = { uri: item.resourceUri, blob: "b" };
+  const refs = [{ item, changed: true }];
+  assert.deepEqual(layerSources(embedded, [record], refs), [
+    [15, item.path, true],
+  ]);
+  assert.deepEqual(layerSources(embedded, [record], []), []);
+  assert.deepEqual(
+    layerSources(
+      embedded,
+      [record, { ...record, uri: "ws-file://project/other/Sky.png" }],
+      refs,
+    ),
+    [],
+  );
+  assert.deepEqual(
+    layerSources(
+      [{ ...embedded[1], id: Number.MAX_SAFE_INTEGER + 1 }],
+      [record],
+      refs,
+    ),
+    [],
+  );
+});
+
+test("revoked, disposed and nested views cannot reuse file commands", async () => {
+  const { FileTools } = await import("./tools.ts");
+  const { fileActions } = await import("../craft-kit/menu.ts");
+  const previousWindow = globalThis.window;
+  const previousDocument = globalThis.document;
+  globalThis.window = new EventTarget();
+  globalThis.document = new EventTarget();
+  const calls = [];
+  const tools = new FileTools(
+    { recall: async () => [] },
+    host,
+    true,
+    () => [],
+    {
+      access: () => {},
+      command: (id) => calls.push(id),
+      exportCopy: (format) => calls.push(format),
+    },
+  );
+  try {
+    tools.allowEditing(true);
+    tools.enabled("edit.undo");
+    const undo = fileActions().find((item) => item.label === "Undo");
+    const png = fileActions().find((item) => item.id === "export-png");
+    assert.equal(undo.disabled, false);
+    undo.run();
+    tools.child(true);
+    await png.run();
+    assert.equal(
+      fileActions().find((item) => item.id === "place-image").disabled,
+      true,
+    );
+    tools.child(false);
+    tools.allowEditing(false);
+    undo.run();
+    assert.equal(
+      fileActions().some((item) => item.placement === "toolbar"),
+      false,
+    );
+    tools.dispose();
+    undo.run();
+    await png.run();
+    assert.deepEqual(calls, ["edit.undo"]);
+    assert.equal(fileActions().length, 0);
+  } finally {
+    tools.dispose();
+    if (previousWindow) globalThis.window = previousWindow;
+    else delete globalThis.window;
+    if (previousDocument) globalThis.document = previousDocument;
+    else delete globalThis.document;
+  }
+});

@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { fileActions } from "../craft-kit/menu.ts";
 import { parseJob } from "./background.ts";
-import { filmcraft } from "./filmcraft.ts";
+import { availableCommands, editingActions } from "./commands.ts";
+import { threadBindings, visiblePins } from "./comments.ts";
+import { contactTimes, filmcraft } from "./filmcraft.ts";
 import { digest, MediaLinks, mapPaths, relativePath } from "./links.ts";
 import { movie } from "./mp4.ts";
 import { savedProject } from "./project.ts";
@@ -603,4 +606,526 @@ test("WebKit one-microsecond rounding is safe, dropped and reordered AVC frames 
   assert.equal(matchesFrameTime(83417, 125125), false);
   assert.equal(matchesFrameTime(166833, 125125), false);
   assert.equal(matchesFrameTime(Number.NaN, 125125), false);
+});
+
+test("header maps the four editing groups to menu dispatch, including the one-way unlink command", async () => {
+  const { page, calls } = example();
+  let writable = true;
+  const jobs = ["create-proxy", "background-render"].map((id) => ({
+    id,
+    placement: "toolbar",
+    run() {},
+  }));
+  const rows = editingActions(
+    page,
+    () => writable,
+    async () => {},
+    jobs,
+  );
+  assert.deepEqual(
+    rows.filter((row) => row.placement === "toolbar").map((row) => row.id),
+    ["file-import", "create-proxy", "background-render"],
+  );
+  assert.equal(new Set(rows.map((row) => row.id)).size, rows.length);
+  assert.equal(
+    rows.find((row) => row.id === "media-attachproxies").label,
+    "Attach proxy to first Project selection…",
+  );
+  const expected = {
+    Clip: [
+      "clip.speedDuration",
+      "clip.audioGain",
+      "media.attachProxies",
+      "clip.nest",
+      "embedded.unlink",
+    ],
+    Sequence: [
+      "sequence.settings",
+      "sequence.addEdit",
+      "edit.rippleDelete",
+      "sequence.matchFrame",
+    ],
+    Markers: [
+      "markers.goNext",
+      "markers.goPrev",
+      "embedded.marker",
+      "markers.clearAll",
+    ],
+    Graphics: [
+      "graphics.newText",
+      "graphics.newRectangle",
+      "embedded.captions",
+    ],
+  };
+  for (const [name, ids] of Object.entries(expected)) {
+    calls.length = 0;
+    for (const row of rows.filter((row) => row.menu === name)) await row.run();
+    assert.deepEqual(
+      calls,
+      ids.map((command) => ["ui.menu.invoke", { command, params: {} }]),
+    );
+  }
+  const stale = editingActions(
+    page,
+    () => writable,
+    async () => {
+      writable = false;
+    },
+    [],
+  );
+  calls.length = 0;
+  await stale[0].run();
+  assert.deepEqual(calls, []);
+});
+
+test("command search preserves nested commands and state without project, store or lifecycle actions", () => {
+  const ids = [
+    "file.open",
+    "file.openRecent.2",
+    "file.revert",
+    "file.newProject",
+    "file.saveAs",
+    "help.website",
+    "app.checkForUpdates",
+    "app.quit",
+    "media.createProxies",
+    "file.newSequence",
+    "edit.undo",
+    "app.settings.media",
+    "window.panel.Tools",
+  ];
+  const result = availableCommands(
+    ids.map((id) => ({
+      id,
+      path: ["Edit", "Preferences"],
+      label: id,
+      enabled: id !== "edit.undo",
+      shortcut: null,
+    })),
+  );
+  assert.deepEqual(
+    result.map((row) => row.id),
+    ids.slice(-4),
+  );
+  assert.equal(result[1].enabled, false);
+  assert.deepEqual(result[2].path, ["Edit", "Preferences"]);
+});
+
+test("the four export entries stay bound to the active file, and read-only retires commands", async (t) => {
+  const { page, calls, doc } = example();
+  const canvas = Object.assign(new EventTarget(), { dataset: {} });
+  globalThis.document = {
+    getElementById: () => canvas,
+    querySelector: () => null,
+  };
+  globalThis.window = {
+    workSystemCraft: { exportFile: async () => true },
+    filmcraft: {
+      openProject: async (file) => {
+        doc.path = `/projects/${file.name}`;
+        return { path: doc.path, schemaVersion: 19, migrated: false };
+      },
+    },
+  };
+  t.after(() => {
+    delete globalThis.document;
+    delete globalThis.window;
+  });
+  const input = JSON.stringify({
+    format: "filmcraft.project",
+    schema_version: 19,
+    project: { items: {} },
+  });
+  page.execute = async (id, p) => {
+    calls.push([id, p]);
+    if (id === "media.status") return [{ status: "generated" }];
+  };
+  await filmcraft.ready(page, { preview: false });
+  await filmcraft.open(
+    page,
+    "Edit.fcproj",
+    Buffer.from(input).toString("base64"),
+  );
+  const exports = fileActions().filter((row) => row.group === "export");
+  assert.deepEqual(
+    exports.map((row) => row.id),
+    ["mp4", "mov", "wav", "srt"],
+  );
+  for (const row of exports.slice(1)) await row.run();
+  assert.deepEqual(
+    calls.filter(
+      ([id]) => id.endsWith("exportMedia") || id === "captions.export",
+    ),
+    [
+      [
+        "file.exportMedia",
+        {
+          path: "/exports/Edit.mov",
+          sequence: 15,
+          format: "mjpeg",
+          range: "entire",
+          wait: false,
+        },
+      ],
+      [
+        "file.exportMedia",
+        {
+          path: "/exports/Edit.wav",
+          sequence: 15,
+          format: "wav",
+          range: "entire",
+          wait: false,
+        },
+      ],
+      ["captions.export", { path: "/exports/Edit.srt" }],
+    ],
+  );
+  doc.path = "/projects/different.fcproj";
+  await assert.rejects(exports[1].run(), /active project changed/);
+  filmcraft.readOnly(true);
+  assert.deepEqual(fileActions(), []);
+  calls.length = 0;
+  await exports[1].run();
+  assert.deepEqual(calls, []);
+});
+
+test("Preview samples real frame centers and keeps an offline summary free of editor commands", async (t) => {
+  assert.deepEqual(contactTimes(240, 24), [20, 60, 100, 140, 180, 220]);
+  assert.deepEqual(contactTimes(24, 2), [0, 12]);
+  const { page, doc, calls } = example();
+  const canvas = Object.assign(new EventTarget(), { dataset: {} });
+  const elements = [];
+  globalThis.document = {
+    getElementById: () => canvas,
+    createElement(tag) {
+      elements.push(tag);
+      return {
+        tag,
+        children: [],
+        append(...items) {
+          this.children.push(...items);
+        },
+      };
+    },
+  };
+  const grants = [];
+  globalThis.window = {
+    workSystemCraft: { projectFile: async (uri) => grants.push(uri) },
+    filmcraft: {
+      openProject: async (file) => {
+        doc.path = `/projects/${file.name}`;
+        return { path: doc.path, schemaVersion: 19, migrated: false };
+      },
+    },
+  };
+  t.after(() => {
+    delete globalThis.document;
+    delete globalThis.window;
+  });
+  const execute = page.execute;
+  page.execute = async (id, p) =>
+    id === "media.status" ? [{ status: "offline" }] : execute(id, p);
+  const bytes = Buffer.from(
+    JSON.stringify({
+      format: "filmcraft.project",
+      schema_version: 19,
+      project: { items: {} },
+    }),
+  );
+  await filmcraft.ready(page, { preview: true });
+  await filmcraft.open(page, "Cut.fcproj", bytes.toString("base64"));
+  const controller = new AbortController();
+  const input = {
+    name: "Cut.fcproj",
+    bytes,
+    engine: async () => page,
+    signal: controller.signal,
+  };
+  const content = await filmcraft.preview(input);
+  assert.equal(content.children[0].textContent, "Opener");
+  assert.equal(content.children[2].textContent, "Media offline.");
+  assert.ok(elements.every((tag) => ["h2", "article", "p"].includes(tag)));
+  assert.deepEqual(grants, []);
+  assert.ok(
+    !calls.some(([cmd]) => cmd.startsWith("ui.") || cmd === "file.exportFrame"),
+  );
+  controller.abort();
+  await assert.rejects(filmcraft.preview(input), { name: "AbortError" });
+});
+
+test("a generated preview uses the current Program pixels, defers the six thumbnails until wide, and releases the image", async (t) => {
+  const { page, doc, seq } = example();
+  const canvas = Object.assign(new EventTarget(), { dataset: {} });
+  const calls = [];
+  const nodes = [];
+  let observer;
+  let release;
+  const ready = new Promise((resolve) => {
+    release = resolve;
+  });
+  class Element {
+    constructor(tag = "img") {
+      this.tag = tag;
+      this.style = { setProperty() {} };
+      this.children = [];
+      nodes.push(this);
+    }
+    append(...items) {
+      this.children.push(...items);
+      if (this.children.at(-1)?.className === "film-samples") release();
+    }
+    setAttribute() {}
+    getContext() {
+      return { drawImage() {} };
+    }
+    remove() {}
+  }
+  const saved = new Map(
+    ["document", "window", "Image", "ResizeObserver", "createImageBitmap"].map(
+      (k) => [k, globalThis[k]],
+    ),
+  );
+  t.after(() => {
+    for (const [k, v] of saved) {
+      if (v === undefined) delete globalThis[k];
+      else globalThis[k] = v;
+    }
+  });
+  globalThis.Image = Element;
+  globalThis.ResizeObserver = class {
+    constructor(callback) {
+      observer = callback;
+    }
+    observe() {}
+    disconnect() {}
+  };
+  let closed = 0;
+  globalThis.createImageBitmap = async () => ({
+    width: 1920,
+    height: 1080,
+    close() {
+      closed++;
+    },
+  });
+  globalThis.document = {
+    getElementById: () => canvas,
+    createElement: (tag) => new Element(tag),
+  };
+  globalThis.window = {
+    filmcraft: {
+      openProject: async (file) => {
+        doc.path = `/projects/${file.name}`;
+        return { path: doc.path, schemaVersion: 19, migrated: false };
+      },
+    },
+  };
+  const bytes = Buffer.from(
+    JSON.stringify({
+      format: "filmcraft.project",
+      schema_version: 19,
+      project: { items: {} },
+    }),
+  );
+  page.execute = async (id, p) => {
+    if (id === "sequence.inspect") return seq;
+    if (id === "media.status") return [{ status: "generated" }];
+    if (id === "file.exportFrame") {
+      calls.push(p.time);
+      assert.equal(p.target, "program");
+      assert.equal(p.sequence, seq.id);
+      const png = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]);
+      canvas.dispatchEvent(
+        new CustomEvent("filmcraft:save", {
+          detail: { name: p.path.split("/").at(-1), bytes: png.buffer },
+        }),
+      );
+      return { path: p.path, target: p.target };
+    }
+    assert.equal(id, "app.language.english");
+  };
+  await filmcraft.ready(page, { preview: true });
+  await filmcraft.open(page, "Cut.fcproj", bytes.toString("base64"));
+  const control = new AbortController();
+  const result = await filmcraft.preview({
+    name: "Cut.fcproj",
+    bytes,
+    engine: async () => page,
+    signal: control.signal,
+  });
+  assert.deepEqual(calls, [seq.playhead]);
+  const [hero] = result.children;
+  assert.equal(hero.children[0].alt, "Opener");
+  assert.equal(hero.children[1].textContent, "0:03");
+  observer([{ contentRect: { width: 760 } }]);
+  assert.equal(calls.length, 1);
+  observer([{ contentRect: { width: 1068 } }]);
+  await ready;
+  assert.deepEqual(
+    calls.slice(1),
+    contactTimes(seq.duration, seq.durationFrames),
+  );
+  assert.equal(closed, 6);
+  assert.equal(result.children[1].children.length, 6);
+  assert.ok(
+    nodes.every((node) => !["button", "dialog", "input"].includes(node.tag)),
+  );
+  const image = hero.children[0].src;
+  assert.ok(image.startsWith("blob:"));
+  control.abort();
+  assert.equal(
+    (await import("node:buffer")).resolveObjectURL(image),
+    undefined,
+  );
+});
+
+test("ruler bindings strip author data, skip invalid anchors and group live positions only", () => {
+  const a = { sequence: 15, time: ticks, clips: [17], transitions: [] };
+  const input = [
+    { id: "a", author: "Casey", data: { ...a, extra: "do not forward" } },
+    { id: "b", author: "Alex", data: { ...a, clips: [], transitions: [9] } },
+    { id: "a", author: "Casey", data: a },
+    { id: "wrong", author: "Alex", data: { sheet: 15, cell: "A1" } },
+    { id: "broken", author: "Alex", data: { ...a, time: -1 } },
+    { id: "c", author: "Alex", data: { ...a, clips: [] } },
+  ];
+  const { anchors, ids } = threadBindings(input);
+  assert.deepEqual(ids, ["a", "b", "c"]);
+  assert.deepEqual(anchors[0], a);
+  const g = {
+    epoch: 1,
+    width: 410,
+    height: 710,
+    points: [
+      [0, 150, 490, ticks * 2],
+      [1, 150, 490, ticks * 2],
+      [2, 90, 490, ticks],
+      [3, 300, 500, ticks * 3],
+      [2, -10, 490, ticks],
+      [2, 410, 490, ticks],
+      [0, 90, 710, ticks],
+      [0, 90, -1, ticks],
+    ],
+  };
+  assert.deepEqual(visiblePins(g, ids), [
+    { x: 150, y: 490, time: ticks * 2, ids: ["a", "b"] },
+    { x: 90, y: 490, time: ticks, ids: ["c"] },
+  ]);
+  assert.deepEqual(visiblePins({ ...g, points: [] }, ids), []);
+  assert.deepEqual(
+    visiblePins(
+      {
+        ...g,
+        points: [
+          [0, 480, 300, 0],
+          [2, 0, 800, 0],
+        ],
+      },
+      ids,
+    ),
+    [],
+  );
+});
+
+test("ruler bubbles honor the active epoch, reject synthetic clicks and disappear on clear, replacement and Preview", async (t) => {
+  const { page, doc, calls } = example();
+  const layers = [];
+  class Node extends EventTarget {
+    style = {};
+    children = [];
+    isConnected = true;
+    setAttribute(name, value) {
+      this[name] = value;
+    }
+    append(...nodes) {
+      this.children.push(...nodes);
+    }
+    replaceChildren(fragment) {
+      for (const child of this.children) child.remove();
+      this.children = fragment.children;
+    }
+    remove() {
+      this.isConnected = false;
+      for (const child of this.children) child.remove();
+    }
+    insertAdjacentElement(_, el) {
+      layers.push(el);
+    }
+  }
+  const canvas = Object.assign(new Node(), { dataset: {}, parentElement: {} });
+  globalThis.document = {
+    getElementById: () => canvas,
+    querySelector: () => null,
+    createElement: () => new Node(),
+    createDocumentFragment: () => new Node(),
+    createElementNS: () => new Node(),
+  };
+  globalThis.window = {
+    filmcraft: {
+      openProject: async (file) => {
+        doc.path = `/projects/${file.name}`;
+        return { path: doc.path, schemaVersion: 19, migrated: false };
+      },
+    },
+  };
+  t.after(() => {
+    delete globalThis.document;
+    delete globalThis.window;
+  });
+  const bytes = Buffer.from(
+    JSON.stringify({
+      format: "filmcraft.project",
+      schema_version: 19,
+      project: { items: {} },
+    }),
+  ).toString("base64");
+  await filmcraft.ready(page, { preview: false });
+  await filmcraft.open(page, "Review.fcproj", bytes);
+  const opened = [];
+  const open = async (...args) => opened.push(args);
+  const data = { sequence: 15, time: ticks, clips: [17], transitions: [] };
+  const places = [{ id: "unique-thread", author: "Casey", data }];
+  filmcraft.comments(page, places, open);
+  const [method, subscription] = calls.at(-1);
+  assert.equal(method, "ui.timeline.comments");
+  assert.equal(subscription.path, doc.path);
+  assert.deepEqual(subscription.places, [data]);
+  assert.ok(!JSON.stringify(subscription).includes("unique-thread"));
+  const signal = (epoch, points) =>
+    canvas.dispatchEvent(
+      new CustomEvent("filmcraft:comment-frame", {
+        detail: JSON.stringify({ epoch, width: 1000, height: 800, points }),
+      }),
+    );
+  const epoch = subscription.epoch;
+  const layer = layers.at(-1);
+  const point = [[0, 400, 600, ticks * 2]];
+  signal(epoch - 1, point);
+  assert.equal(layer.children.length, 0);
+  signal(epoch, point);
+  const [first] = layer.children;
+  assert.equal(first.title, "1 comment at 00:02");
+  assert.deepEqual(first.style, { left: "40%", top: "75%" });
+  first.dispatchEvent(new Event("click"));
+  assert.deepEqual(opened, []);
+  signal(epoch, [[0, 500, 600, ticks * 3]]);
+  assert.equal(first.isConnected, false);
+  assert.equal(layer.children[0].style.left, "50%");
+  signal(epoch, []);
+  assert.equal(layer.children.length, 0);
+  filmcraft.comments(page, [], open);
+  assert.deepEqual(calls.at(-1)[1].places, []);
+  assert.equal(layer.isConnected, false);
+  signal(epoch, point);
+  assert.equal(layer.children.length, 0);
+  filmcraft.comments(page, places, open);
+  const next = layers.at(-1);
+  signal(epoch, point);
+  assert.equal(next.children.length, 0);
+  await filmcraft.open(page, "Replacement.fcproj", bytes);
+  assert.equal(next.isConnected, false);
+  const preview = example().page;
+  await filmcraft.ready(preview, { preview: true });
+  filmcraft.comments(preview, places, open);
+  assert.equal(layers.length, 2);
+  assert.deepEqual(opened, []);
 });

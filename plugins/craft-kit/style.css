@@ -24,3 +24,43 @@
     @apply absolute inset-0 block size-full outline-none;
   }
 }
+
+#craft-renderer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  z-index: -1;
+}
+#craft-renderer > canvas {
+  width: 100%;
+  height: 100%;
+}
+#craft-preview {
+  position: absolute;
+  inset: 0;
+  overflow: auto;
+  background: var(--background);
+  color: var(--foreground);
+}
+#craft-preview > img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+.craft-pages {
+  display: grid;
+  gap: 8px;
+  background: var(--muted);
+}
+.craft-pages > div {
+  width: 100%;
+  margin-inline: auto;
+  background: white;
+}
+#craft-preview .craft-pages canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+}

@@ -63,15 +63,15 @@ const active = z.object({
   time: z.number(),
 });
 export const outputTypes = [
-  ["png", "Current frame · PNG"],
-  ["gif", "Animation · GIF"],
-  ["sequence", "Image sequence · PNG"],
-  ["hevc", "Video · MP4 (HEVC)"],
-  ["av1", "Video · MP4 (AV1)"],
-  ["prores", "Video · MOV (ProRes)"],
-  ["uncompressed", "Video · MOV (uncompressed)"],
-  ["webm", "Video · WebM"],
-  ["copy", "Project copy"],
+  ["hevc", "MP4 HEVC (.mp4)"],
+  ["av1", "MP4 AV1 (.mp4)"],
+  ["prores", "MOV ProRes (.mov)"],
+  ["uncompressed", "MOV uncompressed (.mov)"],
+  ["webm", "WebM (.webm)"],
+  ["gif", "GIF (.gif)"],
+  ["sequence", "PNG sequence (.zip)"],
+  ["png", "Current frame (.png)"],
+  ["copy", "EffectCraft project"],
 ] as const;
 
 const modulePath = z.object({ outputPath: z.string().nullable() });
@@ -97,9 +97,19 @@ async function nextPath(page: CraftPage, stem: string, suffix: string) {
 
 // The frame renderer works at composition resolution, independent of the
 // viewer zoom, and does not enqueue a job or create a download.
-export async function renderFrame(page: CraftPage, comp: number, time: number) {
+export async function renderFrame(
+  page: CraftPage,
+  comp: number,
+  time: number,
+  maxSide?: number,
+) {
   const result = frame.parse(
-    await page.request("render.frame", { comp, time, base64: true }),
+    await page.request("render.frame", {
+      comp,
+      time,
+      base64: true,
+      ...(maxSide ? { maxSide } : {}),
+    }),
   );
   const data = atob(result.png);
   if (!data.startsWith("\x89PNG\r\n\x1a\n"))

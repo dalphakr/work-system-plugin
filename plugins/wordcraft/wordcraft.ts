@@ -7,9 +7,12 @@ import type {
   Json,
 } from "@work-system/craft-plugin-kit/types";
 import { z } from "zod";
+import { applyAccess } from "./actions.ts";
+import { clearCopies, registerCopies } from "./copies.ts";
 import { lastExport, opened as openedAgain } from "./outputs.ts";
 import { printDocument } from "./print.ts";
 import { bindProjectFiles, restoreFonts } from "./project-files.ts";
+import { readingView } from "./reading.ts";
 import { screen, screenId } from "./screen.ts";
 
 // WordCraft's page commands (wordcraft-cli commands, window.wordcraft) behind
@@ -47,9 +50,6 @@ const uiState = z.object({
   ui: z
     .object({ backstage: z.boolean().catch(false) })
     .catch({ backstage: false }),
-  view: z
-    .object({ readMode: z.boolean().catch(false) })
-    .catch({ readMode: false }),
 });
 const history = z.object({
   depth: z.number().int().nonnegative(),
@@ -209,7 +209,6 @@ export function editsOnKey(event: Key) {
   return true;
 }
 
-const previews = new WeakSet<CraftPage>();
 /** Pages whose added fonts came back already. */
 const fontsRestored = new WeakSet<CraftPage>();
 
@@ -256,16 +255,6 @@ async function closeOthers(page: CraftPage, keep: number) {
       await page.execute("file.closeDocument", { id: doc.id, force: true });
 }
 
-async function settleView(page: CraftPage) {
-  // file.open leaves File › Home up when the app started on it.
-  await page.execute("ui.backstage", { value: false });
-  if (previews.has(page)) {
-    const { view } = await inspectScreen(page);
-    // A Preview reads: Read Mode has no ribbon and lays the text out for the frame.
-    if (!view.readMode) await onShown(page, "view.readMode");
-  }
-}
-
 export const wordcraft: CraftAdapter = {
   id: "wordcraft",
   title: "WordCraft",
@@ -274,17 +263,18 @@ export const wordcraft: CraftAdapter = {
 
   // Page host mode needs no flag (data-host="page" on the canvas). The member
   // signs this visit's comments and tracked changes.
-  query({ author }: CraftStart) {
+  query({ author, preview }: CraftStart) {
+    screen.preview = preview;
     return author ? `?${new URLSearchParams({ author }).toString()}` : "";
   },
 
   async ready(page, { preview }) {
-    if (preview) previews.add(page);
+    if (preview) clearCopies();
     screen.preview = preview;
     await page.execute("ui.language", { value: "en" });
     // Fonts added from project files on earlier visits, read again with the
     // member's access. The document lays out again as each one arrives.
-    if (!fontsRestored.has(page)) {
+    if (!preview && !fontsRestored.has(page)) {
       fontsRestored.add(page);
       void restoreFonts(page).catch(() => {});
     }
@@ -294,11 +284,14 @@ export const wordcraft: CraftAdapter = {
     bindProjectFiles(host);
   },
 
+  readOnly: applyAccess,
+
   async theme(page, theme) {
     await page.execute("ui.theme", { value: theme });
   },
 
   async open(page, name, base64) {
+    clearCopies();
     const result = openResult.parse(
       await page.execute("file.open", { path: name, data: base64 }),
     );
@@ -312,7 +305,31 @@ export const wordcraft: CraftAdapter = {
     });
     openedAgain();
     await closeOthers(page, result.id);
-    await settleView(page);
+    await page.execute("ui.backstage", { value: false });
+    if (!screen.preview) {
+      await registerCopies(page, name);
+    }
+  },
+
+  async preview({ name, engine, signal }) {
+    signal.throwIfAborted();
+    const page = await engine();
+    signal.throwIfAborted();
+    const id = screenId(page);
+    if (!screen.preview || id === undefined || screen.name !== name)
+      throw new Error("This document cannot be previewed.");
+    const reading = await onShown(page, "document.inspect")
+      .then(readingView)
+      .catch(() => undefined);
+    signal.throwIfAborted();
+    if (screenId(page) !== id || !screen.preview || screen.name !== name)
+      throw new Error("The preview document changed.");
+    if (reading) return reading;
+    const pdf = await printDocument(page, id);
+    signal.throwIfAborted();
+    if (screenId(page) !== id || !screen.preview || screen.name !== name)
+      throw new Error("The preview document changed.");
+    return pdf;
   },
 
   // Save writes the screen's file under its own name: wordcraft:save with
@@ -541,9 +558,7 @@ export const wordcraft: CraftAdapter = {
         story: selection.anchor.story,
         style,
       };
-      lines.push(
-        "Selected" + (style ? ` (${style})` : "") + ": " + clip(text, 4000),
-      );
+      lines.push(`Selected${style ? ` (${style})` : ""}: ${clip(text, 4000)}`);
     } else {
       const current = normalizeText(
         await paragraphText(page, selection.anchor),

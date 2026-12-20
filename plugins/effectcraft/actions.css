@@ -1,17 +1,9 @@
-.ec-actions {
-  border-block-end: 1px solid var(--border);
-  background: var(--background);
-  padding: 0.25rem 0.5rem;
-  color: var(--foreground);
-}
-.ec-actions:not([hidden]),
 .ec-dialog footer {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 0.375rem;
 }
-.ec-actions button,
 .ec-dialog button,
 .ec-dialog select {
   font: inherit;
@@ -22,12 +14,8 @@
   padding: 0.3125rem 0.625rem;
   background: var(--background);
 }
-.ec-actions button:hover,
 .ec-dialog button:hover {
   background: var(--muted);
-}
-.ec-actions button:last-child {
-  color: var(--destructive);
 }
 .ec-dialog {
   margin: auto;
@@ -79,33 +67,103 @@
 .ec-dialog :disabled {
   opacity: 0.5;
 }
-.ec-dialog :focus-visible,
-.ec-actions :focus-visible {
+.ec-dialog :focus-visible {
   outline: 2px solid var(--ring);
 }
 
-/* Share a row with the kit's file controls when both fit. Give warnings,
-   read-only banners and narrow screens their own full-width rows. */
-@media (min-width: 44rem) {
-  #craft-root:has(> #craft-banners:first-child > .justify-end:only-child):has(
-    > .ec-actions:not([hidden])
-  ) {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
-    grid-template-rows: auto minmax(0, 1fr);
+.ec-preview {
+  container: effectPreview / size;
+  display: flex;
+  width: 100%;
+  height: 100%;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+.ec-preview > div:first-child {
+  flex: none;
+  position: relative;
+  width: min(100cqw, 100cqh * var(--ec-aspect));
+  aspect-ratio: var(--ec-aspect);
+}
+.ec-preview img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  border-radius: 8px;
+  object-fit: contain;
+}
+.ec-preview span {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgb(0 0 0 / 60%);
+  color: white;
+  font-size: 12px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+}
+.ec-preview .ec-frames {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+  flex: 1;
+  align-self: stretch;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: repeat(3, minmax(0, 1fr));
+}
+.ec-frames img {
+  border-radius: 6px;
+  object-fit: cover;
+}
+@container effectPreview (max-width: 760px) {
+  .ec-preview .ec-frames {
+    display: none;
+  }
+}
 
-    & > .ec-actions {
-      grid-area: 1 / 1;
-      padding-block: 0.125rem;
-    }
-    & > #craft-banners {
-      grid-area: 1 / 2;
-    }
-    & > #craft-banners > div {
-      height: 100%;
-    }
-    & > #craft-stage {
-      grid-area: 2 / 1 / 3 / 3;
-    }
+.ec-timeline-comments {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.ec-timeline-comment {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: var(--background);
+  color: var(--foreground);
+  cursor: pointer;
+  pointer-events: auto;
+}
+.ec-timeline-comment:hover {
+  background: var(--muted);
+}
+.ec-timeline-comment:focus-visible {
+  outline: 2px solid var(--ring);
+}
+.ec-timeline-comments svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linejoin: round;
+  stroke-width: 2;
+  pointer-events: none;
+}
+@media print {
+  .ec-timeline-comments {
+    display: none;
   }
 }

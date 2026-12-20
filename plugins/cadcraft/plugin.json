@@ -1,6 +1,6 @@
 {
   "name": "cadcraft",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "View and edit DXF drawings with CADCraft, a 2D CAD app. Export PDF, PNG, SVG and DXF copies and draw text with the project's SHX fonts.",
   "interface": {
     "displayName": "CADCraft",

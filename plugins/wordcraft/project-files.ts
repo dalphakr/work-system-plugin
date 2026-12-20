@@ -3,7 +3,7 @@ import type {
   CraftPage,
 } from "@work-system/craft-plugin-kit/types";
 import { z } from "zod";
-import { notice } from "./screen.ts";
+import { notice, screen } from "./screen.ts";
 
 // WordCraft asks for a file (Insert › Pictures, Add Font, Select Recipients,
 // Attach Template, Text from File and the others) with a file input it clicks.
@@ -309,6 +309,7 @@ declare global {
 /** Puts the project file dialog in front of WordCraft's file inputs. */
 export function installPicker() {
   globalThis.__wordcraftClick = (element) => {
+    if (screen.preview) return;
     const connection = host;
     if (
       connection &&

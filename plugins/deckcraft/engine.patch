@@ -1,0 +1,1913 @@
+diff --git a/crates/ui-egui/src/app.rs b/crates/ui-egui/src/app.rs
+index 845f591..9b62c1e 100644
+--- a/crates/ui-egui/src/app.rs
++++ b/crates/ui-egui/src/app.rs
+@@ -42,6 +42,8 @@ impl SlideApp {
+     pub fn new(session: Session, mut services: Services) -> Self {
+         let audio_out = services.audio_out.take();
+         SlideApp {
++            #[cfg(target_arch = "wasm32")]
++            workspace: Default::default(),
+             last_fill: serde_json::json!("accent1"),
+             last_outline: serde_json::json!("tx1"),
+             table_pen: serde_json::json!({"width": 1.0}),
+@@ -133,7 +135,12 @@ impl SlideApp {
+     }
+ 
+     pub fn set_status(&mut self, msg: impl Into<String>) {
+-        self.status = Some((msg.into(), now_ms()));
++        let msg = msg.into();
++        #[cfg(target_arch = "wasm32")]
++        if !msg.is_empty() && !msg.starts_with("Saved ") && !msg.starts_with("Opened ") {
++            self.notify(msg.clone());
++        }
++        self.status = Some((msg, now_ms()));
+     }
+ 
+     /// Turn on the automatic check for a newer release at start-up (desktop shell only; tests and
+@@ -315,11 +322,17 @@ impl SlideApp {
+         self.sync_backstage();
+         self.keyboard(&ctx);
+         self.sync_backstage();
++        #[cfg(not(target_arch = "wasm32"))]
+         ribbon::title_bar(self, ui);
++        #[cfg(not(target_arch = "wasm32"))]
+         if self.backstage.is_none() && self.session.active().is_some() {
+             ribbon::show(self, ui);
+             status::status_bar(self, ui);
+         }
++        #[cfg(target_arch = "wasm32")]
++        if self.backstage.is_none() && self.session.active().is_some() {
++            crate::workspace::footer(self, ui);
++        }
+         let now = ui.input(|i| i.time);
+         if self.tick_anim_preview(now) {
+             ctx.request_repaint();
+@@ -337,23 +350,36 @@ impl SlideApp {
+                 ViewMode::Sorter => sorter::show(self, ui),
+                 ViewMode::NotesPage => sorter::notes_page(self, ui),
+                 ViewMode::Outline | ViewMode::Normal | ViewMode::Reading => {
++                    #[cfg(target_arch = "wasm32")]
++                    crate::workspace::inspector(self, ui);
+                     if self.ui.pane.is_some() {
+                         panes::show(self, ui);
+                     }
+                     if self.ui.view == ViewMode::Outline {
+                         sorter::outline_pane(self, ui);
+                     } else {
++                        #[cfg(not(target_arch = "wasm32"))]
+                         thumbs::show(self, ui);
++                        #[cfg(target_arch = "wasm32")]
++                        if self.workspace.slides || self.session.active().is_some_and(|d| d.selection.target != Target::Slides) {
++                            thumbs::show(self, ui);
++                        }
+                     }
+                     egui::CentralPanel::default().frame(egui::Frame::NONE.fill(t.canvas)).show(ui, |ui| {
+                         if self.ui.notes {
+                             status::notes_pane(self, ui);
+                         }
+                         canvas::show(self, ui);
++                        #[cfg(target_arch = "wasm32")]
++                        crate::workspace::format_button(self, ui);
+                     });
+                 }
+             }
+         });
++        #[cfg(target_arch = "wasm32")]
++        if self.backstage.is_none() && self.session.active().is_some() && !self.ui.ribbon_collapsed {
++            ribbon::toolbox(self, &ctx);
++        }
+         self.finish_document(&ctx, document_before);
+         toast::note_missing_fonts(self);
+         toast::show(self, &ctx);
+diff --git a/crates/ui-egui/src/app/commands.rs b/crates/ui-egui/src/app/commands.rs
+index e5c43af..7d270b9 100644
+--- a/crates/ui-egui/src/app/commands.rs
++++ b/crates/ui-egui/src/app/commands.rs
+@@ -28,6 +28,23 @@ impl SlideApp {
+         } else {
+             self.session.execute(id, &params).map_err(|e| e.to_string())
+         };
++        #[cfg(target_arch = "wasm32")]
++        if r.is_ok() {
++            match id {
++                "view.slideMaster" | "view.handoutMaster" | "view.notesMaster" => {
++                    self.ui.view = ViewMode::Normal;
++                    self.ui.tab = match id {
++                        "view.slideMaster" => "Slide Master",
++                        "view.handoutMaster" => "Handout Master",
++                        _ => "Notes Master",
++                    }
++                    .into();
++                    self.ui.ribbon_collapsed = false;
++                }
++                "view.closeMaster" => self.ui.ribbon_collapsed = true,
++                _ => {}
++            }
++        }
+         match &r {
+             // Copy and Cut from the ribbon, menus, the slide's context menu or the control channel
+             // put the text on the system clipboard, as Ctrl+C and Ctrl+X do (#431).
+diff --git a/crates/ui-egui/src/app/files.rs b/crates/ui-egui/src/app/files.rs
+index 5d2d49d..ccfb89b 100644
+--- a/crates/ui-egui/src/app/files.rs
++++ b/crates/ui-egui/src/app/files.rs
+@@ -243,7 +243,7 @@ impl SlideApp {
+ 
+     /// Hands `bytes` to the browser as a download (web); false (with the reason in the status
+     /// bar) when there are no bytes or no way to download.
+-    fn download(&mut self, name: &str, bytes: deckcraft_engine::Result<Vec<u8>>) -> bool {
++    pub(crate) fn download(&mut self, name: &str, bytes: deckcraft_engine::Result<Vec<u8>>) -> bool {
+         match (bytes, self.services.download.as_mut()) {
+             (Ok(b), Some(dl)) => {
+                 dl(name, &b);
+@@ -571,6 +571,24 @@ impl SlideApp {
+             return;
+         }
+         self.host_start = None;
++        #[cfg(target_arch = "wasm32")]
++        {
++            self.workspace = Default::default();
++            self.ui.ribbon_collapsed = true;
++            // On a one-object slide the object is the unambiguous formatting
++            // target. Preserve any incoming selection and ignore layout prompts.
++            let sole = self.session.active().and_then(|d| {
++                if !d.selection.shapes.is_empty() || d.selection.text.is_some() || d.selection.target != Target::Slides {
++                    return None;
++                }
++                let mut shapes = d.current_slide()?.shapes.iter().filter(|s| !s.hidden && s.ph.is_none());
++                let first = shapes.next()?;
++                (!first.locked && shapes.next().is_none()).then_some(first.id.0)
++            });
++            if let Some(id) = sole {
++                let _ = self.session.execute("edit.select", &json!({"ids": [id]}));
++            }
++        }
+         if let Some(opened) = self.session.active().map(|d| d.uid)
+             && let Some(i) = self.session.documents().iter().position(|d| Some(d.uid) == blank)
+         {
+@@ -703,6 +721,11 @@ impl SlideApp {
+                 return;
+             }
+         };
++        #[cfg(target_arch = "wasm32")]
++        if cmd == "file.openBytes" && self.session.active().is_some() {
++            self.notify("Open another presentation from the project in Work System.");
++            return;
++        }
+         let params = if cmd == "slide.fromOutline" {
+             json!({"text": deckcraft_engine::cmd::file::outline_text(bytes), "markdown": name.to_ascii_lowercase().ends_with(".md")})
+         } else {
+diff --git a/crates/ui-egui/src/app/keys.rs b/crates/ui-egui/src/app/keys.rs
+index 4c2769e..3eb0d4a 100644
+--- a/crates/ui-egui/src/app/keys.rs
++++ b/crates/ui-egui/src/app/keys.rs
+@@ -50,6 +50,18 @@ impl SlideApp {
+ 
+     /// Keyboard and clipboard for the slide (with nothing or the document window focused).
+     pub(super) fn keyboard(&mut self, ctx: &egui::Context) {
++        #[cfg(target_arch = "wasm32")]
++        if !self.ui.ribbon_collapsed
++            && self.dialog.is_none()
++            && self.backstage.is_none()
++            && self.palette.is_none()
++            && !widget_has_keyboard(ctx)
++            && !ctx.any_popup_open()
++            && !egui::Popup::is_any_open(ctx)
++            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
++        {
++            self.ui.ribbon_collapsed = true;
++        }
+         let mut events = ctx.input(|i| i.events.clone());
+         if crate::framework::window_escape(ctx) {
+             events.push(crate::framework::ESCAPE_PRESS);
+diff --git a/crates/ui-egui/src/backstage.rs b/crates/ui-egui/src/backstage.rs
+index 8146697..3f33518 100644
+--- a/crates/ui-egui/src/backstage.rs
++++ b/crates/ui-egui/src/backstage.rs
+@@ -279,6 +279,17 @@ pub fn key(app: &mut SlideApp, key: Key, mods: deckcraft_engine::Mods) -> bool {
+         return false;
+     }
+     let has_doc = app.session.active().is_some();
++    #[cfg(target_arch = "wasm32")]
++    if app.backstage.is_some() {
++        if key == Key::Escape {
++            if let Some(bs) = app.backstage.take() {
++                commit_props(app, &bs);
++            }
++            return true;
++        }
++        // No hidden navigation rail. Arrow keys belong to the active field.
++        return false;
++    }
+     let (top, bottom) = entries(has_doc);
+     let all: Vec<Nav> = top.into_iter().chain(bottom).collect();
+     let Some(bs) = app.backstage.as_mut() else { return false };
+@@ -326,6 +337,37 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
+     if !has_doc && bs.page.needs_doc() {
+         bs.page = Page::Home;
+     }
++    // Only document-specific sheets remain. Navigation, save, and document
++    // identity all belong to the Work System file header.
++    if cfg!(target_arch = "wasm32") {
++        if !has_doc || (!bs.page.needs_doc() && bs.page != Page::New) {
++            return;
++        }
++        let mut out = Outcome::default();
++        egui::CentralPanel::default().frame(egui::Frame::NONE.fill(t.card).inner_margin(16)).show(ui, |ui| {
++            ui.horizontal(|ui| {
++                if crate::widgets::icon_toggle(ui, Icon::ChevronLeft, "Back to slides", true, false).clicked() {
++                    out.close = true;
++                }
++                ui.label(RichText::new(bs.page.label()).font(theme::bold(16.0)));
++            });
++            ui.separator();
++            egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| match bs.page {
++                Page::New => new_page(app, ui, &mut bs),
++                Page::Info => info(app, ui, &mut bs),
++                Page::Print => print(app, ui, &mut bs),
++                Page::SaveAs => save_as(app, ui, &mut bs, &mut out),
++                Page::Export => export(app, ui, &mut bs),
++                _ => {}
++            });
++        });
++        if out.close {
++            commit_props(app, &bs);
++        } else {
++            app.backstage = Some(bs);
++        }
++        return;
++    }
+     let (nav_bg, page_bg) = colours(&t);
+     let mut out = Outcome::default();
+     let (top, bottom) = entries(has_doc);
+diff --git a/crates/ui-egui/src/backstage/files.rs b/crates/ui-egui/src/backstage/files.rs
+index 4b7cec6..b832bec 100644
+--- a/crates/ui-egui/src/backstage/files.rs
++++ b/crates/ui-egui/src/backstage/files.rs
+@@ -29,20 +29,39 @@ fn tile(ui: &mut Ui, label: &str, theme: Option<&deckcraft_model::Theme>, big: b
+     resp
+ }
+ 
++// The original starter gallery remains available as a separate output.
++// Constructing a starter must never replace the linked document or its history.
++fn create_starter(app: &mut SlideApp, params: Value) {
++    if cfg!(target_arch = "wasm32") {
++        let mut session = deckcraft_engine::Session::new();
++        if let Err(e) = session.execute("file.new", &params) {
++            app.set_status(e.to_string());
++            return;
++        }
++        if let Some(deck) = session.active() {
++            let bytes = deckcraft_engine::cmd::file::save_bytes(&deck.doc, "deckcraft");
++            let same = app.session.active().and_then(|d| d.path.as_deref()).is_some_and(|p| p.eq_ignore_ascii_case("New presentation.deckcraft"));
++            app.download(if same { "New presentation copy.deckcraft" } else { "New presentation.deckcraft" }, bytes);
++        }
++    } else {
++        let _ = app.run("file.new", params);
++    }
++}
++
+ /// The built-in themes and the sample deck, filtered by `query` (after a blank presentation when
+ /// `blank`); at most `limit` theme tiles. False when nothing matched.
+ fn new_tiles(app: &mut SlideApp, ui: &mut Ui, query: &str, limit: usize, blank: bool) -> bool {
+     let q = query.trim().to_lowercase();
+     let themes: Vec<deckcraft_model::Theme> =
+         deckcraft_model::theme::builtin_themes().into_iter().filter(|th| q.is_empty() || th.name.to_lowercase().contains(&q)).collect();
+-    let sample = q.is_empty() || "sample deck northern lights".contains(&q);
++    let sample = !cfg!(target_arch = "wasm32") && (q.is_empty() || "sample deck northern lights".contains(&q));
+     if themes.is_empty() && !sample {
+         return false;
+     }
+     ui.horizontal_wrapped(|ui| {
+         ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
+         if blank && tile(ui, "Blank Presentation", None, false).clicked() {
+-            let _ = app.run("file.new", json!({}));
++            create_starter(app, json!({}));
+         }
+         let mut shown = 0;
+         for th in themes {
+@@ -50,7 +69,7 @@ fn new_tiles(app: &mut SlideApp, ui: &mut Ui, query: &str, limit: usize, blank:
+                 break;
+             }
+             if tile(ui, &th.name, Some(&th), false).clicked() {
+-                let _ = app.run("file.new", json!({"theme": th.name}));
++                create_starter(app, json!({"theme": th.name}));
+             }
+             shown += 1;
+         }
+@@ -77,7 +96,7 @@ fn template_tiles(app: &mut SlideApp, ui: &mut Ui, query: &str, limit: usize) ->
+         for starter in list.into_iter().take(limit) {
+             let theme = deckcraft_model::theme::builtin_themes().into_iter().find(|th| th.name == starter.theme);
+             if tile(ui, starter.name, theme.as_ref(), false).on_hover_text(starter.summary).clicked() {
+-                let _ = app.run("file.new", json!({"template": starter.name}));
++                create_starter(app, json!({"template": starter.name}));
+             }
+         }
+     });
+@@ -258,8 +277,12 @@ pub(super) fn home(app: &mut SlideApp, ui: &mut Ui, bs: &mut Backstage, out: &mu
+ /// New: a blank presentation, then every theme and starter template, with a search box.
+ pub(super) fn new_page(app: &mut SlideApp, ui: &mut Ui, bs: &mut Backstage) {
+     let t = Tokens::get(ui.ctx());
++    if cfg!(target_arch = "wasm32") {
++        ui.label("Choose a template to save as a new DeckCraft presentation. The current file stays open.");
++        ui.add_space(12.0);
++    }
+     if tile(ui, "Blank Presentation", None, true).clicked() {
+-        let _ = app.run("file.new", json!({}));
++        create_starter(app, json!({}));
+     }
+     ui.add_space(8.0);
+     let w = ui.available_width();
+diff --git a/crates/ui-egui/src/backstage/info.rs b/crates/ui-egui/src/backstage/info.rs
+index 5a9ed4a..4af281e 100644
+--- a/crates/ui-egui/src/backstage/info.rs
++++ b/crates/ui-egui/src/backstage/info.rs
+@@ -33,53 +33,60 @@ pub(super) fn info(app: &mut SlideApp, ui: &mut Ui, bs: &mut Backstage) {
+         dim(ui, "No presentation is open.");
+         return;
+     };
++    #[cfg(not(target_arch = "wasm32"))]
+     let path = v.get("path").and_then(Value::as_str).map(str::to_string);
+-    let title = v.get("title").and_then(Value::as_str).unwrap_or("").to_string();
+-    let dirty = v.get("dirty").and_then(Value::as_bool).unwrap_or(false);
+-    ui.label(RichText::new(&title).font(theme::font(24.0)).color(t.accent));
+-    match &path {
+-        Some(p) => dim(ui, p),
+-        None => dim(ui, "Not saved yet"),
+-    }
+-    if let Some(p) = &path {
+-        ui.add_space(8.0);
+-        ui.horizontal(|ui| {
+-            if ui.button("Copy path").clicked() {
+-                ui.ctx().copy_text(p.clone());
+-                app.set_status("Copied the path");
+-            }
+-            #[cfg(not(target_arch = "wasm32"))]
+-            if let Some(dir) = std::path::Path::new(p).parent().and_then(std::path::Path::to_str)
+-                && ui.button("Open file location").clicked()
+-            {
+-                app.open_url(&format!("file:///{}", dir.replace('\\', "/").trim_start_matches('/')));
+-            }
+-        });
++    #[cfg(not(target_arch = "wasm32"))]
++    {
++        let title = v.get("title").and_then(Value::as_str).unwrap_or("").to_string();
++        ui.label(RichText::new(&title).font(theme::font(24.0)).color(t.accent));
++        match &path {
++            Some(p) => dim(ui, p),
++            None => dim(ui, "Not saved yet"),
++        }
++        if let Some(p) = &path {
++            ui.add_space(8.0);
++            ui.horizontal(|ui| {
++                if ui.button("Copy path").clicked() {
++                    ui.ctx().copy_text(p.clone());
++                    app.set_status("Copied the path");
++                }
++                #[cfg(not(target_arch = "wasm32"))]
++                if let Some(dir) = std::path::Path::new(p).parent().and_then(std::path::Path::to_str)
++                    && ui.button("Open file location").clicked()
++                {
++                    app.open_url(&format!("file:///{}", dir.replace('\\', "/").trim_start_matches('/')));
++                }
++            });
++        }
++        ui.add_space(20.0);
+     }
+-    ui.add_space(20.0);
+     ui.horizontal_top(|ui| {
+-        ui.vertical(|ui| {
+-            ui.set_width(440.0);
+-            if task(
+-                ui,
+-                Icon::Accessibility,
+-                "Check for Issues",
+-                "Inspect Presentation",
+-                "Before you share it, check the presentation for things people with disabilities might find hard to read.",
+-                true,
+-            ) {
+-                let _ = app.run("app.dialog", json!({"id": "accessibility"}));
+-            }
+-            let (detail, can_revert) = match (dirty, path.is_some()) {
+-                (false, _) => ("There are no unsaved changes.", false),
+-                (true, true) => ("This presentation has unsaved changes. Revert goes back to the saved file.", true),
+-                (true, false) => ("This presentation has never been saved.", false),
+-            };
+-            if task(ui, Icon::ResetSlide, "Revert", "Manage Presentation", detail, can_revert) {
+-                let _ = app.run("file.revert", json!({}));
+-            }
+-        });
+-        ui.add_space(30.0);
++        #[cfg(not(target_arch = "wasm32"))]
++        {
++            let dirty = v.get("dirty").and_then(Value::as_bool).unwrap_or(false);
++            ui.vertical(|ui| {
++                ui.set_width(440.0);
++                if task(
++                    ui,
++                    Icon::Accessibility,
++                    "Check for Issues",
++                    "Inspect Presentation",
++                    "Before you share it, check the presentation for things people with disabilities might find hard to read.",
++                    true,
++                ) {
++                    let _ = app.run("app.dialog", json!({"id": "accessibility"}));
++                }
++                let (detail, can_revert) = match (dirty, path.is_some()) {
++                    (false, _) => ("There are no unsaved changes.", false),
++                    (true, true) => ("This presentation has unsaved changes. Revert goes back to the saved file.", true),
++                    (true, false) => ("This presentation has never been saved.", false),
++                };
++                if task(ui, Icon::ResetSlide, "Revert", "Manage Presentation", detail, can_revert) {
++                    let _ = app.run("file.revert", json!({}));
++                }
++            });
++            ui.add_space(30.0);
++        }
+         ui.vertical(|ui| {
+             heading(ui, "Properties");
+             let props = v.get("properties").cloned().unwrap_or_default();
+@@ -101,7 +108,7 @@ pub(super) fn info(app: &mut SlideApp, ui: &mut Ui, bs: &mut Backstage) {
+                     let l = ui.label(RichText::new(*label).color(t.text_dim));
+                     let id = ui.make_persistent_id(("backstage_prop", *key));
+                     let resp = ui.add(egui::TextEdit::singleline(draft).id(id).hint_text(*hint).desired_width(300.0)).labelled_by(l.id);
+-                    if resp.lost_focus() && *draft != saved {
++                    if (resp.lost_focus() || (cfg!(target_arch = "wasm32") && resp.changed())) && *draft != saved {
+                         // Commit first: a click on another field takes the focus before this one is drawn.
+                         let mut p = serde_json::Map::new();
+                         p.insert((*key).to_string(), json!(draft.clone()));
+@@ -113,6 +120,7 @@ pub(super) fn info(app: &mut SlideApp, ui: &mut Ui, bs: &mut Backstage) {
+                     }
+                     ui.end_row();
+                 }
++                #[cfg(not(target_arch = "wasm32"))]
+                 row(ui, "Location", path.clone().unwrap_or_else(|| "Not saved yet".into()));
+             });
+         });
+@@ -150,10 +158,13 @@ pub fn format_bytes(b: u64) -> String {
+ /// presentation saved as .pptx or .deckcraft takes the new file; the other types are copies.
+ pub(super) fn save_as(app: &mut SlideApp, ui: &mut Ui, bs: &mut Backstage, out: &mut Outcome) {
+     let t = Tokens::get(ui.ctx());
+-    let (title, path) = app.session.active().map(|d| (d.title(), d.path.clone())).unwrap_or_default();
+-    ui.label(RichText::new(&title).font(theme::font(15.0)).color(t.text));
+-    dim(ui, path.as_deref().unwrap_or("Not saved yet"));
+-    ui.add_space(14.0);
++    #[cfg(not(target_arch = "wasm32"))]
++    {
++        let (title, path) = app.session.active().map(|d| (d.title(), d.path.clone())).unwrap_or_default();
++        ui.label(RichText::new(&title).font(theme::font(15.0)).color(t.text));
++        dim(ui, path.as_deref().unwrap_or("Not saved yet"));
++        ui.add_space(14.0);
++    }
+     let current = SAVE_TYPES.iter().find(|s| s.0 == bs.file_type).map_or(SAVE_TYPES[0].1, |s| s.1);
+     ui.horizontal(|ui| {
+         egui::ComboBox::from_id_salt("backstage_save_type")
+diff --git a/crates/ui-egui/src/canvas.rs b/crates/ui-egui/src/canvas.rs
+index 9a2768d..6cd5918 100644
+--- a/crates/ui-egui/src/canvas.rs
++++ b/crates/ui-egui/src/canvas.rs
+@@ -68,6 +68,9 @@ pub fn layout(app: &SlideApp, avail: Rect) -> (Rect, f32) {
+     // Loaded sizes are repaired; a zero or non-finite side would still make the fit infinite.
+     let side = |v: f64| if v.is_finite() { (v as f32).max(1.0) } else { 1.0 };
+     let (sw, sh) = (side(page.width), side(page.height));
++    #[cfg(target_arch = "wasm32")]
++    let margin = if app.workspace.wide { 24.0 } else { 16.0 };
++    #[cfg(not(target_arch = "wasm32"))]
+     let margin = 28.0;
+     let fit = ((avail.width() - margin * 2.0) / sw).min((avail.height() - margin * 2.0) / sh).max(0.05);
+     // A zoom from outside the editor's own controls (settings, the control protocol) is kept in range.
+@@ -254,7 +257,11 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
+     let xf = Xf { origin: slide_rect.min, scale };
+     let painter = ui.painter_at(avail);
+     // Shadow + slide.
+-    painter.rect_filled(slide_rect.translate(vec2(0.0, 1.5)).expand(1.0), CornerRadius::same(2), t.shadow);
++    if cfg!(target_arch = "wasm32") {
++        painter.rect_stroke(slide_rect, CornerRadius::ZERO, Stroke::new(1.0, t.border), egui::StrokeKind::Outside);
++    } else {
++        painter.rect_filled(slide_rect.translate(vec2(0.0, 1.5)).expand(1.0), CornerRadius::same(2), t.shadow);
++    }
+     let px = ((slide_rect.width() * ppp).round().max(1.0) as u32, (slide_rect.height() * ppp).round().max(1.0) as u32);
+     let now = ui.input(|i| i.time);
+     let gifs = slide_gifs(app, now);
+@@ -271,7 +278,12 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
+             let idx = d.selection.slide;
+             let doc = d.doc.clone();
+             let frame = anim.as_ref().map(|(tl, t)| (tl, *t));
+-            app.textures.slide(ui.ctx(), &doc, idx, px, visible, true, crate::media::gif_key(&gifs), app.ui.grayscale, &times, typing_into, frame)
++            // Suppress empty layout prompts while composing on a populated slide.
++            // Keep their real hit targets and show prompts on a blank slide or during editing.
++            let edit = !cfg!(target_arch = "wasm32")
++                || typing_into.is_some()
++                || d.current_slide().is_none_or(|slide| !slide.shapes.iter().any(|shape| shape.ph_type().is_none() && !shape.hidden));
++            app.textures.slide(ui.ctx(), &doc, idx, px, visible, edit, crate::media::gif_key(&gifs), app.ui.grayscale, &times, typing_into, frame)
+         }
+         Some((Target::Master { master }, d)) => master_tex(ui.ctx(), &d.doc, master, None, px, visible, typing_into),
+         Some((Target::Layout { master, layout }, d)) => master_tex(ui.ctx(), &d.doc, master, Some(layout), px, visible, typing_into),
+diff --git a/crates/ui-egui/src/canvas/overlays.rs b/crates/ui-egui/src/canvas/overlays.rs
+index ff59a8e..d256ec8 100644
+--- a/crates/ui-egui/src/canvas/overlays.rs
++++ b/crates/ui-egui/src/canvas/overlays.rs
+@@ -83,7 +83,12 @@ fn selection_handles(app: &SlideApp, st: &DocState, painter: &egui::Painter, xf:
+                 rotate_handle(painter, rot_s, t);
+             }
+             for h in hs {
+-                painter.circle(xf.to_screen(h), 4.5, t.handle_fill, Stroke::new(1.0, t.handle_stroke));
++                painter.circle(
++                    xf.to_screen(h),
++                    if cfg!(target_arch = "wasm32") { 3.0 } else { 4.5 },
++                    t.handle_fill,
++                    Stroke::new(1.0, t.handle_stroke),
++                );
+             }
+             let geo = deckcraft_render::shape_geometry(sh, x.w, x.h);
+             for hd in &geo.handles {
+@@ -251,6 +256,10 @@ pub(crate) fn text_marks(st: &deckcraft_engine::DocState, ts: &deckcraft_engine:
+ }
+ 
+ fn rotate_handle(p: &egui::Painter, c: Pos2, t: &Tokens) {
++    if cfg!(target_arch = "wasm32") {
++        p.circle(c, 3.5, t.handle_fill, Stroke::new(1.0, t.handle_stroke));
++        return;
++    }
+     p.circle_filled(c, 6.0, t.handle_fill);
+     p.add(egui::Shape::Path(egui::epaint::PathShape {
+         points: (0..=20)
+diff --git a/crates/ui-egui/src/dialogs/body.rs b/crates/ui-egui/src/dialogs/body.rs
+index bcbc260..b015ffb 100644
+--- a/crates/ui-egui/src/dialogs/body.rs
++++ b/crates/ui-egui/src/dialogs/body.rs
+@@ -198,13 +198,13 @@ fn dlg_hyperlink(app: &mut SlideApp, ui: &mut Ui, d: &mut Dialog) -> bool {
+     let slide_default = seed.slide.to_string();
+     let mode = d.get("mode", seed.mode);
+     ui.horizontal(|ui| {
+-        if ui.selectable_label(mode == "url", "Web Page or File").clicked() {
++        if crate::widgets::tab(ui, mode == "url", "Web Page or File").clicked() {
+             d.fields.insert("mode".into(), "url".into());
+         }
+-        if ui.selectable_label(mode == "slide", "This Document").clicked() {
++        if crate::widgets::tab(ui, mode == "slide", "This Document").clicked() {
+             d.fields.insert("mode".into(), "slide".into());
+         }
+-        if ui.selectable_label(mode == "email", "Email Address").clicked() {
++        if crate::widgets::tab(ui, mode == "email", "Email Address").clicked() {
+             d.fields.insert("mode".into(), "email".into());
+         }
+     });
+@@ -374,7 +374,7 @@ fn dlg_bullets(app: &mut SlideApp, ui: &mut Ui, d: &mut Dialog) -> bool {
+     let tab = d.get("tab", if numbered { "numbered" } else { "bulleted" });
+     ui.horizontal(|ui| {
+         for (k, l) in [("bulleted", "Bulleted"), ("numbered", "Numbered")] {
+-            if ui.selectable_label(tab == k, l).clicked() {
++            if crate::widgets::tab(ui, tab == k, l).clicked() {
+                 d.fields.insert("tab".into(), k.into());
+             }
+         }
+@@ -501,7 +501,7 @@ fn dlg_action(app: &mut SlideApp, ui: &mut Ui, d: &mut Dialog) -> bool {
+     };
+     ui.horizontal(|ui| {
+         for (k, l) in [("click", "Mouse Click"), ("hover", "Mouse Over")] {
+-            if ui.selectable_label(tab == k, l).clicked() && tab != k {
++            if crate::widgets::tab(ui, tab == k, l).clicked() && tab != k {
+                 d.fields.clear();
+                 d.fields.insert("tab".into(), k.into());
+             }
+@@ -1278,7 +1278,7 @@ fn dlg_about(app: &mut SlideApp, ui: &mut Ui, d: &mut Dialog) -> bool {
+     let tab = d.get("tab", "about");
+     ui.horizontal(|ui| {
+         for (k, l) in [("about", "About"), ("contributors", "Contributors"), ("models", "Models")] {
+-            if ui.selectable_label(tab == k, l).clicked() {
++            if crate::widgets::tab(ui, tab == k, l).clicked() {
+                 d.fields.insert("tab".into(), k.into());
+             }
+         }
+@@ -1346,7 +1346,9 @@ fn dlg_preferences(app: &mut SlideApp, ui: &mut Ui, d: &mut Dialog) -> bool {
+         d.params = json!({ "before": preferences_snapshot(app) });
+     }
+     ui.label(egui::RichText::new("General").font(theme::bold(13.0)));
++    #[cfg(not(target_arch = "wasm32"))]
+     let mut dark = app.ui.brightness == theme::Brightness::Dark;
++    #[cfg(not(target_arch = "wasm32"))]
+     if ui.checkbox(&mut dark, "Dark appearance").changed() {
+         let _ = app.run("view.dark", json!({"on": dark}));
+     }
+diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
+index f866144..11f2546 100644
+--- a/crates/ui-egui/src/lib.rs
++++ b/crates/ui-egui/src/lib.rs
+@@ -40,6 +40,8 @@ pub mod theme;
+ pub mod toast;
+ pub mod uifonts;
+ pub mod widgets;
++#[cfg(target_arch = "wasm32")]
++mod workspace;
+ 
+ use std::collections::HashMap;
+ use std::sync::mpsc::Receiver;
+@@ -218,6 +220,8 @@ struct InputTarget {
+ }
+ 
+ pub struct SlideApp {
++    #[cfg(target_arch = "wasm32")]
++    pub(crate) workspace: workspace::Workspace,
+     /// Shape Fill's last colour (a command colour parameter): the button applies it again. Accent 1 until one is picked.
+     pub last_fill: serde_json::Value,
+     /// Shape Outline's last colour, likewise. Text 1 until one is picked.
+diff --git a/crates/ui-egui/src/menus.rs b/crates/ui-egui/src/menus.rs
+index 6dedc7c..53ced1e 100644
+--- a/crates/ui-egui/src/menus.rs
++++ b/crates/ui-egui/src/menus.rs
+@@ -33,7 +33,13 @@ pub fn ui_shortcut(app: &mut SlideApp, key: egui::Key, m: Mods) -> bool {
+             app.save();
+             return true;
+         }
++        (S, true, true, false) if cfg!(target_arch = "wasm32") => {
++            app.open_backstage(crate::backstage::Page::SaveAs);
++            return true;
++        }
+         (S, true, true, false) => "app.saveAsDialog",
++        (O | W | N, true, false, false) if cfg!(target_arch = "wasm32") => return true,
++        (F, false, false, true) if cfg!(target_arch = "wasm32") => "app.palette",
+         // File tab: Alt+F opens it on Home with the keyboard in its side menu; Ctrl+P on Print.
+         (F, false, false, true) => {
+             app.open_backstage(crate::backstage::Page::Home);
+@@ -106,6 +112,26 @@ fn palette_items(session: &deckcraft_engine::Session, q: &str) -> Vec<(String, S
+         .filter(|c| c.enabled && !crate::UI_COMMANDS.iter().any(|u| u.1 == c.label) && !deckcraft_engine::cmd::needs_arguments(c.params))
+         .map(|c| (c.id.to_string(), c.label.to_string(), c.shortcut))
+         .chain(crate::UI_COMMANDS.iter().filter(|c| !deckcraft_engine::cmd::needs_arguments(c.3)).map(|c| (c.0.to_string(), c.1.to_string(), c.2)))
++        .filter(|(id, _, _)| {
++            !cfg!(target_arch = "wasm32")
++                || (!id.starts_with("window.")
++                    && !id.starts_with("file.")
++                    && !matches!(
++                        id.as_str(),
++                        "view.newWindow"
++                            | "view.dark"
++                            | "app.home"
++                            | "app.backstage"
++                            | "app.qat"
++                            | "app.closePresentation"
++                            | "app.openDialog"
++                            | "app.about"
++                            | "app.links"
++                            | "app.checkUpdates"
++                            | "app.print"
++                            | "app.saveAsDialog"
++                    ))
++        })
+         .filter(|(id, label, _)| q.is_empty() || label.to_lowercase().contains(q) || id.to_lowercase().contains(q))
+         .collect();
+     items.sort_by_key(|(_, l, _)| !l.to_lowercase().starts_with(q));
+@@ -122,7 +148,7 @@ pub fn palette(app: &mut SlideApp, ctx: &egui::Context) {
+     egui::Window::new("command_palette")
+         .title_bar(false)
+         .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 90.0))
+-        .fixed_size(egui::vec2(520.0, 380.0))
++        .fixed_size(egui::vec2(520.0, 380.0).min((ctx.content_rect().size() - egui::vec2(32.0, 110.0)).max(egui::vec2(120.0, 80.0))))
+         .show(ctx, |ui| {
+             let r = ui.add(egui::TextEdit::singleline(&mut query).hint_text("Search commands…").desired_width(f32::INFINITY).font(theme::font(15.0)));
+             r.request_focus();
+diff --git a/crates/ui-egui/src/panels/format_shape.rs b/crates/ui-egui/src/panels/format_shape.rs
+index d2dfbc9..37b0296 100644
+--- a/crates/ui-egui/src/panels/format_shape.rs
++++ b/crates/ui-egui/src/panels/format_shape.rs
+@@ -24,6 +24,21 @@ pub(super) fn fill_transparency_to_apply(shown_percent: f32, seed_percent: f32)
+     Some(f64::from(shown) / 100.0)
+ }
+ 
++fn format_tab(ui: &mut Ui, icon: Icon, tip: &str, on: bool) -> egui::Response {
++    if !cfg!(target_arch = "wasm32") {
++        return widgets::icon_toggle(ui, icon, tip, true, on);
++    }
++    let t = Tokens::get(ui.ctx());
++    let (rect, response) = ui.allocate_exact_size(vec2(28.0, 28.0), egui::Sense::click());
++    let ink = if on || response.hovered() { t.text } else { t.text_dim };
++    crate::icons::paint(ui.painter(), rect.shrink(6.0), icon, ink, false);
++    if on {
++        ui.painter().line_segment([rect.left_bottom(), rect.right_bottom()], egui::Stroke::new(2.0, ink));
++    }
++    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, tip));
++    response.on_hover_text(tip)
++}
++
+ fn format_tabs(app: &mut SlideApp, ui: &mut Ui, sh: &deckcraft_model::Shape) {
+     // Tabs as icons.
+     ui.horizontal(|ui| {
+@@ -34,13 +49,11 @@ fn format_tabs(app: &mut SlideApp, ui: &mut Ui, sh: &deckcraft_model::Shape) {
+             ("text", Icon::TextBox, "Text Options"),
+         ] {
+             let on = app.ui.format_tab == tab;
+-            if widgets::icon_toggle(ui, icon, tip, true, on).clicked() {
++            if format_tab(ui, icon, tip, on).clicked() {
+                 app.ui.format_tab = tab.into();
+             }
+         }
+-        if matches!(sh.kind, ShapeKind::Picture { .. })
+-            && widgets::icon_toggle(ui, Icon::Picture, "Picture", true, app.ui.format_tab == "picture").clicked()
+-        {
++        if matches!(sh.kind, ShapeKind::Picture { .. }) && format_tab(ui, Icon::Picture, "Picture", app.ui.format_tab == "picture").clicked() {
+             app.ui.format_tab = "picture".into();
+         }
+     });
+diff --git a/crates/ui-egui/src/ribbon.rs b/crates/ui-egui/src/ribbon.rs
+index 90a3869..11c0ff2 100644
+--- a/crates/ui-egui/src/ribbon.rs
++++ b/crates/ui-egui/src/ribbon.rs
+@@ -193,93 +193,155 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
+         let card = Rect::from_min_max(pos2(rect.min.x + 8.0, rect.min.y + 30.0), pos2(rect.max.x - 8.0, rect.min.y + 30.0 + RIBBON_H + 10.0));
+         ui.painter().rect_filled(card.translate(vec2(0.0, 1.0)), CornerRadius::same(10), t.card_border);
+         ui.painter().rect_filled(card, CornerRadius::same(10), t.card);
+-        let inner = Rect::from_min_size(pos2(card.min.x + 10.0, card.min.y + 5.0), vec2(card.width() - 20.0, RIBBON_H));
+-        let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(inner));
+-        cui.set_clip_rect(inner.expand2(vec2(0.0, 3.0)));
+-        // Reserve a gutter on both sides for the overflow chevrons. They are painted and
+-        // interacted in that gutter, never on top of the first/last visible button: the bar they
+-        // reveal must not steal the click they were meant to make reachable.
+-        let edge = 18.0_f32.min(inner.width() * 0.25);
+-        let scroll_rect = inner.shrink2(vec2(edge, 0.0));
+-        let mut sui = ui.new_child(egui::UiBuilder::new().max_rect(scroll_rect));
+-        sui.set_clip_rect(scroll_rect.expand2(vec2(0.0, 3.0)));
+-        let tab = app.ui.tab.clone();
+-        // The card used to clip a too-wide group row with no way to reach the rest. A horizontal
+-        // scroll area plus edge chevrons keeps every group reachable at the default 1440 px
+-        // window, including Home's Editing group (Replace Fonts…). The bar is hidden; the
+-        // chevrons are the visible overflow control and are accessible buttons of their own.
+-        let request_id = cui.make_persistent_id(("ribbon_scroll_request", tab.as_str()));
+-        let requested = cui.ctx().data_mut(|d| d.remove_temp::<f32>(request_id));
+-        let mut area = egui::ScrollArea::horizontal().id_salt(("ribbon_scroll", tab.as_str()));
+-        if let Some(offset) = requested {
+-            area = area.horizontal_scroll_offset(offset);
+-        }
+-        let scroll =
+-            area.scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).auto_shrink([false, false]).show(&mut sui, |ui| {
+-                ui.set_min_height(RIBBON_H);
+-                ui.horizontal_top(|ui| {
+-                    ui.spacing_mut().item_spacing.x = 1.0;
+-                    match tab.as_str() {
+-                        "Home" => home(app, ui),
+-                        "Insert" => insert(app, ui),
+-                        "Draw" => draw(app, ui),
+-                        "Design" => design(app, ui),
+-                        "Transitions" => transitions(app, ui),
+-                        "Animations" => animations(app, ui),
+-                        "Slide Show" => slide_show(app, ui),
+-                        "Record" => record(app, ui),
+-                        "Review" => review(app, ui),
+-                        "View" => view(app, ui),
+-                        "Shape Format" => shape_format(app, ui),
+-                        "Picture Format" => picture_format(app, ui),
+-                        "Table Design" => table_design(app, ui),
+-                        "Layout" => table_layout(app, ui),
+-                        "Chart Design" => chart_design(app, ui),
+-                        DIAGRAM_TAB_ID => smartart_design(app, ui),
+-                        "Playback" => playback(app, ui),
+-                        "Slide Master" => slide_master(app, ui),
+-                        "Handout Master" => handout_master(app, ui),
+-                        "Notes Master" => notes_master(app, ui),
+-                        _ => {}
+-                    }
++        tool_card(app, ui, card, t);
++    });
++}
++
++// The web version keeps every native group and its galleries, split buttons,
++// contextual controls, and overflow chevrons in a transient tool window.
++#[cfg(target_arch = "wasm32")]
++pub(crate) fn toolbox(app: &mut SlideApp, ctx: &egui::Context) {
++    if app.dialog.is_some() || app.palette.is_some() {
++        return;
++    }
++    let available = ctx.content_rect();
++    let contextual = contextual(app);
++    if app.ui.tab == "Selection" {
++        app.ui.tab = contextual.last().copied().unwrap_or("Home").into();
++    }
++    if !TABS.contains(&app.ui.tab.as_str()) && !contextual.contains(&app.ui.tab.as_str()) && app.ui.tab != "Slide layout" {
++        app.ui.tab = "Home".into();
++    }
++    let layouts = app.ui.tab == "Slide layout";
++    let width = (available.width() - 40.0).clamp(128.0, if layouts { 440.0 } else { 1040.0 });
++    let height = if layouts { (available.height() - 104.0).clamp(100.0, 392.0) } else { RIBBON_H + 52.0 };
++    let t = Tokens::get(ctx);
++    let mut close = false;
++    let popup_was_open = ctx.any_popup_open() || egui::Popup::is_any_open(ctx);
++    let response = egui::Window::new("Presentation tools")
++        .title_bar(false)
++        .resizable(false)
++        .anchor(Align2::CENTER_TOP, vec2(0.0, 8.0))
++        .fixed_size(vec2(width, height))
++        .show(ctx, |ui| {
++            ui.set_width(width);
++            ui.horizontal(|ui| {
++                let label = tab_label(&app.ui.tab).to_owned();
++                ui.menu_button(egui::RichText::new(label).font(theme::bold(14.0)), |ui| {
++                    egui::ScrollArea::vertical().max_height((available.height() - 92.0).max(80.0)).show(ui, |ui| {
++                        for &tab in TABS.iter().chain(contextual.iter()) {
++                            if ui.button(tab_label(tab)).clicked() {
++                                app.ui.tab = tab.into();
++                                ui.close();
++                            }
++                        }
++                    });
++                });
++                qat::favorites(app, ui);
++                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
++                    close = icon_toggle(ui, Icon::Close, "Close tools", true, false).clicked();
+                 });
+             });
+-        let r = scroll.inner_rect;
+-        // A gallery sized from this reads it on the next frame, so a change (a resize, a tab
+-        // shown for the first time) asks for one; within half a point it is the same layout.
+-        let spare = r.width() - scroll.content_size.x;
+-        let moved = ui.ctx().data_mut(|d| {
+-            let was = d.get_temp::<f32>(spare_room_id(&tab));
+-            d.insert_temp(spare_room_id(&tab), spare);
+-            was.is_none_or(|was| (was - spare).abs() > 0.5)
+-        });
+-        if moved {
+-            ui.ctx().request_repaint();
+-        }
+-        let overflow = (scroll.content_size.x - r.width()).max(0.0);
+-        let offset = scroll.state.clamped_offset().x;
+-        // Record the rendered offset for `InputTarget`: the same window point hits a different
+-        // button when the ribbon scrolls between queueing and delivering a control click.
+-        app.ribbon_scroll.insert(tab.clone(), offset.to_bits());
+-        let step = 160.0;
+-        let mut next = None;
+-        if offset > 1.0 {
+-            let left = Rect::from_min_max(pos2((r.left() - edge).max(inner.left()), r.top()), pos2(r.left(), r.bottom()));
+-            if edge_cue(&mut cui, left, "‹", "Scroll ribbon left", &t) {
+-                next = Some(offset - step);
++            ui.separator();
++            if app.ui.tab == "Slide layout" {
++                egui::ScrollArea::both().max_height(height - 40.0).show(ui, |ui| home::layout_menu(app, ui, "slide.layout"));
++            } else {
++                let (card, _) = ui.allocate_exact_size(vec2(width, RIBBON_H + 10.0), Sense::hover());
++                tool_card(app, ui, card, t);
+             }
+-        }
+-        if overflow - offset > 1.0 {
+-            let right = Rect::from_min_max(pos2(r.right(), r.top()), pos2((r.right() + edge).min(inner.right()), r.bottom()));
+-            if edge_cue(&mut cui, right, "›", "Scroll ribbon right", &t) {
+-                next = Some(offset + step);
++        });
++    if close || !popup_was_open && response.is_some_and(|r| r.response.clicked_elsewhere() && !ctx.any_popup_open() && !egui::Popup::is_any_open(ctx))
++    {
++        app.ui.ribbon_collapsed = true;
++    }
++}
++
++fn tool_card(app: &mut SlideApp, ui: &mut Ui, card: Rect, t: Tokens) {
++    let inner = Rect::from_min_size(pos2(card.min.x + 10.0, card.min.y + 5.0), vec2(card.width() - 20.0, RIBBON_H));
++    let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(inner));
++    cui.set_clip_rect(inner.expand2(vec2(0.0, 3.0)));
++    // Reserve a gutter on both sides for the overflow chevrons. They are painted and
++    // interacted in that gutter, never on top of the first/last visible button: the bar they
++    // reveal must not steal the click they were meant to make reachable.
++    let edge = 18.0_f32.min(inner.width() * 0.25);
++    let scroll_rect = inner.shrink2(vec2(edge, 0.0));
++    let mut sui = ui.new_child(egui::UiBuilder::new().max_rect(scroll_rect));
++    sui.set_clip_rect(scroll_rect.expand2(vec2(0.0, 3.0)));
++    let tab = app.ui.tab.clone();
++    // The card used to clip a too-wide group row with no way to reach the rest. A horizontal
++    // scroll area plus edge chevrons keeps every group reachable at the default 1440 px
++    // window, including Home's Editing group (Replace Fonts…). The bar is hidden; the
++    // chevrons are the visible overflow control and are accessible buttons of their own.
++    let request_id = cui.make_persistent_id(("ribbon_scroll_request", tab.as_str()));
++    let requested = cui.ctx().data_mut(|d| d.remove_temp::<f32>(request_id));
++    let mut area = egui::ScrollArea::horizontal().id_salt(("ribbon_scroll", tab.as_str()));
++    if let Some(offset) = requested {
++        area = area.horizontal_scroll_offset(offset);
++    }
++    let scroll = area.scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).auto_shrink([false, false]).show(&mut sui, |ui| {
++        ui.set_min_height(RIBBON_H);
++        ui.horizontal_top(|ui| {
++            ui.spacing_mut().item_spacing.x = 1.0;
++            match tab.as_str() {
++                "Home" => home(app, ui),
++                "Insert" => insert(app, ui),
++                "Draw" => draw(app, ui),
++                "Design" => design(app, ui),
++                "Transitions" => transitions(app, ui),
++                "Animations" => animations(app, ui),
++                "Slide Show" => slide_show(app, ui),
++                "Record" => record(app, ui),
++                "Review" => review(app, ui),
++                "View" => view(app, ui),
++                "Shape Format" => shape_format(app, ui),
++                "Picture Format" => picture_format(app, ui),
++                "Table Design" => table_design(app, ui),
++                "Layout" => table_layout(app, ui),
++                "Chart Design" => chart_design(app, ui),
++                DIAGRAM_TAB_ID => smartart_design(app, ui),
++                "Playback" => playback(app, ui),
++                "Slide Master" => slide_master(app, ui),
++                "Handout Master" => handout_master(app, ui),
++                "Notes Master" => notes_master(app, ui),
++                _ => {}
+             }
++        });
++    });
++    let r = scroll.inner_rect;
++    // A gallery sized from this reads it on the next frame, so a change (a resize, a tab
++    // shown for the first time) asks for one; within half a point it is the same layout.
++    let spare = r.width() - scroll.content_size.x;
++    let moved = ui.ctx().data_mut(|d| {
++        let was = d.get_temp::<f32>(spare_room_id(&tab));
++        d.insert_temp(spare_room_id(&tab), spare);
++        was.is_none_or(|was| (was - spare).abs() > 0.5)
++    });
++    if moved {
++        ui.ctx().request_repaint();
++    }
++    let overflow = (scroll.content_size.x - r.width()).max(0.0);
++    let offset = scroll.state.clamped_offset().x;
++    // Record the rendered offset for `InputTarget`: the same window point hits a different
++    // button when the ribbon scrolls between queueing and delivering a control click.
++    app.ribbon_scroll.insert(tab.clone(), offset.to_bits());
++    let step = 160.0;
++    let mut next = None;
++    if offset > 1.0 {
++        let left = Rect::from_min_max(pos2((r.left() - edge).max(inner.left()), r.top()), pos2(r.left(), r.bottom()));
++        if edge_cue(&mut cui, left, "‹", "Scroll ribbon left", &t) {
++            next = Some(offset - step);
+         }
+-        if let Some(x) = next {
+-            ui.ctx().data_mut(|d| d.insert_temp(request_id, x.clamp(0.0, overflow)));
+-            ui.ctx().request_repaint();
++    }
++    if overflow - offset > 1.0 {
++        let right = Rect::from_min_max(pos2(r.right(), r.top()), pos2((r.right() + edge).min(inner.right()), r.bottom()));
++        if edge_cue(&mut cui, right, "›", "Scroll ribbon right", &t) {
++            next = Some(offset + step);
+         }
+-    });
++    }
++    if let Some(x) = next {
++        ui.ctx().data_mut(|d| d.insert_temp(request_id, x.clamp(0.0, overflow)));
++        ui.ctx().request_repaint();
++    }
+ }
+ 
+ fn spare_room_id(tab: &str) -> egui::Id {
+diff --git a/crates/ui-egui/src/ribbon/home.rs b/crates/ui-egui/src/ribbon/home.rs
+index 73a9175..fbe39cc 100644
+--- a/crates/ui-egui/src/ribbon/home.rs
++++ b/crates/ui-egui/src/ribbon/home.rs
+@@ -87,6 +87,9 @@ pub(super) fn layout_menu(app: &mut SlideApp, ui: &mut Ui, cmd: &str) {
+             });
+             if resp.inner.clicked() {
+                 run(app, cmd, json!({"layout": id.0}));
++                if cfg!(target_arch = "wasm32") && app.ui.tab == "Slide layout" {
++                    app.ui.ribbon_collapsed = true;
++                }
+                 ui.close();
+             }
+             if k % 4 == 3 {
+diff --git a/crates/ui-egui/src/ribbon/playback.rs b/crates/ui-egui/src/ribbon/playback.rs
+index 1b76f13..ec90ad5 100644
+--- a/crates/ui-egui/src/ribbon/playback.rs
++++ b/crates/ui-egui/src/ribbon/playback.rs
+@@ -11,6 +11,9 @@ pub(super) fn playback(app: &mut SlideApp, ui: &mut Ui) {
+             run(app, "media.toggle", json!({}));
+         }
+         big(app, ui, Icon::TrimMedia, "Trim", "app.dialog", json!({"id": "trim"}));
++        if cfg!(target_arch = "wasm32") && m.as_ref().is_some_and(|media| media.video) {
++            big(app, ui, Icon::Picture, "Poster\nFrame", "media.posterFrame", json!({}));
++        }
+     });
+     group(ui, |ui| {
+         rows(ui, |ui| {
+diff --git a/crates/ui-egui/src/ribbon/qat.rs b/crates/ui-egui/src/ribbon/qat.rs
+index 7edde77..dfd82d0 100644
+--- a/crates/ui-egui/src/ribbon/qat.rs
++++ b/crates/ui-egui/src/ribbon/qat.rs
+@@ -59,10 +59,12 @@ pub fn common() -> Vec<QatItem> {
+ pub fn defaults() -> Vec<QatItem> {
+     // Home, Save, Export, Undo, Redo, Start from Beginning: the title bar's buttons before it was customizable.
+     let all = common();
+-    ["app.home", "file.save", "app.exportDialog", "edit.undo", "edit.redo", "show.fromStart"]
+-        .iter()
+-        .filter_map(|id| all.iter().find(|q| q.id == *id).cloned())
+-        .collect()
++    let ids: &[&str] = if cfg!(target_arch = "wasm32") {
++        &["show.fromStart", "app.find", "review.spelling"]
++    } else {
++        &["app.home", "file.save", "app.exportDialog", "edit.undo", "edit.redo", "show.fromStart"]
++    };
++    ids.iter().filter_map(|id| all.iter().find(|q| q.id == *id).cloned()).collect()
+ }
+ 
+ /// `app.qat`: `{add: id, params?, label?, icon?} | {remove: id, params?} | {reset: true}` → the toolbar.
+@@ -183,7 +185,12 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
+ pub fn ribbon_menu(app: &mut SlideApp, r: &egui::Response, icon: Icon, label: &str, id: &str, p: &Value) {
+     r.context_menu(|ui| {
+         let has = app.ui.qat.iter().any(|q| q.same(id, p));
+-        let text = if has { "Remove from Quick Access Toolbar" } else { "Add to Quick Access Toolbar" };
++        let text = match (cfg!(target_arch = "wasm32"), has) {
++            (true, true) => "Remove from favorites",
++            (true, false) => "Add to favorites",
++            (false, true) => "Remove from Quick Access Toolbar",
++            (false, false) => "Add to Quick Access Toolbar",
++        };
+         if ui.button(text).clicked() {
+             let label = label.replace('\n', " ");
+             let key = if has { "remove" } else { "add" };
+@@ -192,3 +199,25 @@ pub fn ribbon_menu(app: &mut SlideApp, r: &egui::Response, icon: Icon, label: &s
+         }
+     });
+ }
++
++/// Quick access stays inside the native tool window, without a second toolbar.
++#[cfg(target_arch = "wasm32")]
++pub(super) fn favorites(app: &mut SlideApp, ui: &mut egui::Ui) {
++    ui.menu_button("Favorites", |ui| {
++        for q in app.ui.qat.clone() {
++            ui.horizontal(|ui| {
++                if ui.add_enabled(is_enabled(app, &q.id), egui::Button::new(q.label.as_str())).clicked() {
++                    run(app, &q);
++                    ui.close();
++                }
++                if crate::widgets::icon_toggle(ui, Icon::Close, "Remove from favorites", true, false).clicked() {
++                    let _ = command(app, &json!({"remove": q.id, "params": q.params}));
++                }
++            });
++        }
++        ui.separator();
++        if ui.button("Reset favorites").clicked() {
++            let _ = command(app, &json!({"reset": true}));
++        }
++    });
++}
+diff --git a/crates/ui-egui/src/ribbon/slide_show.rs b/crates/ui-egui/src/ribbon/slide_show.rs
+index 89c78c1..4b1eb2f 100644
+--- a/crates/ui-egui/src/ribbon/slide_show.rs
++++ b/crates/ui-egui/src/ribbon/slide_show.rs
+@@ -31,8 +31,14 @@ pub(super) fn slide_show(app: &mut SlideApp, ui: &mut Ui) {
+                 s.rehearse = true;
+             }
+         }
+-        let r = big_button(ui, Icon::Record, "Record", false);
+-        let _ = r.on_hover_text("Recording narration needs audio capture (coming soon)");
++        if cfg!(target_arch = "wasm32") {
++            if big_button(ui, Icon::Record, "Record\ntimings", true).clicked() {
++                run(app, "view.tab", json!({"tab": "Record"}));
++            }
++        } else {
++            let r = big_button(ui, Icon::Record, "Record", false);
++            let _ = r.on_hover_text("Recording narration needs audio capture (coming soon)");
++        }
+     });
+     group(ui, |ui| {
+         rows(ui, |ui| {
+@@ -54,8 +60,10 @@ pub(super) fn slide_show(app: &mut SlideApp, ui: &mut Ui) {
+ 
+ pub(super) fn record(app: &mut SlideApp, ui: &mut Ui) {
+     group(ui, |ui| {
+-        let r = big_button(ui, Icon::Cameo, "Cameo", false);
+-        let _ = r.on_hover_text("Camera capture is not available yet");
++        if !cfg!(target_arch = "wasm32") {
++            let r = big_button(ui, Icon::Cameo, "Cameo", false);
++            let _ = r.on_hover_text("Camera capture is not available yet");
++        }
+         if big_button(ui, Icon::PlayFromStart, "From\nBeginning", true).clicked() {
+             app.start_show(app.show_start_index(), false);
+             if let Some(s) = app.show.as_mut() {
+@@ -70,6 +78,7 @@ pub(super) fn record(app: &mut SlideApp, ui: &mut Ui) {
+             }
+         }
+     });
++    #[cfg(not(target_arch = "wasm32"))]
+     group(ui, |ui| {
+         if big_button(ui, Icon::Help, "Learn\nMore", true).clicked() {
+             app.open_url(deckcraft_engine::links::APP_PAGE);
+diff --git a/crates/ui-egui/src/ribbon/view.rs b/crates/ui-egui/src/ribbon/view.rs
+index c67f1c8..c892ad5 100644
+--- a/crates/ui-egui/src/ribbon/view.rs
++++ b/crates/ui-egui/src/ribbon/view.rs
+@@ -76,6 +76,7 @@ pub(super) fn view(app: &mut SlideApp, ui: &mut Ui) {
+             app.ui.zoom = None;
+         }
+     });
++    #[cfg(not(target_arch = "wasm32"))]
+     group(ui, |ui| {
+         let has = app.session.active().is_some();
+         let on = app.doc_window.is_some();
+@@ -89,6 +90,9 @@ pub(super) fn view(app: &mut SlideApp, ui: &mut Ui) {
+         if big_button_ex(ui, Icon::Grayscale, "Grayscale", true, false, gs).0.clicked() {
+             app.ui.grayscale = !gs;
+         }
++        if cfg!(target_arch = "wasm32") {
++            return;
++        }
+         let dark = app.ui.brightness == theme::Brightness::Dark;
+         if big_button_ex(ui, Icon::Palette, "Dark\nMode", true, false, dark).0.clicked() {
+             let _ = app.run("view.dark", json!({}));
+@@ -104,7 +108,7 @@ pub(super) fn zoom_menu(app: &mut SlideApp, ui: &mut Ui) {
+     let (mut kind, mut picked): (u8, Vec<usize>) = ui.data_mut(|d| d.get_temp(id).unwrap_or((0, vec![])));
+     ui.horizontal(|ui| {
+         for (k, label) in [(0u8, "Slide Zoom"), (1, "Section Zoom"), (2, "Summary Zoom")] {
+-            if ui.selectable_label(kind == k, label).clicked() && kind != k {
++            if crate::widgets::tab(ui, kind == k, label).clicked() && kind != k {
+                 kind = k;
+                 picked.clear();
+             }
+diff --git a/crates/ui-egui/src/state.rs b/crates/ui-egui/src/state.rs
+index e7b1c05..0a70900 100644
+--- a/crates/ui-egui/src/state.rs
++++ b/crates/ui-egui/src/state.rs
+@@ -101,9 +101,9 @@ impl Default for UiState {
+         UiState {
+             brightness: theme::Brightness::Light,
+             tab: "Home".into(),
+-            ribbon_collapsed: false,
++            ribbon_collapsed: cfg!(target_arch = "wasm32"),
+             view: ViewMode::Normal,
+-            notes: true,
++            notes: !cfg!(target_arch = "wasm32"),
+             notes_height: 52.0,
+             thumbs_width: 236.0,
+             thumbs_scroll: 0.0,
+diff --git a/crates/ui-egui/src/status.rs b/crates/ui-egui/src/status.rs
+index 2b25e65..8ed3910 100644
+--- a/crates/ui-egui/src/status.rs
++++ b/crates/ui-egui/src/status.rs
+@@ -181,6 +181,24 @@ pub fn notes_pane(app: &mut SlideApp, ui: &mut Ui) {
+     if st.selection.target != deckcraft_engine::Target::Slides {
+         return;
+     }
++    egui::Panel::bottom("notes")
++        .resizable(true)
++        .default_size(app.ui.notes_height)
++        .size_range(36.0..=400.0)
++        .frame(egui::Frame::NONE.fill(t.chrome).inner_margin(egui::Margin::symmetric(8, 6)))
++        .show(ui, |ui| {
++            app.ui.notes_height = ui.available_height() + 12.0;
++            let rect = ui.max_rect();
++            ui.painter()
++                .line_segment([pos2(rect.min.x - 8.0, rect.min.y - 6.0), pos2(rect.max.x + 8.0, rect.min.y - 6.0)], Stroke::new(1.0, t.separator));
++            edit_notes(app, ui, false);
++        });
++}
++
++// Keep one rich-text draft, proofing and IME path in both footer and expanded pane.
++// On the web, commit changes as they happen so host save and export see focused notes.
++pub(crate) fn edit_notes(app: &mut SlideApp, ui: &mut Ui, compact: bool) {
++    let Some(st) = app.session.active() else { return };
+     let (idx, uid) = (st.selection.slide, st.uid);
+     // Save an edited draft once the field has lost focus or another slide is shown (before
+     // anything reloads it), to the slide it was written on.
+@@ -193,119 +211,112 @@ pub fn notes_pane(app: &mut SlideApp, ui: &mut Ui) {
+         }
+     }
+     let notes = app.session.active().and_then(|st| st.current_slide()).map(|s| s.notes.clone()).unwrap_or_default();
+-    egui::Panel::bottom("notes")
+-        .resizable(true)
+-        .default_size(app.ui.notes_height)
+-        .size_range(36.0..=400.0)
+-        .frame(egui::Frame::NONE.fill(t.chrome).inner_margin(egui::Margin::symmetric(8, 6)))
++    // Keep a local draft per slide, following the notes while the field isn't focused.
++    if app.notes_buf.0 != uid || app.notes_buf.1 != idx || (!focused && app.notes_buf.2.body != notes) {
++        app.notes_buf = (uid, idx, crate::notes::Draft::new(&notes));
++    }
++    let mut draft = app.notes_buf.2.clone();
++    let look = crate::notes::Look { size: 13.0, color: None };
++    // Long notes scroll inside the pane instead of spilling over the slide (#221).
++    let out = egui::ScrollArea::vertical()
++        .max_height(ui.available_height())
++        .auto_shrink([false, false])
+         .show(ui, |ui| {
+-            app.ui.notes_height = ui.available_height() + 12.0;
+-            let rect = ui.max_rect();
+-            ui.painter()
+-                .line_segment([pos2(rect.min.x - 8.0, rect.min.y - 6.0), pos2(rect.max.x + 8.0, rect.min.y - 6.0)], Stroke::new(1.0, t.separator));
+-            // Keep a local draft per slide, following the notes while the field isn't focused.
+-            if app.notes_buf.0 != uid || app.notes_buf.1 != idx || (!focused && app.notes_buf.2.body != notes) {
+-                app.notes_buf = (uid, idx, crate::notes::Draft::new(&notes));
+-            }
+-            let mut draft = app.notes_buf.2.clone();
+-            let look = crate::notes::Look { size: 13.0, color: None };
+-            // Long notes scroll inside the pane instead of spilling over the slide (#221).
+-            let out = egui::ScrollArea::vertical()
+-                .max_height(ui.available_height())
+-                .auto_shrink([false, false])
+-                .show(ui, |ui| {
+-                    crate::notes::editor(ui, &mut draft, &look, |e| {
+-                        e.id(id).hint_text("Click to add notes").frame(egui::Frame::NONE).desired_width(f32::INFINITY).desired_rows(2)
+-                    })
+-                })
+-                .inner;
+-            let r = out.response.response.clone();
+-            let mut buf = draft.text.clone();
+-            // Spelling squiggles under misspelt words of the notes.
+-            let lang = app.session.active().and_then(|d| d.doc.slides.get(idx)).and_then(|s| notes_lang(s)).unwrap_or_else(|| "en-US".into());
+-            let caret = out.cursor_range.map(|c| c.primary.index.0);
+-            for (a, b) in app.squiggles.notes(&buf, &lang, caret, Some(ui.ctx())) {
+-                let (ra, rb) = (out.galley.pos_from_cursor(egui::text::CCursor::new(a)), out.galley.pos_from_cursor(egui::text::CCursor::new(b)));
+-                // One underline per row the word is on (a word doesn't wrap, so normally one).
+-                if (ra.bottom() - rb.bottom()).abs() < 1.0 {
+-                    let y = ra.bottom() - 1.0;
+-                    let o = out.galley_pos.to_vec2();
+-                    crate::squiggles::paint(ui.painter(), egui::pos2(ra.left(), y) + o, egui::pos2(rb.left(), y) + o, 1.0);
++            crate::notes::editor(ui, &mut draft, &look, |e| {
++                e.id(id)
++                    .hint_text(if compact { "Add speaker notes" } else { "Click to add notes" })
++                    .frame(egui::Frame::NONE)
++                    .desired_width(f32::INFINITY)
++                    .desired_rows(if compact { 1 } else { 2 })
++            })
++        })
++        .inner;
++    let r = out.response.response.clone();
++    let mut buf = draft.text.clone();
++    // Spelling squiggles under misspelt words of the notes.
++    let lang = app.session.active().and_then(|d| d.doc.slides.get(idx)).and_then(|s| notes_lang(s)).unwrap_or_else(|| "en-US".into());
++    let caret = out.cursor_range.map(|c| c.primary.index.0);
++    for (a, b) in app.squiggles.notes(&buf, &lang, caret, Some(ui.ctx())) {
++        let (ra, rb) = (out.galley.pos_from_cursor(egui::text::CCursor::new(a)), out.galley.pos_from_cursor(egui::text::CCursor::new(b)));
++        // One underline per row the word is on (a word doesn't wrap, so normally one).
++        if (ra.bottom() - rb.bottom()).abs() < 1.0 {
++            let y = ra.bottom() - 1.0;
++            let o = out.galley_pos.to_vec2();
++            crate::squiggles::paint(ui.painter(), egui::pos2(ra.left(), y) + o, egui::pos2(rb.left(), y) + o, 1.0);
++        }
++    }
++    // Right-click on a flagged word: its corrections, Ignore All, Add to Dictionary.
++    if r.secondary_clicked()
++        && let Some(pos) = r.interact_pointer_pos()
++    {
++        let at = out.galley.cursor_from_pos(pos - out.galley_pos).index.0;
++        let hit = app.squiggles.notes(&buf, &lang, None, None).into_iter().find(|(a, b)| at >= *a && at <= *b);
++        app.squiggles.notes_menu = hit.and_then(|(a, _)| {
++            let before: String = buf.chars().take(a).collect();
++            let line_start = before.rfind('\n').map_or(0, |i| before[..i].chars().count() + 1);
++            let line = buf.chars().skip(line_start).take_while(|c| *c != '\n').collect::<String>();
++            crate::squiggles::menu_word(
++                &deckcraft_model::Paragraph::new(&line),
++                &lang,
++                crate::squiggles::Tag::Notes { start: line_start },
++                a - line_start,
++            )
++        });
++    }
++    let mut changed: Option<String> = None;
++    if app.squiggles.notes_menu.is_some() {
++        r.context_menu(|ui| {
++            let Some(w) = app.squiggles.notes_menu.clone() else { return };
++            let crate::squiggles::Tag::Notes { start: ls } = w.tag else { return };
++            let chars: Vec<char> = buf.chars().collect();
++            let end = ls + w.start + w.word.chars().count();
++            let splice = |from: usize, to: &str| -> String {
++                chars[..from.min(chars.len())]
++                    .iter()
++                    .chain(to.chars().collect::<Vec<_>>().iter())
++                    .chain(chars[end.min(chars.len())..].iter())
++                    .collect()
++            };
++            if let Some(from) = w.delete_from {
++                if ui.button(egui::RichText::new("Delete Repeated Word").strong()).clicked() {
++                    changed = Some(splice(ls + from, ""));
++                    ui.close();
+                 }
++            } else if w.suggestions.is_empty() {
++                ui.label(egui::RichText::new("(no spelling suggestions)").weak());
+             }
+-            // Right-click on a flagged word: its corrections, Ignore All, Add to Dictionary.
+-            if r.secondary_clicked()
+-                && let Some(pos) = r.interact_pointer_pos()
+-            {
+-                let at = out.galley.cursor_from_pos(pos - out.galley_pos).index.0;
+-                let hit = app.squiggles.notes(&buf, &lang, None, None).into_iter().find(|(a, b)| at >= *a && at <= *b);
+-                app.squiggles.notes_menu = hit.and_then(|(a, _)| {
+-                    let before: String = buf.chars().take(a).collect();
+-                    let line_start = before.rfind('\n').map_or(0, |i| before[..i].chars().count() + 1);
+-                    let line = buf.chars().skip(line_start).take_while(|c| *c != '\n').collect::<String>();
+-                    crate::squiggles::menu_word(
+-                        &deckcraft_model::Paragraph::new(&line),
+-                        &lang,
+-                        crate::squiggles::Tag::Notes { start: line_start },
+-                        a - line_start,
+-                    )
+-                });
+-            }
+-            let mut changed: Option<String> = None;
+-            if app.squiggles.notes_menu.is_some() {
+-                r.context_menu(|ui| {
+-                    let Some(w) = app.squiggles.notes_menu.clone() else { return };
+-                    let crate::squiggles::Tag::Notes { start: ls } = w.tag else { return };
+-                    let chars: Vec<char> = buf.chars().collect();
+-                    let end = ls + w.start + w.word.chars().count();
+-                    let splice = |from: usize, to: &str| -> String {
+-                        chars[..from.min(chars.len())]
+-                            .iter()
+-                            .chain(to.chars().collect::<Vec<_>>().iter())
+-                            .chain(chars[end.min(chars.len())..].iter())
+-                            .collect()
+-                    };
+-                    if let Some(from) = w.delete_from {
+-                        if ui.button(egui::RichText::new("Delete Repeated Word").strong()).clicked() {
+-                            changed = Some(splice(ls + from, ""));
+-                            ui.close();
+-                        }
+-                    } else if w.suggestions.is_empty() {
+-                        ui.label(egui::RichText::new("(no spelling suggestions)").weak());
+-                    }
+-                    for to in &w.suggestions {
+-                        if ui.button(egui::RichText::new(to).strong()).clicked() {
+-                            changed = Some(splice(ls + w.start, to));
+-                            ui.close();
+-                        }
+-                    }
+-                    if ui.button("Ignore All").clicked() {
+-                        app.squiggles.ignore(&w.word);
+-                        ui.close();
+-                    }
+-                    if w.delete_from.is_none() && ui.button("Add to Dictionary").clicked() {
+-                        if let Err(e) = app.session.execute("review.addToDictionary", &json!({"word": w.word})) {
+-                            app.set_status(e.to_string());
+-                        }
+-                        ui.close();
+-                    }
+-                });
++            for to in &w.suggestions {
++                if ui.button(egui::RichText::new(to).strong()).clicked() {
++                    changed = Some(splice(ls + w.start, to));
++                    ui.close();
++                }
+             }
+-            if let Some(new) = changed {
+-                // A correction is typed into the formatted draft, then saved.
+-                buf = new;
+-                app.squiggles.notes_menu = None;
+-                draft.text = buf.clone();
+-                deckcraft_model::edit::replace_text(&mut draft.body, &buf);
+-                draft.edited = false;
+-                let _ = app.run("slide.notes", json!({"body": draft.body, "index": idx}));
++            if ui.button("Ignore All").clicked() {
++                app.squiggles.ignore(&w.word);
++                ui.close();
+             }
+-            if r.lost_focus() && draft.edited {
+-                draft.edited = false;
+-                let _ = app.run("slide.notes", json!({"body": draft.body, "index": idx}));
++            if w.delete_from.is_none() && ui.button("Add to Dictionary").clicked() {
++                if let Err(e) = app.session.execute("review.addToDictionary", &json!({"word": w.word})) {
++                    app.set_status(e.to_string());
++                }
++                ui.close();
+             }
+-            app.notes_buf.2 = draft;
+         });
++    }
++    if let Some(new) = changed {
++        // A correction is typed into the formatted draft, then saved.
++        buf = new;
++        app.squiggles.notes_menu = None;
++        draft.text = buf.clone();
++        deckcraft_model::edit::replace_text(&mut draft.body, &buf);
++        draft.edited = false;
++        let _ = app.run("slide.notes", json!({"body": draft.body, "index": idx}));
++    }
++    if (cfg!(target_arch = "wasm32") || r.lost_focus()) && draft.edited {
++        draft.edited = false;
++        let _ = app.run("slide.notes", json!({"body": draft.body, "index": idx}));
++    }
++    app.notes_buf.2 = draft;
+ }
+ 
+ #[cfg(test)]
+diff --git a/crates/ui-egui/src/theme.rs b/crates/ui-egui/src/theme.rs
+index 25f10b1..db06283 100644
+--- a/crates/ui-egui/src/theme.rs
++++ b/crates/ui-egui/src/theme.rs
+@@ -118,13 +118,17 @@ impl Tokens {
+         }
+     }
+     pub fn for_brightness(b: Brightness) -> Self {
+-        match b {
++        let base = match b {
+             Brightness::Light => Self::light(),
+             Brightness::Dark => Self::dark(),
+-        }
++        };
++        #[cfg(target_arch = "wasm32")]
++        return crate::workspace::tokens(base);
++        #[cfg(not(target_arch = "wasm32"))]
++        base
+     }
+     pub fn get(ctx: &egui::Context) -> Self {
+-        if ctx.global_style().visuals.dark_mode { Self::dark() } else { Self::light() }
++        Self::for_brightness(if ctx.global_style().visuals.dark_mode { Brightness::Dark } else { Brightness::Light })
+     }
+ }
+ 
+diff --git a/crates/ui-egui/src/widgets.rs b/crates/ui-egui/src/widgets.rs
+index 238259e..bc1cd4c 100644
+--- a/crates/ui-egui/src/widgets.rs
++++ b/crates/ui-egui/src/widgets.rs
+@@ -8,6 +8,19 @@ use egui::{Align2, Color32, CornerRadius, Rect, Response, Sense, Stroke, Ui, Vec
+ use crate::icons::{self, Icon};
+ use crate::theme::{self, Tokens};
+ 
++/// Web tabs use a single underline to identify the active panel.
++pub(crate) fn tab(ui: &mut Ui, selected: bool, label: &str) -> Response {
++    if !cfg!(target_arch = "wasm32") {
++        return ui.selectable_label(selected, label);
++    }
++    let r = ui.add(egui::Label::new(label).sense(Sense::click()));
++    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, label));
++    if selected {
++        ui.painter().line_segment([r.rect.left_bottom(), r.rect.right_bottom()], Stroke::new(2.0, Tokens::get(ui.ctx()).text));
++    }
++    r
++}
++
+ /// Height of the ribbon's content area.
+ pub const RIBBON_H: f32 = 66.0;
+ 
+diff --git a/crates/ui-egui/src/workspace.rs b/crates/ui-egui/src/workspace.rs
+new file mode 100644
+index 0000000..75cb6d4
+--- /dev/null
++++ b/crates/ui-egui/src/workspace.rs
+@@ -0,0 +1,480 @@
++//! Single-document web layout. The host owns the header and all file navigation.
++//! These controls operate directly on the active DeckCraft session and its undo stack.
++
++use crate::{
++    SlideApp, ViewMode,
++    icons::{self, Icon},
++    ribbon,
++    theme::{self, Tokens},
++    widgets,
++};
++use deckcraft_engine::Target;
++use deckcraft_model::{ColorRef, Fill, Shape};
++use egui::{Align, Align2, Color32, Layout, Rect, Response, RichText, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
++use serde_json::{Value, json};
++
++#[derive(Default)]
++pub(crate) struct Workspace {
++    pub slides: bool,
++    pub wide: bool,
++    hidden: bool,
++    expanded: bool,
++}
++
++pub(crate) fn tokens(mut t: Tokens) -> Tokens {
++    let is_dark = t.dark;
++    let level = |light, dark| Color32::from_gray(if is_dark { dark } else { light });
++    t.card = level(255, 10);
++    t.chrome = t.card;
++    t.field_bg = t.card;
++    t.text_field = level(250, 24);
++    t.canvas = level(245, 24);
++    t.text = level(10, 250);
++    t.text_dim = level(115, 163);
++    t.separator = level(240, 35);
++    t.border = level(229, 53);
++    t.card_border = t.border;
++    t.hover = level(245, 38);
++    t.selected = t.hover;
++    t.accent = t.text;
++    t.accent_text = t.card;
++    t.contextual = t.text;
++    t.selection = Color32::from_gray(85);
++    t.handle_stroke = Color32::from_gray(82);
++    t
++}
++
++fn run(app: &mut SlideApp, id: &str, params: Value) {
++    let _ = app.run(id, params);
++}
++
++fn icon(ui: &mut Ui, glyph: Icon, label: &str, enabled: bool, on: bool) -> Response {
++    let t = Tokens::get(ui.ctx());
++    let (rect, response) = ui.allocate_exact_size(vec2(28.0, 28.0), if enabled { Sense::click() } else { Sense::hover() });
++    if on || (enabled && response.hovered()) {
++        ui.painter().rect_filled(rect, 6.0, t.hover);
++    }
++    icons::paint(ui.painter(), rect.shrink(6.0), glyph, t.text, !enabled);
++    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
++    response.on_hover_text(label)
++}
++
++fn action(app: &mut SlideApp, ui: &mut Ui, glyph: Icon, label: &str, command: &str, on: bool) {
++    if icon(ui, glyph, label, ribbon::enabled(app, command), on).clicked() {
++        run(app, command, json!({}));
++    }
++}
++
++fn row(ui: &mut Ui, rect: Rect, rtl: bool) -> Ui {
++    let layout = if rtl { Layout::right_to_left(Align::Center) } else { Layout::left_to_right(Align::Center) };
++    let mut child = ui.new_child(UiBuilder::new().max_rect(rect).layout(layout));
++    child.set_clip_rect(ui.clip_rect().intersect(rect));
++    child.spacing_mut().item_spacing.x = if ui.ctx().content_rect().width() < 640.0 { 2.0 } else { 4.0 };
++    child
++}
++
++pub(crate) fn footer(app: &mut SlideApp, ui: &mut Ui) {
++    app.workspace.wide = wide(ui);
++    let t = Tokens::get(ui.ctx());
++    egui::Panel::bottom("slide_footer").exact_size(36.0).resizable(false).frame(egui::Frame::NONE.fill(t.card)).show(ui, |ui| {
++        let Some(st) = app.session.active() else { return };
++        let count = st.doc.slides.len();
++        let master = st.selection.target != Target::Slides;
++        let label = if master { "Close master".to_owned() } else { format!("Slide {} of {count}", (st.selection.slide + 1).min(count)) };
++        let rect = ui.max_rect();
++        ui.painter().line_segment([rect.left_top(), rect.right_top()], Stroke::new(1.0, t.separator));
++        let rect = rect.shrink2(vec2(8.0, 4.0));
++        let mut right = row(ui, rect, true);
++        action(app, &mut right, Icon::ZoomIn, "Zoom in", "view.zoomIn", false);
++        let zoom = app.ui.zoom.map(|z| format!("{:.0}%", z * 100.0)).unwrap_or_else(|| "Fit".to_owned());
++        let (zoom_box, trigger) = right.allocate_exact_size(vec2(56.0, 28.0), Sense::click());
++        if trigger.hovered() {
++            right.painter().rect_filled(zoom_box, 6.0, t.hover);
++        }
++        right.painter().text(zoom_box.center() - vec2(7.0, 0.0), Align2::CENTER_CENTER, &zoom, theme::font(12.0), t.text_dim);
++        widgets::chevron(right.painter(), zoom_box.right_center() - vec2(8.0, 0.0), 3.0, t.text_dim);
++        trigger.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Zoom, {zoom}")));
++        egui::Popup::menu(&trigger).show(|ui| {
++            if ui.button("Fit").clicked() {
++                run(app, "view.fit", json!({}));
++                ui.close();
++            }
++            for percent in [25, 50, 75, 100, 125, 150, 200, 400] {
++                if ui.button(format!("{percent}%")).clicked() {
++                    run(app, "view.zoom", json!({"percent":percent}));
++                    ui.close();
++                }
++            }
++            if ui.button("Zoom…").clicked() {
++                run(app, "view.zoomDialog", json!({}));
++                ui.close();
++            }
++        });
++        action(app, &mut right, Icon::ZoomOut, "Zoom out", "view.zoomOut", false);
++        if !master && count > 0 {
++            action(app, &mut right, Icon::ViewReadingSmall, "Reading view", "view.reading", false);
++        }
++        let end = right.available_rect_before_wrap().right();
++        let mut left = row(ui, Rect::from_min_max(rect.min, pos2(end.max(rect.left()), rect.bottom())), false);
++        let button_width = left.fonts_mut(|f| f.layout_no_wrap(label.clone(), theme::font(12.0), t.text_dim).size().x) + 32.0;
++        let (r, b) = left.allocate_exact_size(vec2(button_width, 28.0), Sense::click());
++        if b.hovered() {
++            left.painter().rect_filled(r, 6.0, t.hover);
++        }
++        icons::paint(
++            left.painter(),
++            Rect::from_center_size(r.left_center() + vec2(12.0, 0.0), vec2(16.0, 16.0)),
++            Icon::ViewNormalSmall,
++            t.text_dim,
++            false,
++        );
++        left.painter().text(r.left_center() + vec2(26.0, 0.0), Align2::LEFT_CENTER, &label, theme::font(12.0), t.text_dim);
++        let hint = if master {
++            "Close master"
++        } else if app.workspace.slides {
++            "Hide slides"
++        } else {
++            "Show slides"
++        };
++        b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{hint}, {label}")));
++        if b.on_hover_text(hint).clicked() {
++            if master {
++                run(app, "view.closeMaster", json!({}));
++                app.ui.ribbon_collapsed = true;
++            } else {
++                app.workspace.slides = app.ui.view != ViewMode::Normal || !app.workspace.slides;
++                app.ui.view = ViewMode::Normal;
++                if !app.workspace.slides {
++                    app.slides_focused = false;
++                }
++                if app.workspace.slides && rect.width() < 924.0 {
++                    app.workspace.expanded = false;
++                }
++            }
++        }
++        if master || count == 0 || left.available_width() < 32.0 {
++            return;
++        }
++        left.separator();
++        if icon(&mut left, Icon::NotesSmall, "Speaker notes", true, app.ui.notes).clicked() {
++            app.ui.view = ViewMode::Normal;
++            app.ui.notes = !app.ui.notes;
++        }
++        if (!app.ui.notes || app.ui.view == ViewMode::Sorter) && app.ui.view != ViewMode::NotesPage && left.available_width() > 20.0 {
++            let rect = left.available_rect_before_wrap().shrink2(vec2(0.0, 4.0));
++            let mut field = left.new_child(UiBuilder::new().max_rect(rect).layout(Layout::top_down(Align::Min)));
++            field.set_clip_rect(rect.intersect(left.clip_rect()));
++            crate::status::edit_notes(app, &mut field, true);
++        }
++    });
++}
++
++fn wide(ui: &Ui) -> bool {
++    ui.ctx().content_rect().width() >= 940.0
++}
++
++fn visible(app: &SlideApp, ui: &Ui) -> bool {
++    if wide(ui) { !app.workspace.hidden } else { app.workspace.expanded }
++}
++
++pub(crate) fn format_button(app: &mut SlideApp, ui: &mut Ui) {
++    if visible(app, ui) || app.ui.pane.is_some() || app.dialog.is_some() || !app.ui.ribbon_collapsed {
++        return;
++    }
++    let Some(st) = app.session.active() else { return };
++    let Some(shape) = st.selected_shapes().first().copied() else { return };
++    let (Some(slide), Some(view)) = (app.slide_rect, app.canvas_rect) else { return };
++    let x = deckcraft_engine::cmd::xfrm_of(&st.doc, &st.selection, shape);
++    let anchor = slide.min + vec2((x.x + x.w) as f32, (x.y + x.h / 2.0) as f32) * app.canvas_scale + vec2(12.0, -14.0);
++    let pos =
++        pos2(anchor.x.clamp(view.left(), (view.right() - 96.0).max(view.left())), anchor.y.clamp(view.top(), (view.bottom() - 32.0).max(view.top())));
++    let t = Tokens::get(ui.ctx());
++    egui::Area::new(egui::Id::unique("format_selection")).fixed_pos(pos).movable(false).show(ui.ctx(), |ui| {
++        let (r, b) = ui.allocate_exact_size(vec2(86.0, 28.0), Sense::click());
++        ui.painter().rect(r, 6.0, if b.hovered() { t.hover } else { t.card }, Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
++        icons::paint(ui.painter(), r.shrink2(vec2(6.0, 6.0)).with_max_x(r.left() + 22.0), Icon::Slide, t.text, false);
++        ui.painter().text(r.left_center() + vec2(28.0, 0.0), Align2::LEFT_CENTER, "Format", theme::font(14.0), t.text);
++        b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Format"));
++        if b.clicked() {
++            if wide(ui) {
++                app.workspace.hidden = false;
++            } else {
++                app.workspace.expanded = true;
++                app.workspace.slides = false;
++                app.slides_focused = false;
++            }
++        }
++    });
++}
++
++fn heading(ui: &mut Ui, text: &str) {
++    ui.label(RichText::new(text).font(theme::bold(14.0)));
++}
++
++fn section(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui)) {
++    let t = Tokens::get(ui.ctx());
++    let top = ui.next_widget_position();
++    ui.painter().line_segment([top, top + vec2(ui.available_width(), 0.0)], Stroke::new(1.0, t.separator));
++    egui::Frame::NONE.inner_margin(16).show(ui, |ui| {
++        ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
++        ui.horizontal(|ui| {
++            heading(ui, title);
++            if title == "Size and position" {
++                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
++                    ui.label(RichText::new("pt").color(t.text_dim).size(12.0));
++                });
++            }
++        });
++        body(ui);
++    });
++}
++
++fn measure(app: &mut SlideApp, ui: &mut Ui, key: &str, title: &str, value: f64, size: bool) {
++    let t = Tokens::get(ui.ctx());
++    let id = ui.scope_id().with(key);
++    let mut text = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| widgets::fmt_num(value, ""));
++    let (r, _) = ui.allocate_exact_size(vec2(91.0, 28.0), Sense::hover());
++    ui.painter().rect_stroke(r, 7.0, Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
++    ui.painter().text(r.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, key.to_uppercase(), theme::font(12.0), t.text_dim);
++    let mut input = row(ui, Rect::from_min_max(r.min + vec2(29.0, 0.0), r.max - vec2(5.0, 0.0)), false);
++    let resp = input
++        .add(egui::TextEdit::singleline(&mut text).id(id).desired_width(54.0).font(theme::font(14.0)).frame(egui::Frame::NONE))
++        .accessible_name(format!("{title} in points"));
++    if resp.changed() {
++        ui.data_mut(|d| d.insert_temp(id, text.clone()));
++    }
++    if resp.lost_focus() {
++        let changed = ui.data_mut(|d| d.remove_temp::<String>(id)).is_some();
++        if changed
++            && !ui.input(|i| i.key_pressed(egui::Key::Escape))
++            && let Ok(v) = text.trim().parse::<f64>()
++            && v.is_finite()
++            && (!size || v >= 0.0)
++            && (v - value).abs() > 1e-6
++        {
++            run(app, if size { "shape.resize" } else { "shape.move" }, json!({key:v}));
++        }
++    }
++}
++
++fn appearance(app: &mut SlideApp, ui: &mut Ui, sh: &Shape, scheme: &deckcraft_color::ColorScheme, line: bool) {
++    let t = Tokens::get(ui.ctx());
++    let fill = if line { sh.line.as_ref().and_then(|l| l.fill.as_ref()) } else { sh.fill.as_ref() };
++    let reference = sh.style.as_ref().map(|s| if line { &s.line_ref } else { &s.fill_ref });
++    let color: Option<&ColorRef> = match fill {
++        Some(Fill::Solid { color }) => Some(color),
++        None => reference.filter(|s| s.0 != 0).map(|s| &s.1),
++        _ => None,
++    };
++    let label = match (fill, color) {
++        (Some(Fill::None), _) => "None".into(),
++        (Some(Fill::Gradient(_)), _) => "Gradient".into(),
++        (Some(Fill::Picture(_)), _) => "Picture".into(),
++        (Some(Fill::Pattern(_)), _) => "Pattern".into(),
++        (Some(Fill::Background), _) => "Background".into(),
++        (_, Some(_)) if line => {
++            (if sh.line.as_ref().and_then(|l| l.dash.as_ref()).is_some_and(|d| !d.pattern().is_empty()) { "Dashed" } else { "Solid" }).into()
++        }
++        (_, Some(c)) => {
++            let value = ribbon::cref_param(c);
++            match value["scheme"].as_str().and_then(|s| s.strip_prefix("accent")) {
++                Some(n) => format!("Accent {n}"),
++                None => format!("#{}", c.resolve(scheme, None).hex()),
++            }
++        }
++        _ => "Automatic".to_owned(),
++    };
++    ui.horizontal(|ui| {
++        let title = if line { "Outline" } else { "Fill" };
++        ui.label(title);
++        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
++            let (rect, b) = ui.allocate_exact_size(vec2(112.0, 28.0), Sense::click());
++            if b.hovered() {
++                ui.painter().rect_filled(rect, 6.0, t.hover);
++            }
++            let chip = Rect::from_center_size(rect.left_center() + vec2(12.0, 0.0), vec2(14.0, 14.0));
++            if let Some(c) = color {
++                let ink = theme::to_color32(c.resolve(scheme, None));
++                if line {
++                    ui.painter().rect_stroke(chip, 3.0, Stroke::new(1.0, ink), egui::StrokeKind::Inside);
++                } else {
++                    ui.painter().rect_filled(chip, 3.0, ink);
++                }
++            }
++            let clip = Rect::from_min_max(rect.min + vec2(24.0, 0.0), rect.max - vec2(20.0, 0.0));
++            ui.painter_at(clip).text(clip.left_center(), Align2::LEFT_CENTER, &label, theme::font(13.0), t.text);
++            icons::paint(
++                ui.painter(),
++                Rect::from_center_size(rect.right_center() - vec2(10.0, 0.0), vec2(14.0, 14.0)),
++                Icon::ChevronDown,
++                t.text_dim,
++                false,
++            );
++            b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{title}: {label}")));
++            widgets::color_popup(&b).show(|ui| {
++                if line {
++                    ribbon::outline_menu(app, ui, scheme);
++                } else if let Some(c) = widgets::color_grid(ui, scheme, Some("No fill")) {
++                    let params = if let Some(color) = c {
++                        app.last_fill = ribbon::cref_param(&color);
++                        json!({"color":app.last_fill})
++                    } else {
++                        json!({"none":true})
++                    };
++                    run(app, "shape.fill", params);
++                }
++                if ui.button("More options…").clicked() {
++                    run(app, "view.pane", json!({"pane":"format","tab":"fill"}));
++                    ui.close();
++                }
++            });
++        });
++    });
++}
++
++fn strip(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
++    ui.horizontal(|ui| {
++        ui.spacing_mut().item_spacing.x = 4.0;
++        body(ui);
++    });
++}
++
++fn text_controls(app: &mut SlideApp, ui: &mut Ui, scheme: &deckcraft_color::ColorScheme) {
++    let st = ribbon::fmt_state(app);
++    let enabled = ribbon::enabled(app, "format.bold");
++    let family = st["font"].as_str().unwrap_or("");
++    let size = st["size"].as_f64().map(|v| widgets::fmt_num(v, "")).unwrap_or_default();
++    ui.horizontal(|ui| {
++        widgets::dropdown(ui, "Font", family, 118.0, enabled, |ui| {
++            for f in ribbon::font_families(app) {
++                if ui.button(f.as_str()).clicked() {
++                    run(app, "format.font", json!({"family":f}));
++                    ui.close();
++                }
++            }
++        });
++        widgets::dropdown(ui, "Font size", &size, 64.0, enabled, |ui| {
++            for &v in deckcraft_engine::cmd::format::SIZES.iter() {
++                if ui.button(widgets::fmt_num(v, "")).clicked() {
++                    run(app, "format.size", json!({"size":v}));
++                    ui.close();
++                }
++            }
++        });
++    });
++    let on = |key: &str| st[key].as_bool().unwrap_or(false);
++    strip(ui, |ui| {
++        action(app, ui, Icon::Bold, "Bold", "format.bold", on("bold"));
++        action(app, ui, Icon::Italic, "Italic", "format.italic", on("italic"));
++        action(app, ui, Icon::Underline, "Underline", "format.underline", on("underline"));
++        ui.separator();
++        let button = icon(ui, Icon::FontColor, "Text color", enabled, false);
++        widgets::color_popup(&button).show(|ui| {
++            if let Some(c) = widgets::color_grid(ui, scheme, Some("Automatic")) {
++                let color = c.as_ref().map(ribbon::cref_param).unwrap_or_else(|| json!("tx1"));
++                run(app, "format.color", json!({"color":color}));
++            }
++        });
++        let more = icon(ui, Icon::More, "More text options", true, false);
++        egui::Popup::menu(&more).show(|ui| {
++            ribbon::menu_item(app, ui, Icon::Fonts, "Font…", "format.fontDialog", json!({}));
++            ribbon::menu_item(app, ui, Icon::AlignLeft, "Paragraph…", "format.paragraphDialog", json!({}));
++            ribbon::menu_item(app, ui, Icon::TextDirection, "Right-to-left text", "format.rtl", json!({}));
++            ribbon::menu_item(app, ui, Icon::TextBox, "Text options…", "view.pane", json!({"pane":"format","tab":"text"}));
++        });
++    });
++    strip(ui, |ui| {
++        action(app, ui, Icon::AlignLeft, "Align left", "format.alignLeft", st["align"] == "l");
++        action(app, ui, Icon::AlignCenter, "Center", "format.alignCenter", st["align"] == "ctr");
++        action(app, ui, Icon::AlignRight, "Align right", "format.alignRight", st["align"] == "r");
++        ui.separator();
++        let button = icon(ui, Icon::AlignText, "Vertical alignment", enabled, false);
++        egui::Popup::menu(&button).show(|ui| {
++            for (label, value) in [("Top", "top"), ("Middle", "middle"), ("Bottom", "bottom")] {
++                if ui.button(label).clicked() {
++                    run(app, "format.anchor", json!({"anchor":value}));
++                    ui.close();
++                }
++            }
++        });
++        action(app, ui, Icon::Bullets, "Bullets", "format.bullets", on("bullets"));
++    });
++}
++
++fn arrange(app: &mut SlideApp, ui: &mut Ui) {
++    strip(ui, |ui| {
++        action(app, ui, Icon::BringToFront, "Bring to front", "arrange.bringToFront", false);
++        action(app, ui, Icon::SendToBack, "Send to back", "arrange.sendToBack", false);
++        ui.separator();
++        let button = icon(ui, Icon::AlignObjects, "Align objects", true, false);
++        egui::Popup::menu(&button).show(|ui| ribbon::align_menu(app, ui));
++        let button = icon(ui, Icon::Rotate, "Rotate", true, false);
++        egui::Popup::menu(&button).show(|ui| {
++            for (i, label, cmd) in [
++                (Icon::RotateRight, "Rotate right 90°", "arrange.rotateRight"),
++                (Icon::RotateLeft, "Rotate left 90°", "arrange.rotateLeft"),
++                (Icon::FlipV, "Flip vertical", "arrange.flipVertical"),
++                (Icon::FlipH, "Flip horizontal", "arrange.flipHorizontal"),
++            ] {
++                ribbon::menu_item(app, ui, i, label, cmd, json!({}));
++            }
++        });
++        if icon(ui, Icon::SelectionPane, "Selection pane", true, false).clicked() {
++            run(app, "view.pane", json!({"pane":"selection"}));
++        }
++    });
++}
++
++pub(crate) fn inspector(app: &mut SlideApp, ui: &mut Ui) {
++    if app.ui.pane.is_some() || !visible(app, ui) {
++        return;
++    }
++    let Some(st) = app.session.active() else { return };
++    let Some(sh) = st.selected_shapes().first().copied().cloned() else {
++        app.workspace.expanded = false;
++        return;
++    };
++    let x = deckcraft_engine::cmd::xfrm_of(&st.doc, &st.selection, &sh);
++    let single = st.selection.shapes.len() == 1;
++    let title = if single { sh.name.clone() } else { format!("{} objects", st.selection.shapes.len()) };
++    let key = (st.uid, st.selection.slide, sh.id.0);
++    let scheme = st.doc.masters.first().map(|m| m.scheme()).unwrap_or_else(|| deckcraft_model::Theme::default().colors);
++    let t = Tokens::get(ui.ctx());
++    egui::Panel::right("selection_inspector").resizable(false).exact_size(224.0).frame(egui::Frame::NONE.fill(t.card)).show(ui, |ui| {
++        ui.spacing_mut().item_spacing.y = 0.0;
++        let rect = ui.max_rect();
++        ui.painter().line_segment([rect.left_top(), rect.left_bottom()], Stroke::new(1.0, t.separator));
++        let (header, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
++        icons::paint(ui.painter(), Rect::from_center_size(header.left_center() + vec2(24.0, 0.0), vec2(16.0, 16.0)), Icon::Slide, t.text, false);
++        let label = Rect::from_min_max(header.min + vec2(40.0, 0.0), header.max - vec2(42.0, 0.0));
++        ui.painter_at(label).text(label.left_center(), Align2::LEFT_CENTER, &title, theme::bold(14.0), t.text);
++        ui.interact(label, ui.scope_id().with("object_name"), Sense::hover()).on_hover_text(&title);
++        let mut end = row(ui, Rect::from_center_size(header.right_center() - vec2(24.0, 0.0), vec2(28.0, 28.0)), false);
++        if icon(&mut end, Icon::ChevronRight, "Hide formatting", true, false).clicked() {
++            app.workspace.expanded = false;
++            app.workspace.hidden = wide(ui);
++        }
++        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
++            ui.push_id(key, |ui| {
++                if single {
++                    section(ui, "Size and position", |ui| {
++                        ui.horizontal(|ui| {
++                            measure(app, ui, "w", "Width", x.w, true);
++                            measure(app, ui, "h", "Height", x.h, true);
++                        });
++                        ui.horizontal(|ui| {
++                            measure(app, ui, "x", "Horizontal position", x.x, false);
++                            measure(app, ui, "y", "Vertical position", x.y, false);
++                        });
++                    });
++                }
++                section(ui, "Appearance", |ui| {
++                    appearance(app, ui, &sh, &scheme, false);
++                    appearance(app, ui, &sh, &scheme, true);
++                });
++                section(ui, "Text", |ui| text_controls(app, ui, &scheme));
++                section(ui, "Arrange", |ui| arrange(app, ui));
++            });
++        });
++    });
++}

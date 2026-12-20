@@ -18,6 +18,7 @@ import { constants, gunzipSync, gzipSync, zstdCompressSync } from "node:zlib";
 import tailwind from "@tailwindcss/vite";
 import { build } from "vite";
 import { fromBufferPromise } from "yauzl";
+import { rebuildEngine, replaceEngine } from "./engine-build.mjs";
 import { moduleNotices } from "./notices.mjs";
 
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
@@ -159,6 +160,26 @@ async function bundle(root, entry, alias) {
 const escapeHtml = (text) =>
   text.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
 
+// A multi-megabyte script URL can be copied into every diagnostic produced
+// while a document renders. Keep the bundle in an inert text block and run
+// it once with a normal inline script. No eval, worker or network is needed.
+function startBundle() {
+  const block = document.currentScript.previousElementSibling;
+  const data = block.textContent;
+  block.remove();
+  let bytes;
+  if (Uint8Array.fromBase64) bytes = Uint8Array.fromBase64(data);
+  else {
+    const raw = atob(data);
+    bytes = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+  }
+  const script = document.createElement("script");
+  script.textContent = new TextDecoder().decode(bytes);
+  document.body.append(script);
+  script.remove();
+}
+
 /** A screen document with its script and stylesheet inline, as the Markdown plugin's. */
 export function page({ title, body, script, style }) {
   return (
@@ -172,9 +193,9 @@ export function page({ title, body, script, style }) {
     '">' +
     "<body>" +
     body +
-    '<script src="data:text/javascript;base64,' +
+    '<script type="application/octet-stream">' +
     script +
-    '"></script>' +
+    `</script><script>(${startBundle.toString()})()</script>` +
     "</body></html>"
   );
 }
@@ -203,10 +224,14 @@ export async function buildCraftPlugin(options) {
   const copy = options.copy ?? ["plugin.json", "assets", "skills"];
   const dist = join(root, "dist");
   const cache = join(root, "node_modules", ".cache", "craft");
-  const files = await unpack(await download(release, cache));
-  await options.transformFiles?.(files);
-  const entry =
+  const archive = await download(release, cache);
+  const built = await rebuildEngine({ root, id, release });
+  const files = await unpack(archive);
+  const getEntry = () =>
     options.entry ?? entryOf(required(files, "index.html").toString("utf8"));
+  if (built) replaceEngine(files, getEntry(), id, built);
+  await options.transformFiles?.(files);
+  const entry = getEntry();
 
   // The glue imports its snippets by relative path, so they stay beside it.
   const web = join(cache, `web-${release.sha256.slice(0, 16)}`);
@@ -228,6 +253,8 @@ export async function buildCraftPlugin(options) {
   const payload = required(files, entry.wasm);
   const compressed = payload[0] === 0x1f && payload[1] === 0x8b;
   const wasm = compressed ? gunzipSync(payload) : payload;
+  if (built && !wasm.equals(built.wasm))
+    throw Error(`${id} transform replaced the rebuilt engine.`);
   if (wasm.readUInt32LE(0) !== 0x6d736100)
     throw Error("Invalid WebAssembly engine.");
   const large = wasm.length > 180 * 1024 * 1024;
@@ -249,6 +276,8 @@ export async function buildCraftPlugin(options) {
   }
   for (const [name, target] of Object.entries(licenses))
     await writeFile(join(dist, "licenses", target), required(files, name));
+  if (built)
+    await writeFile(join(dist, "licenses", "engine-build.txt"), built.notice);
 
   await cp(
     new URL("./node_modules/fzstd/LICENSE", import.meta.url),
@@ -279,7 +308,7 @@ export async function buildCraftPlugin(options) {
         '<div id="craft-overlay"></div></div></main>' +
         '<script type="application/octet-stream" id="craft-engine"' +
         encoding +
-        ">" +
+        ' data-work-system-defer="engine">' +
         engine +
         "</script>",
     }),

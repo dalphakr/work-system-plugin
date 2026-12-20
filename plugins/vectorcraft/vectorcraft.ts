@@ -5,8 +5,9 @@ import type {
   Json,
 } from "@work-system/craft-plugin-kit/types";
 import { z } from "zod";
+import { fromBase64 } from "../craft-kit/bytes.ts";
 import { trackSettings } from "./editor-settings.ts";
-import { outputQueue } from "./outputs.ts";
+import { outputName, outputQueue } from "./outputs.ts";
 import manifest from "./plugin.json" with { type: "json" };
 import { type ProjectHost, ProjectImages } from "./project-images.ts";
 import { projectTools } from "./project-tools.ts";
@@ -109,17 +110,6 @@ const approved = new WeakSet<Event>();
 const settling = new WeakSet<CraftPage>();
 const interacting = new WeakSet<CraftPage>();
 
-// At 480px the expanded Properties column leaves less than 90px for art.
-// Keep the tools and dock icons available, including the panel flyouts.
-async function watchDock(page: CraftPage) {
-  const narrow = window.matchMedia("(max-width: 760px)");
-  const collapse = (collapsed: boolean) =>
-    page.execute("window.collapseDock", { collapsed });
-  if (narrow.matches) await collapse(true);
-  narrow.addEventListener("change", (event) => {
-    void collapse(event.matches).catch(() => {});
-  });
-}
 const state = async (page: CraftPage) =>
   summary.parse(await page.docInspect({ limit: 0 }));
 const screen = async (page: CraftPage) => ui.parse(await page.uiInspect({}));
@@ -225,6 +215,58 @@ function decoded(output: z.infer<typeof result>) {
   return bytes;
 }
 
+// A PDF-compatible native drawing contains all its artboards. Bound the
+// extra JSON parse and delegate compressed or older files to the engine.
+function embeddedPdf(bytes: Uint8Array) {
+  if (bytes.length > 8 * 1024 * 1024 || bytes[0] !== 123) return;
+  try {
+    const data = JSON.parse(
+      new TextDecoder("utf-8", { fatal: true }).decode(bytes),
+    );
+    if (
+      data?.format !== "vectorcraft" ||
+      data.version !== 5 ||
+      data.pdfCompatible !== true ||
+      !Array.isArray(data.document?.artboards) ||
+      data.pdf?.mime !== "application/pdf" ||
+      typeof data.pdf.data !== "string"
+    )
+      return;
+    const pdf = fromBase64(data.pdf.data);
+    if (
+      new TextDecoder().decode(pdf.subarray(0, 5)) === "%PDF-" &&
+      new TextDecoder().decode(pdf.subarray(-1024)).includes("%%EOF")
+    )
+      return pdf;
+  } catch {
+    // The drawing reader reports malformed input.
+  }
+}
+
+async function renderArtboards(page: CraftPage, name: string) {
+  const { current, doc } = await active(page);
+  if (current.name !== name || (await vectorcraft.inspect(page)).busy)
+    throw Error("Finish the active drawing operation before printing.");
+  // Export to memory, with no path or embedded editable document.
+  const pdf = result.parse(
+    await page.execute("document.export", {
+      format: "pdf",
+      useArtboards: true,
+      preserveEditing: false,
+    }),
+  );
+  if (
+    pdf.format !== "pdf" ||
+    !pdf.dataBase64.startsWith("JVBERi") ||
+    pdf.files?.length
+  )
+    throw Error("VectorCraft could not render the drawing for printing.");
+  const after = await active(page);
+  if (after.current !== current || after.doc.revision !== doc.revision)
+    throw Error("The drawing changed while preparing to print.");
+  return decoded(pdf);
+}
+
 export const vectorcraft: CraftAdapter = {
   id: "vectorcraft",
   title: "VectorCraft",
@@ -242,9 +284,11 @@ export const vectorcraft: CraftAdapter = {
     project?.accessChanged();
   },
   async ready(page, { preview }) {
-    if (preview) previews.add(page);
-    else await watchDock(page);
-    const workspace = preview ? undefined : window.workSystemCraft;
+    if (preview) {
+      previews.add(page);
+      return;
+    }
+    const workspace = window.workSystemCraft;
     const output = workspace && outputQueue(page, workspace);
     if (workspace?.preferences) await trackSettings(page, workspace);
     const release = () => interacting.delete(page);
@@ -307,9 +351,11 @@ export const vectorcraft: CraftAdapter = {
     await page.execute("window.brightness", { brightness: theme });
   },
   async open(page, name, base64) {
-    project?.dispose();
-    project = undefined;
-    writableName = undefined;
+    if (!previews.has(page)) {
+      project?.dispose();
+      project = undefined;
+      writableName = undefined;
+    }
     const ext = name.split(".").pop()?.toLowerCase() ?? "";
     if (!Object.hasOwn(formats, ext)) throw Error("Unsupported drawing type.");
     const before = await screen(page);
@@ -370,50 +416,114 @@ export const vectorcraft: CraftAdapter = {
       exportPending: false,
       editable,
     });
-    if (previews.has(page)) await page.execute("view.screenMode", { mode: 2 });
-    await page.execute("view.fitAll", {});
-    if (editable && !previews.has(page)) writableName = name;
+    if (previews.has(page)) return;
+    // The web shell leaves file chrome to the host in every screen mode.
+    const narrow =
+      typeof window !== "undefined" &&
+      window.matchMedia("(max-width: 600px)").matches;
+    await page.execute(
+      narrow && doc.artboards.length > 1 ? "view.fitArtboard" : "view.fitAll",
+      {},
+    );
+    if (editable) writableName = name;
     const warning = file.warnings[0];
-    if (!previews.has(page) && warning)
+    if (warning)
       await page.request("ui.set", { status: warning }).catch(() => {});
-    if (!host || previews.has(page) || !editable) return;
+    if (!host) return;
     const workspace = window.workSystemCraft;
     const uri = workspace?.resourceUri;
-    if (!uri?.startsWith("ws-file://")) return;
+    if (!uri?.startsWith("ws-file://") || new URL(uri).searchParams.has("ref"))
+      return;
     const current = sessions.get(page);
-    const enabled = () =>
-      !readOnly &&
-      writableName === name &&
-      current === sessions.get(page) &&
-      workspace.resourceUri === uri;
+    const readable = () =>
+      current === sessions.get(page) && workspace.resourceUri === uri;
+    const enabled = () => readable() && !readOnly && writableName === name;
     const images = new ProjectImages(page, host, workspace, doc.uid, enabled);
-    project = projectTools(page, host, workspace, images, enabled, () =>
-      interacting.has(page),
+    if (warning) workspace.notice(warning);
+    async function exportArt(extension: string) {
+      // Both native suffixes use the same lossless VectorCraft encoder.
+      const format = extension === "drawcraft" ? "vectorcraft" : extension;
+      const { doc } = await active(page);
+      if (!readable() || (await vectorcraft.inspect(page)).busy)
+        throw Error("Finish the active drawing operation first.");
+      const resultBytes = result.parse(
+        await page.execute("document.export", {
+          format,
+          ...(format === "pdf"
+            ? { useArtboards: true, preserveEditing: false }
+            : {}),
+          ...(format === "eps" ? { useArtboards: false } : {}),
+          ...(format === "ai" ? { aiVersion: "pdf", pdfCompatible: true } : {}),
+          ...(["png", "jpg", "webp"].includes(format)
+            ? { useArtboards: false }
+            : {}),
+        }),
+      );
+      if (
+        resultBytes.format !== format ||
+        resultBytes.files?.length ||
+        resultBytes.linked?.length
+      )
+        throw Error(
+          "This export needs separate files. Choose Export options instead.",
+        );
+      const bytes = decoded(resultBytes);
+      const after = await active(page);
+      if (!readable() || after.doc.revision !== doc.revision)
+        throw Error("The drawing changed during export.");
+      if (resultBytes.warnings.length)
+        workspace.notice(
+          "VectorCraft reported conversion warnings. Check the exported artwork.",
+        );
+      const leaf = outputName(
+        `${name.replace(/\.[^.]+$/, "")}.${extension}`,
+        name,
+      );
+      await workspace.exportFile(leaf, bytes);
+    }
+    project = projectTools(
+      page,
+      host,
+      workspace,
+      images,
+      doc.uid,
+      {
+        current: check.view?.artboard ?? 0,
+        names: doc.artboards.map((board) => board.name),
+      },
+      readable,
+      enabled,
+      () => interacting.has(page),
+      exportArt,
     );
   },
-  async print(page, name) {
-    const { current, doc } = await active(page);
-    if (current.name !== name || (await this.inspect(page)).busy)
-      throw Error("Finish the active drawing operation before printing.");
-    // Export to memory, with no path or embedded editable document.
-    const pdf = result.parse(
-      await page.execute("document.export", {
-        format: "pdf",
-        useArtboards: true,
-        preserveEditing: false,
-      }),
-    );
+  async preview({ name, bytes, signal, engine }) {
+    signal.throwIfAborted();
+    if (/\.(vectorcraft|drawcraft)$/i.test(name)) {
+      const pdf = embeddedPdf(bytes);
+      if (pdf) return pdf;
+    }
     if (
-      pdf.format !== "pdf" ||
-      !pdf.dataBase64.startsWith("JVBERi") ||
-      pdf.files?.length
+      (/\.png$/i.test(name) &&
+        bytes.length >= 8 &&
+        [137, 80, 78, 71, 13, 10, 26, 10].every((n, i) => bytes[i] === n)) ||
+      (/\.jpe?g$/i.test(name) &&
+        bytes[0] === 255 &&
+        bytes[1] === 216 &&
+        bytes[2] === 255) ||
+      (/\.pdf$/i.test(name) &&
+        new TextDecoder().decode(bytes.subarray(0, 5)) === "%PDF-")
     )
-      throw Error("VectorCraft could not render the drawing for printing.");
-    const after = await active(page);
-    if (after.current !== current || after.doc.revision !== doc.revision)
-      throw Error("The drawing changed while preparing to print.");
-    return decoded(pdf);
+      return bytes;
+    const page = await engine();
+    signal.throwIfAborted();
+    if (!previews.has(page))
+      throw new Error("Preview unavailable for this file.");
+    const result = await renderArtboards(page, name);
+    signal.throwIfAborted();
+    return result;
   },
+  print: renderArtboards,
   async save(page) {
     const { current, bytes, snapshot } = await serialize(page);
     // With no path, document.save returns bytes and deliberately leaves dirty
@@ -444,12 +554,17 @@ export const vectorcraft: CraftAdapter = {
   },
   async inspect(page) {
     const [doc, view] = await Promise.all([state(page), screen(page)]);
+    if (!previews.has(page) && doc.uid === sessions.get(page)?.uid)
+      project?.syncBoards({
+        current: view.view?.artboard ?? 0,
+        names: doc.artboards.map((board) => board.name),
+      });
     return {
       token: JSON.stringify([doc.uid, doc.history, doc.redo]),
       undo: doc.history.length,
       busy:
         interacting.has(page) ||
-        !!project?.busy() ||
+        (!previews.has(page) && !!project?.busy()) ||
         view.dialogs.length > 0 ||
         view.fileDialog != null ||
         view.opening.length > 0 ||
@@ -559,6 +674,11 @@ export const vectorcraft: CraftAdapter = {
   },
   async context(page, name) {
     const [{ doc }, view] = await Promise.all([active(page), screen(page)]);
+    if (!previews.has(page))
+      project?.syncBoards({
+        current: view.view?.artboard ?? 0,
+        names: doc.artboards.map((board) => board.name),
+      });
     const objects = doc.selection.length
       ? await nodes(page, doc.selection.slice(0, 12))
       : [];

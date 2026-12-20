@@ -117,25 +117,29 @@ export function bundle(bytes: Uint8Array) {
     cursor += 46 + length + u16(cursor + 30) + u16(cursor + 32);
   }
   requireBundle(header >= 0 && cursor === end);
-  const local = u32(header + 42);
-  const length = u32(header + 24);
-  const start = local + 30 + u16(local + 26) + u16(local + 28);
-  const stop = start + length;
-  requireBundle(
-    u32(local) === 0x04034b50 &&
-      stop <= directory &&
-      !u16(header + 10) &&
-      !u16(local + 8) &&
-      ((u16(local + 6) | u16(header + 8)) & 9) === 0 &&
-      u32(header + 20) === length &&
-      u32(local + 18) === length &&
-      u32(local + 22) === length &&
-      nameAt(local + 30, u16(local + 26)) === "manifest.json",
-  );
-  const data = bytes.subarray(start, stop);
-  requireBundle(
-    checksum(data) === u32(header + 16) && u32(local + 14) === u32(header + 16),
-  );
+  function stored(entry: number, name: string) {
+    const local = u32(entry + 42);
+    const length = u32(entry + 24);
+    const start = local + 30 + u16(local + 26) + u16(local + 28);
+    const stop = start + length;
+    requireBundle(
+      u32(local) === 0x04034b50 &&
+        stop <= directory &&
+        !u16(entry + 10) &&
+        !u16(local + 8) &&
+        ((u16(local + 6) | u16(entry + 8)) & 9) === 0 &&
+        u32(entry + 20) === length &&
+        u32(local + 18) === length &&
+        u32(local + 22) === length &&
+        nameAt(local + 30, u16(local + 26)) === name,
+    );
+    const data = bytes.subarray(start, stop);
+    requireBundle(
+      checksum(data) === u32(entry + 16) && u32(local + 14) === u32(entry + 16),
+    );
+    return { local, start, stop, data };
+  }
+  const { local, start, stop, data } = stored(header, "manifest.json");
   const manifest = decoder.decode(data);
   const record = JSON.parse(manifest);
   const info = documentInfo.parse(record.document);
@@ -189,5 +193,40 @@ export function bundle(bytes: Uint8Array) {
   function equivalent(other: string) {
     return comparable(manifest) === comparable(other);
   }
-  return { id: field[1], info, embedded, manifest, rename, equivalent };
+  // Read only the composite belonging to this saved revision. Never use a
+  // layer, a placed asset or the editor's current canvas as a substitute.
+  function preview() {
+    requireBundle(record.format_version === 1);
+    for (const name of ["composite/preview.png", "thumb.png"]) {
+      const matches = entries.filter(
+        (entry) => nameAt(entry + 46, u16(entry + 28)) === name,
+      );
+      const [entry] = matches;
+      if (entry === undefined) continue;
+      requireBundle(matches.length === 1);
+      const image = stored(entry, name).data;
+      const png = new DataView(image.buffer, image.byteOffset, image.length);
+      requireBundle(
+        image.length >= 45 &&
+          png.getUint32(0) === 0x89504e47 &&
+          png.getUint32(4) === 0x0d0a1a0a &&
+          png.getUint32(8) === 13 &&
+          png.getUint32(12) === 0x49484452 &&
+          png.getUint32(16) > 0 &&
+          png.getUint32(20) > 0 &&
+          png.getUint32(image.length - 8) === 0x49454e44,
+      );
+      return image;
+    }
+    throw new Error("The document has no saved preview.");
+  }
+  return {
+    id: field[1],
+    info,
+    embedded,
+    manifest,
+    rename,
+    equivalent,
+    preview,
+  };
 }

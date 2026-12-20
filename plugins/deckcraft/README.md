@@ -1,6 +1,6 @@
 # DeckCraft for Work System
 
-[ArtCraft](https://github.com/storytold/artcraft) is a suite of creative applications. Its presentation editor, [DeckCraft](https://github.com/storytold/deckcraft), brings slide design, speaker notes, reviews and presentation playback to project files. Work System plugin **0.3.0** bundles the [upstream 0.20.0 web engine](https://github.com/storytold/deckcraft/releases/tag/v0.20.0). The editor runs locally in the plugin sandbox with WebAssembly and WebGPU or WebGL 2.
+[ArtCraft](https://github.com/storytold/artcraft) is a suite of creative applications. Its presentation editor, [DeckCraft](https://github.com/storytold/deckcraft), brings slide design, speaker notes, reviews and presentation playback to project files. Work System plugin **0.3.1** adapts the [upstream 0.20.0 web engine](https://github.com/storytold/deckcraft/releases/tag/v0.20.0). The editor runs locally in the plugin sandbox with WebAssembly and WebGPU or WebGL 2.
 
 ## Install
 
@@ -20,7 +20,12 @@ Export, linked media and preferences use the Work System file workspace.
 | `.ppt`, `.pot`, `.pps` | Read-only PowerPoint 97–2003 import |
 | `.txt`, `.md`, `.rtf` | Read-only slides derived from an outline |
 
-Edit slide masters, layouts, text, shapes, tables and charts in the ribbon. Add notes, transitions and animations, then press **F5** to present. Preview opens in Reading View. Select slides or objects and use **Shift+Cmd+M** or **Shift+Ctrl+M** to discuss them in Work System. The Review tab manages comments embedded in the presentation.
+Use **New slide**, **Insert** and **Present** in the file header. On narrow screens, look in **⋮** for actions that no longer fit. **Present** starts on the selected slide. **F5** starts the configured show. **Slide show → Record** rehearses slide timings. Camera and narration recording are unavailable in the web engine. **Open in** controls tabs and split views.
+
+- Select a shape to edit its dimensions in points, position, fill, outline, text and stacking order. On smaller screens choose **Format** beside the selected object. When the opening slide has one visible, unlocked object outside its placeholders, DeckCraft selects it automatically.
+- Choose **⋮ → Tools → Slide → Editing tools…** for the original editing groups. Use the group name to switch to drawing, tables, charts, playback or master controls as the selection permits. Right-click a supported command to add it to **Favorites** for this session. **New from template…** creates a separate DeckCraft file.
+- The slide counter opens thumbnails for navigation and reordering. Type in **Add speaker notes** or use the notes icon to expand the editor. Reading view and zoom are at the right end of the footer. An attachment preview shows the actual slide pages without notes or editing controls.
+- Use **Shift+Cmd+M** or **Shift+Ctrl+M** to discuss selected objects in Work System. **Tools → Review → Presentation comments** opens comments embedded in the deck.
 
 Work System owns the source path, automatic saving and conflict resolution. It saves to the linked file with a revision check. Only the original format can be written back. When DeckCraft reports a recovered deck with no original path, the recovered slides stay read-only. Use a separate output to keep them.
 
@@ -28,24 +33,23 @@ The editor and Preview load Inter Regular and Nanum Gothic Regular offline. This
 
 ## Export and print
 
-- Select an **Export format** above the canvas and choose **Export**. Options include PowerPoint, DeckCraft, PDF, a PNG of the current slide, animated GIF and text or RTF outlines. **More options…** opens DeckCraft's own export dialog for all-slide PNG or JPEG output, transparency, GIF timing and PDF options. All-slide image export hands off each numbered image separately.
-- **File → Save As** also hands the copy to Work System. The original stays linked even when the output uses another format or you cancel the destination dialog. The destination dialog controls whether a copy is created. The engine's internal file label may follow the chosen copy format.
-- **File → Print** produces a PDF for printing. **File → Export** offers PDF handouts. GIF output advances through slides without animating transitions or builds.
-- Choose **Print…** or press **⌘P** to print the current presentation as slides. Use **New tab** for a second view or **Split right** to compare views in Work System.
+- **⋮ → Save a copy** copies the source in its original format. **⋮ → Export** creates a separate file. Choose PowerPoint, DeckCraft, PDF, PDF handouts, a PNG of the current slide, all slides as PNG or JPEG, an animated GIF or a text or RTF outline. The image series sends each numbered file separately.
+- **More options…** opens native controls for notes pages, handouts, hidden slides, PNG transparency and GIF timing. GIF export advances through slides without animating transitions or builds. **Shift+Cmd+S** or **Shift+Ctrl+S** opens Save As. The original project file remains linked after a separate output or cancellation.
+- **⋮ → Print…** or **Cmd+P** / **Ctrl+P** sends a slide PDF to the host print panel. Use **Tools → Print options…** for ranges, handouts, paper settings and notes pages.
 
 ## Project media and view settings
 
-**Project media** lets you insert a copy of an image, audio clip or video from the current project. For a deck with a missing external reference, save first, then choose the **Reconnect** entry and use **Choose file…** to select the matching project file in Work System. Reconnecting reloads the deck and resets undo history. The host scopes the local mapping to the workspace member, installed release and linked file on this device. **Forget connection** removes the saved mapping.
+**⋮ → Tools → Project media** lets you insert a copy of an image, audio clip or video from the current project. For a deck with a missing external reference, save first, then choose the **Reconnect** entry and use **Choose file…** to select the matching project file in Work System. Reconnecting reloads the deck and resets undo history. The host scopes the local mapping to the workspace member, installed release and linked file on this device. **Forget connection** removes the saved mapping.
 
 On open, DeckCraft asks Work System to reauthorize saved selections and return fresh bytes. It checks the project list for accessible relative paths. A connection can require a new selection after an upgrade. The plugin never fetches an external URL or opens an arbitrary device path. A missing or inaccessible project file leaves its reference unresolved. Rendered slides and exported copies can include the resolved content. On source saves DeckCraft removes temporary media bytes and keeps the original links. No media bytes are stored in preferences.
 
-Work System remembers supported view settings across editor sessions, including the ribbon, notes pane, ruler, gridlines, smart guides, grayscale, presenter and cursor options, view and zoom. The host controls the light or dark theme. Preview does not persist preferences.
+Work System remembers supported view settings across editor sessions, including the notes pane, ruler, gridlines, smart guides, grayscale, presenter and cursor options, view and zoom. The host controls the light or dark theme. Preview does not persist preferences.
 
 ## Verification and limits
 
-Use Node and pnpm as described in the [repository build guide](../../CONTRIBUTING.md#test-your-plugin). From this folder run `pnpm run check`, `pnpm run build` and `pnpm run pack`. The ZIP is written to `build/deckcraft.zip`. The build verifies the SHA-256 digests of the web archive, both document fonts and their license notices. Tests cover file identity, exports, comment locations, access changes, media and preference boundaries. The small synthetic fixtures are excluded from the ZIP.
+Use Node and pnpm as described in the [repository build guide](../../CONTRIBUTING.md#test-your-plugin). The [engine build guide](../craft-kit/engine-build.md) explains the pinned source and local patch. From this folder run `pnpm run check`, `pnpm run build` and `pnpm run pack`. The ZIP is written to `build/deckcraft.zip`. The build verifies the SHA-256 digests of the web archive, both document fonts and their license notices. Tests cover file identity, exports, comment locations, access changes, media and preference boundaries. The small synthetic fixtures are excluded from the ZIP.
 
-- The screen saves one linked source at a time. Close additional engine documents before saving. Macro-enabled, encrypted and OpenDocument presentations are unsupported. Legacy and complex Office content can differ from the original.
+- The screen saves one linked source at a time. Use **Open in** to compare files. Macro-enabled, encrypted and OpenDocument presentations are unsupported. Legacy and complex Office content can differ from the original.
 - Project media uses the web editor's image, audio and video formats. Codec support varies. Automatic resolution considers up to 100 references, 128 MiB per file and 192 MiB total. It skips pre-embedded data, previews and historical revisions. Refreshing a link requires reopening the file or reconnecting the media.
 - The optional [Agent skill](skills/deckcraft/SKILL.md) uses the matching headless CLI for scripted creation, inspection, rendering and editing. It checks the platform release digest before installation and needs GitHub access on first use.
 

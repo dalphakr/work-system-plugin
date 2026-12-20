@@ -5,7 +5,8 @@ import type {
   Json,
 } from "@work-system/craft-plugin-kit/types";
 import { z } from "zod";
-import { printPhoto } from "./output.ts";
+import { renderPhoto } from "./output.ts";
+import { previewPhoto } from "./preview.ts";
 import { choosePhoto, type PhotoHost } from "./project-photos.ts";
 import { presets, sidecar } from "./recipes.ts";
 import {
@@ -123,6 +124,74 @@ export const lightcraft: CraftAdapter = {
   formats,
   emptyTitle: "No photos or presets yet",
   query: () => "?store=memory&workers=0",
+  async preview({ name, bytes, signal, engine }) {
+    signal.throwIfAborted();
+    const type = name.split(".").at(-1)?.toLowerCase();
+    if (!type || !Object.hasOwn(formats, type) || !bytes.length)
+      throw new Error("No LightCraft preview is available for this file.");
+    // Direct originals never load a catalog, preferences or project links.
+    if (
+      type === "png" &&
+      bytes[0] === 0x89 &&
+      bytes[1] === 0x50 &&
+      bytes[2] === 0x4e &&
+      bytes[3] === 0x47
+    )
+      return bytes;
+    if (
+      (type === "jpg" || type === "jpeg") &&
+      bytes[0] === 0xff &&
+      bytes[1] === 0xd8 &&
+      bytes[2] === 0xff
+    )
+      return bytes;
+    if (["gif", "bmp", "webp"].includes(type)) {
+      const image = new Image();
+      image.alt = name;
+      image.style.cssText =
+        "display:block;width:100%;height:100%;object-fit:contain";
+      const url = URL.createObjectURL(
+        new Blob([bytes], { type: `image/${type}` }),
+      );
+      const abort = () => image.removeAttribute("src");
+      signal.addEventListener("abort", abort, { once: true });
+      try {
+        image.src = url;
+        await image.decode();
+        signal.throwIfAborted();
+        return image;
+      } catch {
+        signal.throwIfAborted();
+        throw new Error("No LightCraft preview is available for this image.");
+      } finally {
+        signal.removeEventListener("abort", abort);
+        URL.revokeObjectURL(url);
+      }
+    }
+    // Render only the imported original or the first look applied to its
+    // generated reference. Never export the library's arbitrary selection.
+    const page = await engine();
+    signal.throwIfAborted();
+    const opened = session;
+    const id = opened?.id;
+    if (
+      id === undefined ||
+      !opened.preview ||
+      opened.page !== page ||
+      opened.name !== name ||
+      opened.index !== 0 ||
+      (await selection(page)).selection.active !== id
+    )
+      throw new Error("The LightCraft preview is unavailable.");
+    signal.throwIfAborted();
+    const result = await renderPhoto(page, id, true);
+    signal.throwIfAborted();
+    if (opened !== session || opened.id !== id)
+      throw new Error("The LightCraft preview changed.");
+    return opened.recipes || opened.photo?.previewOnly
+      ? previewPhoto(result, opened.recipes?.items, signal)
+      : result;
+  },
   localEdits(name) {
     return (
       !!window.workSystemCraft?.remember &&
@@ -137,7 +206,7 @@ export const lightcraft: CraftAdapter = {
     host = connection;
   },
   async ready(page, { preview }) {
-    const connection = host;
+    const connection = preview ? undefined : host;
     session = new LightSession(
       page,
       preview,
@@ -182,7 +251,7 @@ export const lightcraft: CraftAdapter = {
       throw new Error("Select a photo to print.");
     if (photo.previewOnly)
       throw new Error("The full-resolution photo is unavailable.");
-    const bytes = await printPhoto(page, photo.id);
+    const bytes = await renderPhoto(page, photo.id);
     return doc === session.document ? bytes : undefined;
   },
   async save() {

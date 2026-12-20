@@ -3,6 +3,7 @@ import type {
   CraftPage,
 } from "@work-system/craft-plugin-kit/types";
 import { z } from "zod";
+import type { FileAction } from "../craft-kit/menu.ts";
 import { jobFormat, jobScale, parseJob } from "./background.ts";
 import {
   digest,
@@ -124,7 +125,7 @@ async function choices(
   }
   if (!movies.length)
     throw new Error(
-      "Use File → Import or Link Media to choose an original project video first.",
+      "Use Import or Relink media to choose an original project video first.",
     );
   const state = z
     .object({ project_selection: z.array(id) })
@@ -193,7 +194,7 @@ export async function prepareJob(
       .original(row.path, ref.path)
       .catch(() => {
         throw new Error(
-          "An original changed or is unavailable. Reopen the project and check Link Media.",
+          "An original changed or is unavailable. Reopen the project and check Relink media.",
         );
       });
     // Deliberately strip File metadata. No host URI, cached grant or token
@@ -258,179 +259,186 @@ function select(
   return el;
 }
 
-export function addQueueControls(
-  row: HTMLElement,
-  page: CraftPage,
-  current: Current,
-) {
+export function queueActions(page: CraftPage, current: Current): FileAction[] {
   const host = window.workSystemCraft;
-  if (!host?.background) return;
+  if (!host?.background) return [];
   const panel = document.createElement("dialog");
   panel.id = "filmcraft-job";
   panel.setAttribute("aria-labelledby", "filmcraft-job-title");
-  row.append(panel);
+  document.body.append(panel);
   let submitting = false;
-  let trigger: HTMLButtonElement | undefined;
+  let preparing = false;
   panel.addEventListener("cancel", (event) => {
     if (submitting) event.preventDefault();
   });
-  panel.addEventListener("close", () => trigger?.focus());
   panel.addEventListener("keydown", (e) => e.stopPropagation());
-  for (const task of ["render", "proxy"] as const) {
-    const action = button(
-      task === "render" ? "Background render" : "Create proxy",
-    );
-    action.setAttribute("aria-haspopup", "dialog");
-    row.insertBefore(action, panel);
-    action.onclick = async () => {
-      const source = current();
-      if (submitting) return;
-      if (!ready(source))
-        return notice("Wait for the current export or import to finish.");
-      trigger = action;
-      try {
-        const [list, canEncode] = await Promise.all([
-          choices(page, source, task),
-          orderedAvc(),
-        ]);
-        if (current() !== source || panel.open) return;
-        panel.replaceChildren();
-        const title = document.createElement("h2");
-        title.id = "filmcraft-job-title";
-        title.textContent =
-          task === "proxy" ? "Create proxy" : "Background render";
-        panel.append(title);
-        const target = select(
-          panel,
-          task === "proxy" ? "Original video" : "Active sequence",
-          list.items.map((c) => [String(c.item), c.label]),
-          String(list.selected),
-        );
-        target.disabled = task === "render";
-        const pref = `filmcraft-${task}`;
-        const format = select(
-          panel,
-          "Format",
-          canEncode
-            ? [
-                ["mp4", "MP4 · H.264 and AAC"],
-                ["mov", "MOV · Motion JPEG and PCM"],
-              ]
-            : [["mov", "MOV · Motion JPEG and PCM"]],
-          canEncode
-            ? (host.preferences.getItem(`${pref}-format`) ?? "mp4")
-            : "mov",
-        );
-        const sizes: [string, string][] = [
-          ["0.5", "Half"],
-          ["0.25", "Quarter"],
-        ];
-        if (task === "render") sizes.unshift(["1", "Full"]);
-        const scale = select(
-          panel,
-          "Frame size",
-          sizes,
-          host.preferences.getItem(`${pref}-scale`) ?? undefined,
-        );
-        const output = document.createElement("label");
-        const input = document.createElement("input");
-        input.type = "text";
-        input.autocomplete = "off";
-        input.maxLength = 251;
-        input.setAttribute("aria-label", "Output name");
-        const suffix = document.createElement("span");
-        suffix.setAttribute("aria-hidden", "true");
-        const filename = document.createElement("span");
-        filename.append(input, suffix);
-        output.append("Output name", filename);
-        const detail = document.createElement("p");
-        detail.textContent =
-          task === "proxy"
-            ? "The proxy uses the whole original. Once queued, you can close this tab. Attach the result with Clip → Proxy → Attach Proxies."
-            : "Work System renders the saved sequence from original media. You can close the tab once the job is queued.";
-        if (!canEncode)
-          detail.textContent +=
-            " MOV is selected because this browser couldn’t verify H.264 frame order.";
-        const status = document.createElement("output");
-        const actions = document.createElement("div");
-        const cancel = button("Cancel");
-        const start = button(task === "proxy" ? "Queue proxy" : "Queue render");
-        actions.append(cancel, start);
-        panel.append(output, detail, status, actions);
-        const selected = () => list.items[target.selectedIndex];
-        const suggest = () => {
-          const value = outputName(
-            selected()?.name ?? source.name,
-            jobFormat.parse(format.value),
-            task,
+  return (["proxy", "render"] as const).map(
+    (task): FileAction => ({
+      id: task === "render" ? "background-render" : "create-proxy",
+      label: task === "render" ? "Background render" : "Create proxy",
+      placement: "toolbar",
+      icon: task === "render" ? "play" : "video",
+      run: async () => {
+        const source = current();
+        if (preparing || submitting || panel.open) return;
+        if (!ready(source))
+          return notice("Wait for the current export or import to finish.");
+        preparing = true;
+        try {
+          const [list, canEncode] = await Promise.all([
+            choices(page, source, task),
+            orderedAvc(),
+          ]);
+          if (current() !== source || !ready(source) || panel.open) return;
+          panel.replaceChildren();
+          const title = document.createElement("h2");
+          title.id = "filmcraft-job-title";
+          title.textContent =
+            task === "proxy" ? "Create proxy" : "Background render";
+          panel.append(title);
+          const target = select(
+            panel,
+            task === "proxy" ? "Original video" : "Active sequence",
+            list.items.map((c) => [String(c.item), c.label]),
+            String(list.selected),
           );
-          input.value = value.slice(0, value.lastIndexOf("."));
-        };
-        target.onchange = suggest;
-        format.onchange = () => {
-          suffix.textContent = `.${format.value}`;
-        };
-        suggest();
-        suffix.textContent = `.${format.value}`;
-        cancel.onclick = () => panel.close();
-        start.onclick = async () => {
-          const choice = selected();
-          if (!choice || submitting) return;
-          submitting = true;
-          delete status.dataset.error;
-          for (const el of [start, cancel, format, scale, target, input])
-            el.disabled = true;
-          const valid = () =>
-            panel.open && current() === source && ready(source);
-          try {
-            const setup = {
+          target.disabled = task === "render";
+          const pref = `filmcraft-${task}`;
+          const format = select(
+            panel,
+            "Format",
+            canEncode
+              ? [
+                  ["mp4", "MP4 · H.264 and AAC"],
+                  ["mov", "MOV · Motion JPEG and PCM"],
+                ]
+              : [["mov", "MOV · Motion JPEG and PCM"]],
+            canEncode
+              ? (host.preferences.getItem(`${pref}-format`) ?? "mp4")
+              : "mov",
+          );
+          const sizes: [string, string][] = [
+            ["0.5", "Half"],
+            ["0.25", "Quarter"],
+          ];
+          if (task === "render") sizes.unshift(["1", "Full"]);
+          const scale = select(
+            panel,
+            "Frame size",
+            sizes,
+            host.preferences.getItem(`${pref}-scale`) ?? undefined,
+          );
+          const output = document.createElement("label");
+          const input = document.createElement("input");
+          input.type = "text";
+          input.autocomplete = "off";
+          input.maxLength = 251;
+          input.setAttribute("aria-label", "Output name");
+          const suffix = document.createElement("span");
+          suffix.setAttribute("aria-hidden", "true");
+          const filename = document.createElement("span");
+          filename.append(input, suffix);
+          output.append("Output name", filename);
+          const detail = document.createElement("p");
+          detail.textContent =
+            task === "proxy"
+              ? "The proxy uses the whole original. Once queued, you can close this tab. Attach the result with Clip → Proxy → Attach Proxies."
+              : "Work System renders the saved sequence from original media. You can close the tab once the job is queued.";
+          if (!canEncode)
+            detail.textContent +=
+              " MOV is selected because this browser couldn’t verify H.264 frame order.";
+          const status = document.createElement("output");
+          const actions = document.createElement("div");
+          const cancel = button("Cancel");
+          const start = button(
+            task === "proxy" ? "Queue proxy" : "Queue render",
+          );
+          actions.append(cancel, start);
+          panel.append(output, detail, status, actions);
+          const selected = () => list.items[target.selectedIndex];
+          const suggest = () => {
+            const value = outputName(
+              selected()?.name ?? source.name,
+              jobFormat.parse(format.value),
               task,
-              item: choice.item,
-              path: choice.path,
-              output: jobName(input.value, jobFormat.parse(format.value)),
-              scale: jobScale.parse(Number(scale.value)),
-              format: jobFormat.parse(format.value),
-            };
-            const payload = await prepareJob(
-              page,
-              source,
-              setup,
-              valid,
-              (message) => {
-                status.textContent = message;
-              },
             );
-            if (!valid()) throw new Error(changed);
-            status.textContent = "Waiting for Work System…";
-            const accepted = await host.background(setup.output, task, payload);
-            if (accepted) {
-              host.preferences.setItem(`${pref}-scale`, scale.value);
-              host.preferences.setItem(`${pref}-format`, format.value);
-              notice(
-                task === "proxy"
-                  ? "Proxy queued in Work System."
-                  : "Render queued in Work System.",
+            input.value = value.slice(0, value.lastIndexOf("."));
+          };
+          target.onchange = suggest;
+          format.onchange = () => {
+            suffix.textContent = `.${format.value}`;
+          };
+          suggest();
+          suffix.textContent = `.${format.value}`;
+          cancel.onclick = () => panel.close();
+          start.onclick = async () => {
+            const choice = selected();
+            if (!choice || submitting) return;
+            submitting = true;
+            delete status.dataset.error;
+            for (const el of [start, cancel, format, scale, target, input])
+              el.disabled = true;
+            const valid = () =>
+              panel.open && current() === source && ready(source);
+            try {
+              const setup = {
+                task,
+                item: choice.item,
+                path: choice.path,
+                output: jobName(input.value, jobFormat.parse(format.value)),
+                scale: jobScale.parse(Number(scale.value)),
+                format: jobFormat.parse(format.value),
+              };
+              const payload = await prepareJob(
+                page,
+                source,
+                setup,
+                valid,
+                (message) => {
+                  status.textContent = message;
+                },
               );
+              if (!valid()) throw new Error(changed);
+              status.textContent = "Waiting for Work System…";
+              const accepted = await host.background(
+                setup.output,
+                task,
+                payload,
+              );
+              if (accepted) {
+                host.preferences.setItem(`${pref}-scale`, scale.value);
+                host.preferences.setItem(`${pref}-format`, format.value);
+                notice(
+                  task === "proxy"
+                    ? "Proxy queued in Work System."
+                    : "Render queued in Work System.",
+                );
+              }
+              panel.close();
+            } catch (error) {
+              status.dataset.error = "";
+              status.textContent =
+                error instanceof Error
+                  ? error.message
+                  : "Couldn’t prepare the job.";
+              status.scrollIntoView({ block: "nearest" });
+            } finally {
+              submitting = false;
+              for (const el of [start, cancel, format, scale, input])
+                el.disabled = false;
+              target.disabled = task === "render";
             }
-            panel.close();
-          } catch (error) {
-            status.dataset.error = "";
-            status.textContent =
-              error instanceof Error
-                ? error.message
-                : "Couldn’t prepare the job.";
-            status.scrollIntoView({ block: "nearest" });
-          } finally {
-            submitting = false;
-            for (const el of [start, cancel, format, scale, input])
-              el.disabled = false;
-            target.disabled = task === "render";
-          }
-        };
-        panel.showModal();
-      } catch (e) {
-        notice(e instanceof Error ? e.message : "Couldn’t read the project.");
-      }
-    };
-  }
+          };
+          panel.showModal();
+        } catch (e) {
+          if (current() === source)
+            notice(
+              e instanceof Error ? e.message : "Couldn’t read the project.",
+            );
+        } finally {
+          preparing = false;
+        }
+      },
+    }),
+  );
 }

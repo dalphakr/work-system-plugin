@@ -110,6 +110,8 @@ export class Editor {
   private pressed = false;
   private composing = false;
   private pending = false;
+  private child = false;
+  private commandQueued = false;
   private sequence = 0;
 
   private generation = 0;
@@ -131,7 +133,10 @@ export class Editor {
     document.documentElement.classList.contains("dark"),
   );
 
-  constructor(private readonly canvas: HTMLCanvasElement) {
+  constructor(
+    private readonly canvas: HTMLCanvasElement,
+    private readonly native: typeof import("craft-native"),
+  ) {
     // rfd 0.17 presents a separate in-page picker on initial navigation.
     // Both paths receive only the linked File. Dismiss unrelated Open
     // requests, including those initiated by the application menu.
@@ -231,17 +236,14 @@ export class Editor {
       window.addEventListener(
         kind,
         (event) => {
-          // The project chooser and export dialog are host controls. Focus
-          // moving between them isn't an edit in the WebShell.
+          // Using the project chooser or host controls isn't an edit.
           if (
             !(
               this.pressed &&
               (kind === "pointerup" || kind === "pointercancel")
             ) &&
             event.target instanceof Element &&
-            event.target.closest(
-              ".photo-panel,.photo-tools,#craft-banners,#rfd-card",
-            )
+            event.target.closest(".photo-panel,#craft-banners,#rfd-card")
           )
             return;
           if (kind === "blur" && event.target !== window) return;
@@ -265,6 +267,56 @@ export class Editor {
       },
       true,
     );
+  }
+
+  bind() {
+    this.native.photo_bind((kind, value) => {
+      // The native frame must finish before a dialog, focus change or host
+      // update can reenter wasm. A reload invalidates the captured tools.
+      const tools = this.tools;
+      queueMicrotask(() => {
+        if (!tools || tools !== this.tools || this.opening || this.gated)
+          return;
+        if (kind === "enabled") tools.enabled(value);
+        if (kind === "activity") {
+          this.commandQueued = false;
+          this.activity();
+        }
+        if (kind === "child") {
+          this.child = value === "open";
+          tools.child(this.child);
+          this.activity();
+        }
+        if (kind === "replace" && this.native.photo_selection() === value)
+          tools.replace(value);
+      });
+    });
+  }
+
+  theme(dark: boolean) {
+    this.native.photo_theme(dark);
+  }
+
+  private command(id: string) {
+    if (
+      this.gated ||
+      this.opening ||
+      this.pressed ||
+      this.composing ||
+      this.placing ||
+      this.input ||
+      this.exporting ||
+      this.output ||
+      this.commandQueued ||
+      this.currentUri !== window.workSystemCraft?.resourceUri
+    )
+      throw new Error(
+        "Finish the current operation before running this command.",
+      );
+    this.canvas.focus({ preventScroll: true });
+    if (!this.native.photo_command(id))
+      throw new Error("This command is unavailable.");
+    this.commandQueued = true;
   }
 
   listen(
@@ -451,6 +503,7 @@ export class Editor {
     this.tools?.allowEditing(!this.gated);
     if (this.gated) {
       this.cancelPlacement();
+      this.commandQueued = false;
       this.delivered = undefined;
       clearTimeout(this.timer);
       this.pressed = this.pending = this.composing = false;
@@ -463,6 +516,10 @@ export class Editor {
     preview: boolean,
     host?: ProjectHost,
   ) {
+    if (preview) throw new Error("PhotoCraft previews do not use the editor.");
+    if (this.child) throw new Error("Return to the image before reopening it.");
+    this.commandQueued = false;
+    this.native.photo_access(false, "[]");
     this.tools?.dispose();
     this.tools = undefined;
     this.placing = this.delivered = undefined;
@@ -529,12 +586,7 @@ export class Editor {
         };
         // Remain locked until the kit reports the file's actual editability.
       }
-      if (
-        !preview &&
-        host &&
-        api &&
-        this.currentUri?.startsWith("ws-file://")
-      ) {
+      if (host && api && this.currentUri?.startsWith("ws-file://")) {
         this.tools = new FileTools(
           api,
           host,
@@ -542,17 +594,21 @@ export class Editor {
           () => this.source?.latest.embedded ?? [],
           {
             exportCopy: (format) => this.exportCopy(name, format),
-            place: (picked, replace) => this.place(picked, replace),
+            place: (picked, replace, target) =>
+              this.place(picked, replace, target),
+            command: (id) => this.command(id),
+            selection: () => this.native.photo_selection(),
+            access: (editable, sources) =>
+              this.native.photo_access(editable, sources),
             cancel: () => this.cancelPlacement(),
           },
         );
       }
+      // Fit to the actual pane, including small image bundles. The web
+      // layout is single-document from the first frame, even on reload.
+      this.fit();
+      await settle();
       this.currentName = name;
-      if (preview && number === 1) {
-        this.key("Tab", false);
-        await settle();
-        this.fit();
-      }
     } finally {
       this.opening = false;
     }
@@ -563,10 +619,12 @@ export class Editor {
     this.tools?.placement();
   }
 
-  private async place(picked: Picked, replace: boolean) {
+  private async place(picked: Picked, replace: boolean, target?: string) {
     const source = this.source;
     if (
       !source ||
+      this.child ||
+      this.commandQueued ||
       this.gated ||
       this.opening ||
       this.exporting ||
@@ -588,7 +646,10 @@ export class Editor {
       this.tools?.placement(picked.file.name);
       return;
     }
+    if (!target || this.native.photo_selection() !== target)
+      throw new Error("Select the original Smart Object and try again.");
     this.delivered = picked;
+    this.native.photo_replace(target);
     try {
       await this.pick(picked.file, true);
       this.activity();
@@ -597,6 +658,8 @@ export class Editor {
       throw new Error(
         "Select an embedded Smart Object before replacing its contents.",
       );
+    } finally {
+      this.native.photo_replace("");
     }
   }
 
@@ -615,6 +678,8 @@ export class Editor {
   async print(name: string) {
     const generation = this.generation;
     if (
+      this.child ||
+      this.commandQueued ||
       name !== this.currentName ||
       this.currentUri !== window.workSystemCraft?.resourceUri ||
       this.opening ||
@@ -658,6 +723,8 @@ export class Editor {
     if (
       !api ||
       !this.tools ||
+      this.child ||
+      this.commandQueued ||
       this.exporting ||
       this.placing ||
       this.input ||
@@ -700,8 +767,7 @@ export class Editor {
       this.opening
     )
       return;
-    if (await api.exportFile(filename, bytes))
-      api.preferences.setItem("photocraft.exportFormat", format);
+    await api.exportFile(filename, bytes);
   }
 
   private activity() {
@@ -723,7 +789,8 @@ export class Editor {
   private async check(source: Source) {
     await settle();
     if (this.gated || this.source !== source || this.opening) return;
-    if (this.composing || this.pressed) {
+    if (this.child || this.commandQueued || this.composing || this.pressed) {
+      if (this.child && this.unsaved()) this.dirty(true);
       this.pending = true;
       return;
     }
@@ -745,6 +812,7 @@ export class Editor {
         }
       }
       source.latest = capture;
+      this.tools?.syncSources();
       this.dirty(capture.manifest !== source.clean);
     } catch {
       this.failed = true;
@@ -756,6 +824,7 @@ export class Editor {
     if (this.checking) await this.checking;
     if (
       this.pending &&
+      !this.commandQueued &&
       !this.gated &&
       !this.exporting &&
       !this.pressed &&
@@ -776,6 +845,8 @@ export class Editor {
       token: String(this.sequence),
       undo: 0,
       busy:
+        this.child ||
+        this.commandQueued ||
         this.exporting ||
         this.pressed ||
         this.composing ||
@@ -786,7 +857,15 @@ export class Editor {
 
   async save() {
     const source = this.source;
-    if (!source || this.gated || this.opening || this.pressed || this.composing)
+    if (
+      !source ||
+      this.child ||
+      this.commandQueued ||
+      this.gated ||
+      this.opening ||
+      this.pressed ||
+      this.composing
+    )
       throw new Error("This document cannot be saved now.");
     if (this.failed) this.pending = true;
     await this.refresh();
@@ -809,7 +888,7 @@ export class Editor {
     this.key("z");
   }
   redo() {
-    this.key("z", true);
+    this.key("z", true, true);
   }
   dimensions() {
     return this.source?.latest.info.size ?? this.importedSize;
@@ -823,8 +902,7 @@ export class Editor {
   commands() {
     return shortcuts;
   }
-  // The kit binds these two methods on startup. The web release has no
-  // desktop command server. Only the browser services above are used.
+  // Header actions use the closed native dispatcher. No general command server.
   request(): never {
     throw new Error("PhotoCraft Web has no control server.");
   }

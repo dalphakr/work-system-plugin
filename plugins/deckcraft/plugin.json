@@ -1,6 +1,6 @@
 {
   "name": "deckcraft",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Edit and present DeckCraft and PowerPoint slides, connect project media and export slides as PDF or images.",
   "interface": {
     "displayName": "DeckCraft",

@@ -1,6 +1,6 @@
 {
   "name": "vectorcraft",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Edit VectorCraft drawings and inspect vector artwork, CAD files and images with the VectorCraft engine.",
   "interface": {
     "displayName": "VectorCraft",

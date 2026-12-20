@@ -1,10 +1,12 @@
 import "@work-system/craft-plugin-kit/style.css";
+import "./preview.css";
 import { startCraftFile } from "@work-system/craft-plugin-kit/file";
 import type { CraftPage } from "@work-system/craft-plugin-kit/types";
-import { buttonVariants } from "../../packages/ui/src/components/ui/button.tsx";
 import { fromBase64 } from "../craft-kit/bytes.ts";
+import { type FileAction, setFileActions } from "../craft-kit/menu.ts";
 import gothicA1 from "./fonts/GothicA1-Regular.ttf?inline";
-import { gridcraft } from "./gridcraft.ts";
+import { displayAccess, gridcraft } from "./gridcraft.ts";
+import { editingActions } from "./header.ts";
 import { gridPreferences } from "./preferences.ts";
 import { setPrintFont, withPrintFont } from "./print.ts";
 import {
@@ -24,8 +26,9 @@ declare global {
 
 setPrintFont(() => fromBase64(gothicA1.slice(gothicA1.indexOf(",") + 1)));
 
-const preference = "gridcraft.output";
 let project = false;
+let accessPage: CraftPage | undefined;
+let lastAccess: boolean | undefined;
 let tools: ReturnType<typeof workbookTools> | undefined;
 
 function workbookTools(page: CraftPage, name: string) {
@@ -38,43 +41,39 @@ function workbookTools(page: CraftPage, name: string) {
     !space?.exportFile
   )
     return;
-  const bar = document.createElement("div");
-  bar.className =
-    "flex flex-wrap items-center justify-end gap-2 border-b px-2 py-1";
-  bar.role = "group";
-  bar.ariaLabel = "Workbook actions";
-  // Native controls own their keys. Leave shell shortcuts to Work System.
-  for (const event of ["keydown", "keyup"] as const)
-    bar.addEventListener(event, (key) => {
-      if (!key.metaKey && !key.ctrlKey) key.stopPropagation();
-    });
-
-  const format = document.createElement("select");
-  format.ariaLabel = "Export format";
-  format.className =
-    "h-6 min-w-0 max-w-full rounded-md border bg-background px-2 text-xs focus-visible:ring-3 focus-visible:ring-ring";
-  for (const [value, text] of Object.entries(outputs))
-    format.add(new Option(text, value));
-  format.value = outputType(space.preferences?.getItem(preference));
-  format.onchange = () => space.preferences?.setItem(preference, format.value);
-  const send = document.createElement("button");
-  send.textContent = "Export";
-  send.className = buttonVariants({ variant: "outline", size: "xs" });
-  const picture = document.createElement("button");
-  picture.textContent = "Insert project picture";
-  picture.className = buttonVariants({ variant: "ghost", size: "xs" });
   const picker = window.openai;
-  if (picker?.selectFiles && /\.xl[st][xm]$/i.test(name)) bar.append(picture);
-  bar.append(format, send);
-  document.getElementById("craft-stage")?.before(bar);
-
   let locked = true;
   let pending = false;
+  let disposed = false;
   let generation = 0;
-  const current = () => bar.isConnected && space.resourceUri === uri;
+  let clear: (() => void) | undefined;
+  const current = () => !disposed && space.resourceUri === uri;
   function refresh() {
-    picture.hidden = locked;
-    send.disabled = format.disabled = picture.disabled = pending;
+    if (!current()) return;
+    const token = generation;
+    const writable = () => current() && !locked && generation === token;
+    const actions: FileAction[] = editingActions(
+      page,
+      writable,
+      pending,
+      run,
+      picker?.selectFiles && /\.xl[st][xm]$/i.test(name)
+        ? () => insertPicture(page, space, picker, writable)
+        : undefined,
+    );
+    const exports: FileAction[] = Object.entries(outputs).map(
+      ([id, label]) => ({
+        id: `export-${id}`,
+        group: "export",
+        icon: "download",
+        label,
+        disabled: pending,
+        run: () =>
+          run(() => exportWorkbook(page, space, name, outputType(id), current)),
+      }),
+    );
+    actions.push(...exports);
+    clear = setFileActions("gridcraft", actions);
   }
   async function run(action: () => Promise<unknown>) {
     if (pending || !current()) return;
@@ -94,27 +93,15 @@ function workbookTools(page: CraftPage, name: string) {
       refresh();
     }
   }
-  send.onclick = () =>
-    void run(() =>
-      exportWorkbook(page, space, name, outputType(format.value), current),
-    );
-  picture.onclick = () => {
-    if (!picker || locked) return;
-    const token = generation;
-    void run(() =>
-      insertPicture(
-        page,
-        space,
-        picker,
-        () => current() && !locked && token === generation,
-      ),
-    );
-  };
   refresh();
   return {
-    remove: () => bar.remove(),
+    remove() {
+      disposed = true;
+      clear?.();
+    },
     readOnly(active: boolean) {
-      if (active !== locked) generation++;
+      if (active === locked) return;
+      generation++;
       locked = active;
       refresh();
     },
@@ -131,7 +118,7 @@ startCraftFile({
     window.gridcraftPreferences = gridPreferences(
       project ? window.workSystemCraft?.preferences : undefined,
     );
-    // This guest owns one workspace instance. Both the Export button and
+    // This guest owns one workspace instance. Both Export commands and
     // GridCraft's native PDF save event end here, exactly once per file.
     const space = window.workSystemCraft;
     if (project && space?.exportFile) {
@@ -153,12 +140,29 @@ startCraftFile({
     return gridcraft.query(start);
   },
   async open(page, name, base64) {
+    accessPage = undefined;
+    lastAccess = undefined;
     tools?.remove();
     tools = undefined;
     await gridcraft.open(page, name, base64);
+    accessPage = page;
     tools = workbookTools(page, name);
   },
   readOnly(active) {
-    tools?.readOnly(active);
+    const page = accessPage;
+    if (!page || active === lastAccess) return;
+    lastAccess = active;
+    if (active) tools?.readOnly(true);
+    void displayAccess(page, active)
+      .then(() => {
+        if (accessPage === page && lastAccess === active)
+          tools?.readOnly(active);
+      })
+      .catch(() => {
+        if (accessPage !== page || lastAccess !== active) return;
+        lastAccess = undefined;
+        tools?.readOnly(true);
+        window.workSystemCraft?.notice("Couldn't update spreadsheet tools.");
+      });
   },
 });
