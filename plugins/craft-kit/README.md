@@ -26,7 +26,7 @@ Use `window.workSystemCraft` after host initialization. Its `resourceUri` tracks
 
 Use `exportFile(name, bytes)` for one independent output and check the returned boolean. An adapter with a detached document can implement `saveSeparate(page)`. Return `undefined` to save the linked original as usual. Return `true` or `false` for a separate save accepted or canceled by the host. Only explicit Save consults this hook. Autosave and blur must never ask for a destination.
 
-The kit offers **Save a copy** for the linked file. It flushes pending edits and reads back the stored bytes. **Print…** uses the adapter’s current document. **New tab** and **Split right** open additional Work System views. A job adapter can render a snapshot after the originating tab closes.
+The kit offers **Save a copy** for the linked file. It flushes pending edits and reads back the stored bytes. **Print…** uses the adapter’s current document. Work System manages tabs and panes through **⋮ → Open in**. A job adapter can render a snapshot after the originating tab closes.
 
 ## Local checks
 

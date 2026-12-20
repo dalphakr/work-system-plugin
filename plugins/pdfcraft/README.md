@@ -32,7 +32,7 @@ Export and Save As never grant access to a new project path. An engine progress 
 
 ## Printing and format support
 
-Choose **Print…** or press **⌘P** to print the latest saved PDF, including saved annotations. Use **New tab** for a second view or **Split right** to compare views in Work System. The web engine can make a new PDF from images. It cannot replace page images or provide Office and XFDF exports that require direct filesystem access.
+Choose **Print…** or press **⌘P** to print the latest saved PDF, including saved annotations. To compare views, open the Work System file menu (⋮) and choose **Open in → New tab** or **Open in → Split view**. The web engine can make a new PDF from images. It cannot replace page images or provide Office and XFDF exports that require direct filesystem access.
 
 Embedded images and attachments are part of the PDF. The web engine has no automatic external media relinking API. The plugin does not fetch arbitrary URLs or local paths named by a document. Browser OCR uses the bundled in-thread fallback and may be slow on large scans.
 

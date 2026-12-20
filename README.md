@@ -14,7 +14,7 @@ A community collection of installable plugins for [Work System](https://github.c
 
 **Manual installation** · On a compatible host, download the individual plugin ZIP from [Releases](https://github.com/dalphakr/work-system-plugin/releases/latest). Go to **Custom Apps → + → Add plugin… → Package**, select the unopened ZIP and review it. The GitHub source archives contain the repository. For an existing installation, open **Plugin details → Releases → Upload new version**, review the replacement and click **Update**.
 
-**Compatibility** · The in-app directory requires a Work System build with [directory support](https://github.com/dalphakr/work-system/pull/13). For project exports and linked media, use a host with [file workspace support](https://github.com/dalphakr/work-system/pull/14). For printing, additional views and background jobs, use a Work System build with [in-app file tools](https://github.com/dalphakr/work-system/pull/15). Work System 0.1.1677 predates the directory. Check each plugin’s README for operating system and graphics requirements. Updates are opt-in.
+**Compatibility** · The in-app directory requires a Work System build with [directory support](https://github.com/dalphakr/work-system/pull/13). For project exports and linked media, use a host with [file workspace support](https://github.com/dalphakr/work-system/pull/14). For printing and background jobs, use a Work System build with [in-app file tools](https://github.com/dalphakr/work-system/pull/15). Work System 0.1.1677 predates the directory. Check each plugin’s README for operating system and graphics requirements. Updates are opt-in.
 
 ## Plugin directory
 

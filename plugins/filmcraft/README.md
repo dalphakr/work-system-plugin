@@ -2,7 +2,7 @@
 
 FilmCraft is a nonlinear video editor from the [ArtCraft](https://getartcraft.com/) team. This community plugin runs the [FilmCraft 0.21.1](https://github.com/storytold/filmcraft/tree/v0.21.1) WebAssembly engine in Work System. Cut footage, mix audio, grade, edit captions and titles, and comment on a timeline in a `.fcproj` file. Version **0.3.0** adds background rendering and proxy creation. Both can finish after you close the editor tab.
 
-Use **New tab** to open another view or **Split right** to compare two views of the sequence in Work System.
+To compare two views of the sequence, use the Work System file menu (⋮) and choose **Open in → New tab** or **Open in → Split view**.
 
 ## Install and open
 

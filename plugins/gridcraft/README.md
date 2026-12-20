@@ -10,7 +10,7 @@ For manual installation, get [gridcraft.zip](https://github.com/dalphakr/work-sy
 
 Open GridCraft from Custom Apps to browse spreadsheets, or use **Open with → GridCraft** on a project file.
 
-Choose **Print…** or press **⌘P** to print all visible sheets with their page settings. Use **New tab** for a second view or **Split right** to compare views in Work System. **Save a copy** uses the saved project file in its current format.
+Choose **Print…** or press **⌘P** to print all visible sheets with their page settings. To compare views, open the Work System file menu (⋮) and choose **Open in → New tab** or **Open in → Split view**. **Save a copy** uses the saved project file in its current format.
 
 ![GridCraft editing a project workbook in Work System](docs/gridcraft.png)
 

@@ -45,7 +45,7 @@ Select layers to anchor a Work System comment to a page and up to 32 layers. Reo
 
 ## Printing and format support
 
-Choose **Print…** or press **⌘P** to print the active design page. Use **New tab** for a second view or **Split right** to compare views in Work System. The web engine does not support Sketch or Penpot conversion. PDF is an output format here.
+Choose **Print…** or press **⌘P** to print the active design page. To compare views, open the Work System file menu (⋮) and choose **Open in → New tab** or **Open in → Split view**. The web engine does not support Sketch or Penpot conversion. PDF is an output format here.
 
 The sandbox has no general file-system access, external plugin service, publishing, live collaboration or network library fetching. Project links refresh at the events above. There is no background file watcher. Use the Work System controls for copies and exports. FigCraft’s own internal Save As can request a change of document ownership that the host cannot confirm. An extra internal tab must be closed before saving the linked design.
 

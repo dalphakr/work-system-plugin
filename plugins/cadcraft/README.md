@@ -31,7 +31,7 @@ The web engine needs WebAssembly and WebGL in the Work System web view.
 
 **The Work System file stays connected after a Save As.** CADCraft then shows the copy's name and counts the drawing as saved, but the screen keeps the edits made before the copy as unsaved until it has written them to the original file. Until the screen next saves the original, CADCraft's own **Save** button writes to the copy's name and opens the Save dialog again. Work System Save and autosave always write the original. To edit the copy, open it from Work System. A file saved under the drawing's own name counts as a save of the drawing, so use another name for a copy. The Work System toolbar can also save a byte copy of the stored file where the host offers it.
 
-Use **Print…** in the Work System toolbar or press **⌘P** to send the drawing to the system print panel. The in-canvas PLOT command produces files. Choose **New tab** or **Split right** to compare Work System views of the drawing.
+Use **Print…** in the Work System toolbar or press **⌘P** to send the drawing to the system print panel. The in-canvas PLOT command produces files. To compare drawings, use **⋮ → Open in → New tab** or **Split view** in Work System.
 
 ## Fonts, external references and images
 

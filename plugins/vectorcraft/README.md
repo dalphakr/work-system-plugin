@@ -52,7 +52,7 @@ Select artwork before adding a Work System comment. An anchor stores up to 128 o
 
 ## Compare and print
 
-Choose **Print…** or press **⌘P** to print the drawing. Use **New tab** for a second view or **Split right** to compare views in Work System. The sandboxed drawing engine cannot access arbitrary local files.
+Choose **Print…** or press **⌘P** to print the drawing. To compare views, open the Work System file menu (⋮) and choose **Open in → New tab** or **Open in → Split view**. The sandboxed drawing engine cannot access arbitrary local files.
 
 ## Build and verification
 

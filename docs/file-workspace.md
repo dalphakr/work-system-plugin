@@ -8,6 +8,12 @@ Read `result.hostContext["work-system/context"]` from the `ui/initialize` respon
 
 The examples use `request(method, params)` for a JSON-RPC call over your existing host connection. Match responses by ID and source and handle rejection. The [minimal example](catalog.md#start-with-a-small-screen) shows the initialization exchange.
 
+## Choose what the user sees
+
+- In a File view, work on the document the host opened. Keep the file name, navigation, project permissions and collaboration actions in Work System. Use the editor surface for the content and tools specific to that document.
+- In a Preview, show the readable content of the attachment. Leave the file name, opening and download actions to the surrounding post. Skip editing tools, status bars, workspace navigation and permission prompts for linked files.
+- Keep annotations embedded in a document separate from the conversation attached to the project file. Saving a document should never publish a workspace comment.
+
 ## Save and export
 
 For an in-place save use the existing resource write flow with the current revision. Keep the draft until the host acknowledges the write. Handle a conflict before retrying.
@@ -51,7 +57,7 @@ When `printPdf` is available, send `work-system/files/print` with `{ file }`. Th
 
 ## Compare views
 
-When `fileViews` is available, send `work-system/files/view` from a user action. Use `{ target: "tab" }` to open a second view or `{ target: "split" }` to open the same file on the right. The host chooses the document and checks access independently in each view. Hide the split action when `splitRight` is false.
+Work System owns tab and pane placement. Open the file menu (⋮) and choose **Open in → New tab** or **Open in → Split view**. The host checks access separately for each view. A plugin should restore the current document and selection without adding another tab bar or window controls.
 
 ## Run a video job
 

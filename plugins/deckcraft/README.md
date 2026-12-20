@@ -31,7 +31,7 @@ The editor and Preview load Inter Regular and Nanum Gothic Regular offline. This
 - Select an **Export format** above the canvas and choose **Export**. Options include PowerPoint, DeckCraft, PDF, a PNG of the current slide, animated GIF and text or RTF outlines. **More options…** opens DeckCraft's own export dialog for all-slide PNG or JPEG output, transparency, GIF timing and PDF options. All-slide image export hands off each numbered image separately.
 - **File → Save As** also hands the copy to Work System. The original stays linked even when the output uses another format or you cancel the destination dialog. The destination dialog controls whether a copy is created. The engine's internal file label may follow the chosen copy format.
 - **File → Print** produces a PDF for printing. **File → Export** offers PDF handouts. GIF output advances through slides without animating transitions or builds.
-- Choose **Print…** or press **⌘P** to print the current presentation as slides. Use **New tab** for a second view or **Split right** to compare views in Work System.
+- Choose **Print…** or press **⌘P** to print the current presentation as slides. To compare views, open the Work System file menu (⋮) and choose **Open in → New tab** or **Open in → Split view**.
 
 ## Project media and view settings
 

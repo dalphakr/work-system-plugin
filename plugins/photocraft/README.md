@@ -46,7 +46,7 @@ Import fidelity depends on the upstream decoder, available fonts, document featu
 
 ## Host integration and limits
 
-- Choose **Print…** or press **⌘P** to print the full-size composite image. Use **New tab** for a second view or **Split right** to compare views in Work System.
+- Choose **Print…** or press **⌘P** to print the full-size composite image. To compare views, open the Work System file menu (⋮) and choose **Open in → New tab** or **Open in → Split view**.
 - The web editor embeds project images. A project reference tracks the source for refresh. The project reference never grants access to local paths.
 - Comments refer to the image or canvas dimensions. The web build exposes no exact selection-mask or active-layer API. Native Agent context includes canvas size, color mode, depth and up to 24 top-level layers.
 - The web engine treats browser downloads as unconfirmed, so its internal tab may retain an asterisk after Work System has acknowledged a write. Use the host’s save status.

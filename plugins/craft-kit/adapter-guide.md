@@ -32,7 +32,7 @@ Use `window.workSystemCraft.exportFile(name, bytes)` for exports, rendered frame
 
 Reopen selected assets with `projectFile(uri)`. A reference is usable only in the open project with current read access. Check the media identity, handle moved files and keep missing or revoked media offline. Editors that embed copies should say so in their README. Use `preferences` for device settings and `remember` for document state. Never store file payloads, private keys or access tokens there.
 
-Provide `print` for printable documents. Return PDF, PNG or JPEG bytes from the linked document without invoking the export dialog. The kit handles Print, New tab and Split right. For video work, provide `background` and pass a self-contained snapshot to `workSystemCraft.background`. See the [host contract](../../docs/file-workspace.md).
+Provide `print` for printable documents. Return PDF, PNG or JPEG bytes from the linked document without invoking the export dialog. The kit handles printing. Leave tab and pane placement to **⋮ → Open in** in Work System. For video work, provide `background` and pass a self-contained snapshot to `workSystemCraft.background`. See the [host contract](../../docs/file-workspace.md).
 
 ## 5. Prove the round trip
 

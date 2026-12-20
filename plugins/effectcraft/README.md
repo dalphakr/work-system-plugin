@@ -43,7 +43,7 @@ The MP4 presets use HEVC or AV1. The MOV presets use ProRes or uncompressed vide
 
 Set the playhead and select layers to anchor a comment to a composition, time and layer IDs. The Agent receives a bounded summary of the active composition, selected layers, work area and missing footage. [The included skill](skills/effectcraft/SKILL.md) describes the pinned CLI. Its first use requires a verified release download. Narrow screens use a compact workspace and Preview maximizes the composition viewer.
 
-Choose **Print…** or press **⌘P** to print the current composition frame. Use **New tab** for a second view or **Split right** to compare views in Work System. Inline previews, attachments and historical revisions do not grant additional media access.
+Choose **Print…** or press **⌘P** to print the current composition frame. To compare views, open the Work System file menu (⋮) and choose **Open in → New tab** or **Open in → Split view**. Inline previews, attachments and historical revisions do not grant additional media access.
 
 ## Build and verification
 

@@ -46,7 +46,7 @@ Check the **Embedded preview** indicator for camera files. Decoder support varie
 
 - Work System scopes each local library to the device, workspace, member, installed release and linked project file. Sort order, built-in favorites, selected import and cache preferences, XMP naming preferences and export format follow the member across files. Keep a shared recipe or export for changes you need on other devices or after a plugin upgrade.
 - Only project references chosen through the picker can reconnect. The host stores metadata and adjustments, without image bytes. Files dropped from outside the project, extra virtual copies, smart albums, empty albums, undo stacks and transient panel state stay in the session. The host allows 512 KiB per storage scope. Export before closing if a storage warning appears, including for masks with embedded segmentation data.
-- Choose **Print…** or press **⌘P** to print the selected photo with its adjustments. Use **New tab** for a second view or **Split right** to compare views in Work System. Select a full-resolution photo before printing. A preset alone has no printable image.
+- Choose **Print…** or press **⌘P** to print the selected photo with its adjustments. To compare views, open the Work System file menu (⋮) and choose **Open in → New tab** or **Open in → Split view**. Select a full-resolution photo before printing. A preset alone has no printable image.
 
 ## Verification and credits
 

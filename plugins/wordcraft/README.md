@@ -29,7 +29,7 @@ When inserting a picture, adding a font, attaching a template or choosing a reci
 
 The plugin remembers preferences and a small Normal template on this device for the current member and workspace. The embedded editor uses an isolated store. Device fonts and browser data are separate. [Nanum Gothic Regular](licenses/document-fonts.json) is included for Korean text in the editor and PDF exports.
 
-Choose **Print…** or press **⌘P** to print the linked document with its page layout. Use **New tab** for a second view or **Split right** to compare views in Work System.
+Choose **Print…** or press **⌘P** to print the linked document with its page layout. To compare views, open the Work System file menu (⋮) and choose **Open in → New tab** or **Open in → Split view**.
 
 ## Collaboration and development
 
