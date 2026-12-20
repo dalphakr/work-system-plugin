@@ -13,16 +13,6 @@ import { notice } from "./screen.ts";
 
 export type ProjectHost = Parameters<NonNullable<CraftAdapter["bindHost"]>>[0];
 
-const listedFile = z.object({
-  name: z.string().min(1),
-  path: z.string().min(1),
-  projectName: z.string(),
-  source: z.string().optional(),
-  kind: z.literal("file"),
-  resourceUri: z.string().startsWith("ws-file://"),
-});
-export type ListedFile = z.output<typeof listedFile>;
-const listed = z.object({ items: z.array(z.unknown()) });
 const read = z.object({
   contents: z.array(z.object({ uri: z.string(), blob: z.string().optional() })),
 });
@@ -49,36 +39,34 @@ export function asksForFonts(types: string[]) {
   return types.length > 0 && types.every((type) => fontTypes.has(type));
 }
 
-/** Project files of the types, as customFile.list gives them, in path order. */
-export async function projectFiles(host: ProjectHost, types: string[]) {
-  const lists = await Promise.all(
-    types.map(async (extension) => {
-      const result = listed.parse(
-        await host.request("work-system/command", {
-          name: "customFile.list",
-          input: { kind: "file", extension },
-        }),
-      );
-      return result.items.flatMap((item) => {
-        const file = listedFile.safeParse(item);
-        return file.success &&
-          file.data.path.toLowerCase().endsWith(`.${extension}`) &&
-          file.data.path.split("/").at(-1) === file.data.name
-          ? [file.data]
-          : [];
-      });
-    }),
-  );
-  const seen = new Set<string>();
-  return lists
-    .flat()
-    .filter((file) => !seen.has(file.resourceUri) && seen.add(file.resourceUri))
-    .sort(
-      (a, b) =>
-        a.projectName.localeCompare(b.projectName) ||
-        a.path.localeCompare(b.path),
+// customFile.list only covers types registered by the editor. Use the
+// host picker to explicitly authorize a picture, font or data source.
+const picks = z.array(
+  z.object({
+    fileId: z.string().startsWith("ws-file://"),
+    fileName: z.string().min(1).max(255),
+  }),
+);
+
+export function selectedFiles(
+  value: unknown,
+  types: string[],
+  multiple: boolean,
+) {
+  const entries = picks.parse(value);
+  if (!multiple && entries.length > 1) throw new Error("Choose a single file.");
+  if (
+    types.length &&
+    entries.some(
+      ({ fileName }) =>
+        !types.some((type) => fileName.toLowerCase().endsWith(`.${type}`)),
     )
-    .slice(0, 500);
+  )
+    throw new Error("Choose a file of a supported type.");
+  return entries.map(({ fileId, fileName }) => ({
+    uri: fileId,
+    name: fileName,
+  }));
 }
 
 function bytesOf(base64: string) {
@@ -111,21 +99,17 @@ export async function readProjectFile(
 
 const FONTS = "wordcraft.fonts";
 
-function fontLinks(): FontLink[] {
-  try {
-    const raw = globalThis.window?.workSystemCraft?.preferences?.getItem(FONTS);
-    const links = z.array(fontLink).safeParse(raw ? JSON.parse(raw) : []);
-    return links.success ? links.data : [];
-  } catch {
-    return [];
-  }
+async function fontLinks(): Promise<FontLink[]> {
+  const value = await window.workSystemCraft.recall(FONTS);
+  return z.array(fontLink).safeParse(value).data ?? [];
 }
 
-function keepFontLinks(links: FontLink[]) {
+async function keepFontLinks(links: FontLink[]) {
   try {
-    globalThis.window?.workSystemCraft?.preferences?.setItem(
+    hasProjectFonts = !!links.length;
+    await window.workSystemCraft.remember(
       FONTS,
-      JSON.stringify(links.slice(-40)),
+      links.length ? links.slice(-40) : null,
     );
   } catch {
     notice("WordCraft couldn't remember the fonts you added.");
@@ -138,8 +122,9 @@ function keepFontLinks(links: FontLink[]) {
  * lists as added, or that can't be read, is forgotten.
  */
 export async function restoreFonts(page: CraftPage) {
-  const links = fontLinks();
+  const links = await fontLinks();
   if (!links.length) return;
+  hasProjectFonts = true;
   const kept: FontLink[] = [];
   for (const link of links) {
     try {
@@ -156,11 +141,12 @@ export async function restoreFonts(page: CraftPage) {
         kept.push(link);
     }
   }
-  if (kept.length !== links.length) keepFontLinks(kept);
+  if (kept.length !== links.length) await keepFontLinks(kept);
 }
 
 /** Linked fonts WordCraft has listed as added in this visit. */
 const listedFonts = new Set<string>();
+let hasProjectFonts = false;
 const addedFonts = z.object({
   fonts: z.array(z.object({ file: z.string() }).passthrough()),
 });
@@ -190,7 +176,8 @@ export function addedFontStem(name: string) {
  * is still being read or added stays linked.
  */
 export async function forgetRemovedFonts(page: CraftPage) {
-  const links = fontLinks();
+  if (!hasProjectFonts) return;
+  const links = await fontLinks();
   if (!links.length) return;
   const added = addedFonts.safeParse(
     await page.execute("font.list", {}).catch(() => null),
@@ -204,7 +191,7 @@ export async function forgetRemovedFonts(page: CraftPage) {
   const kept = links.filter(
     (link) => listed(link) || !listedFonts.has(link.uri),
   );
-  if (kept.length !== links.length) keepFontLinks(kept);
+  if (kept.length !== links.length) await keepFontLinks(kept);
 }
 
 let host: ProjectHost | undefined;
@@ -243,103 +230,76 @@ function choose(input: HTMLInputElement, connection: ProjectHost) {
   kinds.textContent = types.length
     ? `Project files: ${types.map((type) => `.${type}`).join(" ")}`
     : "Project files";
-  const list = document.createElement("select");
-  list.ariaLabel = "Project file";
-  list.multiple = input.multiple;
-  list.size = 8;
-  list.disabled = true;
   const status = document.createElement("p");
   status.role = "status";
-  status.textContent = "Loading project files…";
+  status.hidden = true;
   const buttons = document.createElement("div");
   const browse = button("Browse this computer…");
   const cancel = button("Cancel");
-  const use = button(input.multiple ? "Use files" : "Use file");
-  use.disabled = true;
-  let items: ListedFile[] = [];
+  const project = button("Choose from project…");
   let given = false;
-
-  const chosen = () =>
-    Array.from(list.selectedOptions, (option) => items[option.index]).filter(
-      (item): item is ListedFile => !!item,
-    );
-  list.onchange = () => {
-    use.disabled = chosen().length === 0;
-  };
-  list.ondblclick = () => {
-    if (!use.disabled) use.click();
-  };
   cancel.onclick = () => dialog.close();
   browse.onclick = () => {
     given = true;
     dialog.close();
-    // The member's click lets the browser's own picker open.
     HTMLElement.prototype.click.call(input);
     if (fonts)
-      notice(
-        "Fonts from this computer last until you close the file. Add fonts from project files to keep them.",
-      );
+      notice("Fonts from this computer last until you close the file.");
   };
-  use.onclick = async () => {
-    const entries = chosen();
-    if (!entries.length) return;
-    list.disabled = use.disabled = browse.disabled = true;
-    status.textContent = "Reading…";
+  project.onclick = async () => {
+    const picker = (
+      window as Window & { openai?: { selectFiles(): Promise<unknown> } }
+    ).openai;
+    if (!picker?.selectFiles) {
+      status.textContent =
+        "This host cannot pick project files. Browse this computer instead.";
+      status.hidden = false;
+      return;
+    }
+    browse.disabled = project.disabled = true;
+    status.hidden = true;
     try {
-      const files = await Promise.all(
-        entries.map((entry) =>
-          readProjectFile(entry.resourceUri, entry.name, connection),
-        ),
+      const entries = selectedFiles(
+        await picker.selectFiles(),
+        types,
+        input.multiple,
       );
+      if (!dialog.open || !entries.length) return;
+      status.textContent = "Reading…";
+      status.hidden = false;
+      const files = await Promise.all(
+        entries.map(({ uri, name }) => readProjectFile(uri, name, connection)),
+      );
+      if (!dialog.open) return;
+      if (fonts) {
+        const links = (await fontLinks()).filter(
+          (link) => !entries.some(({ uri }) => uri === link.uri),
+        );
+        if (!dialog.open) return;
+        await keepFontLinks([...links, ...entries]);
+      }
       if (!dialog.open) return;
       given = true;
       dialog.close();
       give(input, files);
-      if (fonts) {
-        const links = fontLinks().filter(
-          (link) => !entries.some((entry) => entry.resourceUri === link.uri),
-        );
-        keepFontLinks([
-          ...links,
-          ...entries.map((entry) => ({
-            uri: entry.resourceUri,
-            name: entry.name,
-          })),
-        ]);
-      }
-    } catch {
+    } catch (error) {
       status.textContent =
-        "Couldn't read that file. Check your access or choose another file.";
-      list.disabled = browse.disabled = false;
-      use.disabled = chosen().length === 0;
+        error instanceof Error && error.message.startsWith("Choose a ")
+          ? error.message
+          : "Couldn’t read the file. Check your access or choose another file.";
+      status.hidden = false;
+    } finally {
+      browse.disabled = project.disabled = false;
     }
   };
   dialog.onclose = () => {
     dialog.remove();
-    // WordCraft waits for its picker to answer: a cancel lets it ask again.
     if (!given) input.dispatchEvent(new Event("cancel"));
   };
-  buttons.append(browse, cancel, use);
-  dialog.append(heading, kinds, list, status, buttons);
+  buttons.append(browse, cancel, project);
+  dialog.append(heading, kinds, status, buttons);
   document.body.append(dialog);
   dialog.showModal();
-
-  projectFiles(connection, types)
-    .then((files) => {
-      if (!dialog.open) return;
-      items = files;
-      for (const file of files)
-        list.add(new Option(`${file.projectName} · ${file.path}`));
-      list.disabled = !files.length;
-      status.textContent = files.length
-        ? "WordCraft reads the file you choose. The project keeps the original."
-        : "No project files of these types. Browse this computer instead.";
-    })
-    .catch(() => {
-      if (dialog.open)
-        status.textContent =
-          "Couldn't list project files. Browse this computer instead.";
-    });
 }
 
 declare global {

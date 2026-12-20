@@ -5,7 +5,12 @@ import { copyFormat, copyName, exportFormats } from "./copies.ts";
 import { withDocumentFonts } from "./document-fonts.ts";
 import { lastExport, outputName, saveKind, watchEngine } from "./outputs.ts";
 import { KEPT, keptConfig, NORMAL_LIMIT, WordStorage } from "./preferences.ts";
-import { acceptedTypes, addedFontStem, asksForFonts } from "./project-files.ts";
+import {
+  acceptedTypes,
+  addedFontStem,
+  asksForFonts,
+  selectedFiles,
+} from "./project-files.ts";
 import {
   anchorPlace,
   clip,
@@ -540,5 +545,21 @@ test("bundled fonts are added before the document is laid out", async () => {
   await assert.rejects(
     broken.ready(page, { preview: false }),
     /X\.ttf is missing/,
+  );
+});
+
+test("project picker accepts individually authorized assets outside the document types", () => {
+  const item = {
+    fileId: "ws-file://DEMO/photos/cover.PNG",
+    fileName: "cover.PNG",
+  };
+  assert.deepEqual(selectedFiles([item], ["png"], false), [
+    { uri: item.fileId, name: item.fileName },
+  ]);
+  assert.deepEqual(selectedFiles([], ["png"], false), []);
+  assert.throws(() => selectedFiles([item, item], ["png"], false));
+  assert.throws(() => selectedFiles([item], ["ttf"], true));
+  assert.throws(() =>
+    selectedFiles([{ ...item, fileId: "file:///cover.PNG" }], [], true),
   );
 });

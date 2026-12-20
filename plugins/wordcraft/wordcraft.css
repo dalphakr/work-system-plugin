@@ -24,19 +24,15 @@
 .wordcraft-files p {
   color: var(--muted-foreground);
 }
-.wordcraft-files select,
+.wordcraft-copies select,
+.wordcraft-copies button,
 .wordcraft-files button {
+  max-width: 100%;
   color: var(--foreground);
   background: var(--background);
   border: 1px solid var(--input);
   padding: 4px 8px;
   border-radius: 6px;
-}
-.wordcraft-files select {
-  min-height: 160px;
-}
-.wordcraft-files button:hover:not(:disabled) {
-  background: var(--accent);
 }
 .wordcraft-files div {
   display: flex;
@@ -47,14 +43,22 @@
 .wordcraft-files div button:first-child {
   margin-inline-end: auto;
 }
+.wordcraft-files div button:last-child {
+  background: var(--primary);
+  color: var(--primary-foreground);
+  border-color: transparent;
+}
+.wordcraft-copies button:hover:not(:disabled),
+.wordcraft-files button:hover:not(:disabled) {
+  background: var(--accent);
+}
+.wordcraft-files div button:last-child:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--primary) 90%, var(--background));
+}
+.wordcraft-copies :disabled,
 .wordcraft-files :disabled {
   opacity: 0.55;
 }
-.wordcraft-files button:last-child {
-  color: var(--primary-foreground);
-  background: var(--primary);
-}
-
 
 .wordcraft-copies {
   position: absolute;
@@ -77,19 +81,4 @@
   flex-wrap: wrap;
   gap: 8px;
   align-items: center;
-}
-.wordcraft-copies select,
-.wordcraft-copies button {
-  color: var(--foreground);
-  background: var(--background);
-  border: 1px solid var(--input);
-  padding: 4px 8px;
-  border-radius: 6px;
-  max-width: 100%;
-}
-.wordcraft-copies button:hover:not(:disabled) {
-  background: var(--accent);
-}
-.wordcraft-copies :disabled {
-  opacity: 0.55;
 }

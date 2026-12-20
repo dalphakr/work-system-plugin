@@ -1,6 +1,6 @@
 # WordCraft for Work System
 
-Write a proposal, review a teammate’s edits and export a PDF from the same project tab. WordCraft 0.2.0 uses the [WordCraft 0.21.0 web engine](https://github.com/storytold/wordcraft/releases/tag/v0.21.0) from [ArtCraft](https://getartcraft.com/). The editor and its fonts run locally in the plugin screen.
+Write a proposal, review a teammate’s edits and export a PDF from the same project tab. WordCraft 0.2.1 uses the [WordCraft 0.21.0 web engine](https://github.com/storytold/wordcraft/releases/tag/v0.21.0) from [ArtCraft](https://getartcraft.com/). The editor and its fonts run locally in the plugin screen.
 
 ## Install and open
 
@@ -25,7 +25,7 @@ A conversion can change pagination, fonts, macros and format-specific features. 
 
 ## Pictures, fonts and settings
 
-When inserting a picture, adding a font, attaching a template or choosing a recipient list, select an available project file and click **Use file**. To import from the device choose **Browse this computer…**. Inserted pictures travel with a document that embeds them. Project fonts are read again under current permissions. Keep referenced resources available to other readers.
+When inserting a picture, adding a font, attaching a template or choosing a recipient list, click **Choose from project…** and select the file in Work System. To import from the device choose **Browse this computer…**. Inserted pictures travel with a document that embeds them. When you reopen the same project document on this device, WordCraft requests the selected fonts again under your current permissions. Updates and other documents can require a new selection. Keep referenced resources available to other readers.
 
 The plugin remembers preferences and a small Normal template on this device for the current member and workspace. The embedded editor uses an isolated store. Browser data, the operating system’s font collection and the desktop editor’s preferences are separate. [Nanum Gothic Regular](licenses/document-fonts.json) is included for Korean text in the editor and PDF exports.
 
