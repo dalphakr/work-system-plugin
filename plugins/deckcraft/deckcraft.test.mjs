@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { fileActions } from "../craft-kit/menu.ts";
+import { describeFileAction, fileActions } from "../craft-kit/menu.ts";
 import { deckcraft, formats } from "./deckcraft.ts";
 import { withDocumentFonts } from "./document-font.ts";
 import { fileTools, removeTools, updateTools } from "./file-tools.ts";
@@ -486,7 +486,30 @@ test("the host header opens native tools, presentation and export presets on the
   assert.equal(get("new-slide").icon, "squarePlus");
   assert.equal(get("new-slide").separator, true);
   assert.equal(get("insert-tools").menuIcon, "shapes");
-  assert.equal(get("insert-tools").icon, "format");
+  assert.deepEqual(
+    items.filter((a) => a.menu === "Insert").map((a) => [a.id, a.icon]),
+    [
+      ["insert-tools", "panelsTopLeft"],
+      ["text-box", "type"],
+      ["table", "table"],
+      ["picture", "imagePlus"],
+      ["diagram", "workflow"],
+      ["link", "link"],
+      ["draw", "penLine"],
+    ],
+  );
+  assert.equal(get("text-box").separator, true);
+  assert.equal(get("link").shortcut, "⌘K");
+  assert.deepEqual(
+    fileActions(true).map((a) => a.id),
+    items.map((a) => a.id),
+  );
+  assert.equal(describeFileAction(get("diagram"), true).icon, "layout");
+  assert.equal(describeFileAction(get("link"), true).shortcut, undefined);
+  for (const id of ["home", "format", "show-tools", "review-tools"])
+    assert.equal(get(id).icon, "panelsTopLeft");
+  assert.equal(get("slide-master").icon, "layoutPanelTop");
+  assert.equal(get("forget-media").icon, "unlinkChain");
   assert.equal(get("present").icon, "play");
   assert.equal(get("layout").menuIcon, "panelsTopLeft");
   assert.equal(get("transitions").menuIcon, "projector");
@@ -500,6 +523,10 @@ test("the host header opens native tools, presentation and export presets on the
     ["redo", "edit.redo", {}],
     ["new-slide", "slide.new", {}],
     ["insert-tools", "view.tab", { tab: "Insert" }],
+    ["diagram", "app.dialog", { id: "smartart" }],
+    ["link", "app.dialog", { id: "hyperlink" }],
+    ["draw", "view.tab", { tab: "Draw" }],
+    ["picture", "app.insertPictureDialog", {}],
     ["present", "show.start", { from: 4 }],
     ["layout", "view.tab", { tab: "Slide layout" }],
     ["format", "view.tab", { tab: "Selection" }],
@@ -531,6 +558,10 @@ test("the host header opens native tools, presentation and export presets on the
     await get(id).run();
     assert.deepEqual(calls.pop(), [command, params]);
   }
+  const selectionCommand = get("format");
+  status.selected = false;
+  await selectionCommand.run();
+  assert.equal(get("format").disabled, true);
   const stale = get("new-slide");
   allowed = false;
   updateTools();

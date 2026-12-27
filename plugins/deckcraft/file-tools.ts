@@ -111,7 +111,12 @@ export async function fileTools(tools: Tools) {
     }
   }
 
-  async function perform(action: () => Promise<unknown>, edit = false) {
+  async function perform(
+    owner: Snapshot,
+    item: Omit<FileAction, "run">,
+    action: () => Promise<unknown>,
+    edit = false,
+  ) {
     if (!current() || busy || activeDialog?.open) return;
     busy = true;
     try {
@@ -120,6 +125,21 @@ export async function fileTools(tools: Tools) {
       if (edit && !(await tools.writable())) return;
       const now = await tools.snapshot();
       if (!current() || now.blocked || (edit && !tools.canInsert())) return;
+      // Only revalidate the state that this command actually depends on.
+      if (
+        (item.id === "undo" && !now.undo) ||
+        (item.id === "redo" && !now.redo) ||
+        (item.id === "format" && !now.selected && !now.master) ||
+        (item.id === "new-slide" && now.master) ||
+        ((item.id === "present" ||
+          item.menu === "Slide show" ||
+          ["layout", "reset-layout", "duplicate-slide", "add-section"].includes(
+            item.id,
+          )) &&
+          (!now.slides || now.master)) ||
+        (item.id === "slide-master" && now.master !== owner.master)
+      )
+        return;
       await action();
     } catch (error) {
       if (current())
@@ -143,6 +163,7 @@ export async function fileTools(tools: Tools) {
 
   function register() {
     const actions: FileAction[] = [];
+    const view = status;
     const add = (
       item: Omit<FileAction, "run">,
       action: () => Promise<unknown>,
@@ -153,7 +174,7 @@ export async function fileTools(tools: Tools) {
       actions.push({
         ...item,
         disabled,
-        run: () => (disabled ? undefined : perform(action, edit)),
+        run: () => (disabled ? undefined : perform(view, item, action, edit)),
       });
     };
     const cmd =
@@ -211,14 +232,20 @@ export async function fileTools(tools: Tools) {
         ...insertMenu,
         id: "insert-tools",
         label: "Insert tools…",
-        icon: "format",
+        icon: "panelsTopLeft",
         menuIcon: "shapes",
       },
       tab("Insert"),
       true,
     );
     add(
-      { ...insertMenu, id: "text-box", label: "Text box", icon: "text" },
+      {
+        ...insertMenu,
+        id: "text-box",
+        label: "Text box",
+        icon: "type",
+        separator: true,
+      },
       cmd("insert.textBox"),
       true,
     );
@@ -228,22 +255,28 @@ export async function fileTools(tools: Tools) {
       true,
     );
     add(
-      { ...insertMenu, id: "picture", label: "Picture…", icon: "image" },
+      { ...insertMenu, id: "picture", label: "Picture…", icon: "imagePlus" },
       cmd("app.insertPictureDialog"),
       true,
     );
     add(
-      { ...insertMenu, id: "diagram", label: "Diagram…", icon: "format" },
+      { ...insertMenu, id: "diagram", label: "Diagram…", icon: "workflow" },
       dialog("smartart"),
       true,
     );
     add(
-      { ...insertMenu, id: "link", label: "Link…", icon: "link" },
+      {
+        ...insertMenu,
+        id: "link",
+        label: "Link…",
+        icon: "link",
+        shortcut: "⌘K",
+      },
       dialog("hyperlink"),
       true,
     );
     add(
-      { ...insertMenu, id: "draw", label: "Draw", icon: "pen" },
+      { ...insertMenu, id: "draw", label: "Draw", icon: "penLine" },
       tab("Draw"),
       true,
     );
@@ -302,7 +335,7 @@ export async function fileTools(tools: Tools) {
         menu: "Slide",
         id: "slide-master",
         label: status.master ? "Close master" : "Slide master",
-        icon: "panelsTopLeft",
+        icon: "layoutPanelTop",
       },
       cmd(status.master ? "view.closeMaster" : "view.slideMaster"),
       true,
@@ -313,7 +346,12 @@ export async function fileTools(tools: Tools) {
       true,
     );
     add(
-      { menu: "Slide", id: "home", label: "Editing tools…", icon: "pencil" },
+      {
+        menu: "Slide",
+        id: "home",
+        label: "Editing tools…",
+        icon: "panelsTopLeft",
+      },
       tab("Home"),
       true,
     );
@@ -322,7 +360,7 @@ export async function fileTools(tools: Tools) {
         menu: "Slide",
         id: "format",
         label: "Selection tools…",
-        icon: "format",
+        icon: "panelsTopLeft",
         disabled: !status.selected && !status.master,
       },
       tab("Selection"),
@@ -360,7 +398,12 @@ export async function fileTools(tools: Tools) {
       true,
     );
     add(
-      { ...show, id: "show-tools", label: "Slide show tools…", icon: "play" },
+      {
+        ...show,
+        id: "show-tools",
+        label: "Slide show tools…",
+        icon: "panelsTopLeft",
+      },
       tab("Slide Show"),
       true,
     );
@@ -389,7 +432,7 @@ export async function fileTools(tools: Tools) {
       {
         ...media,
         id: "forget-media",
-        icon: "unlink",
+        icon: "unlinkChain",
         label: "Forget connection",
         disabled: !links.some((link) => link.uri),
       },
@@ -416,7 +459,12 @@ export async function fileTools(tools: Tools) {
       true,
     );
     add(
-      { ...review, id: "review-tools", label: "Review tools…", icon: "pencil" },
+      {
+        ...review,
+        id: "review-tools",
+        label: "Review tools…",
+        icon: "panelsTopLeft",
+      },
       tab("Review"),
       true,
     );
@@ -438,13 +486,18 @@ export async function fileTools(tools: Tools) {
         menu: "Slide",
         id: "properties",
         label: "Presentation properties…",
-        icon: "file",
+        icon: "info",
       },
       sheet("info"),
       true,
     );
     add(
-      { menu: "Slide", id: "palette", label: "Find commands…", icon: "find" },
+      {
+        menu: "Slide",
+        id: "palette",
+        label: "Find commands…",
+        icon: "command",
+      },
       cmd("app.palette"),
       true,
     );
@@ -457,7 +510,7 @@ export async function fileTools(tools: Tools) {
         menu: "Slide",
         id: "starter",
         label: "New from template…",
-        icon: "plus",
+        icon: "filePlus2",
       },
       sheet("new"),
     );
@@ -549,6 +602,16 @@ function mediaDialog(tools: Tools, reconnect: boolean, forgetOnly = false) {
   status.role = "status";
   const footer = document.createElement("div");
   const cancel = button("Cancel", () => dialog.close());
+  const close = button("", () => dialog.close());
+  close.ariaLabel = "Close";
+  close.className = "deck-close";
+  const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  icon.setAttribute("viewBox", "0 0 24 24");
+  icon.setAttribute("aria-hidden", "true");
+  const mark = document.createElementNS(icon.namespaceURI, "path");
+  mark.setAttribute("d", "M18 6 6 18M6 6l12 12");
+  icon.append(mark);
+  close.append(icon);
   let items: Item[] = [];
   let request = 0;
   const chosen = () => links.find((m) => String(m.id) === target.value);
@@ -610,7 +673,7 @@ function mediaDialog(tools: Tools, reconnect: boolean, forgetOnly = false) {
     let item = items[file.selectedIndex];
     const link = chosen();
     if (!tools.current() || (!pick && !item && !forget)) return;
-    for (const el of [apply, clear, cancel, file, type, target])
+    for (const el of [apply, clear, cancel, close, file, type, target])
       el.disabled = true;
     status.textContent = "Opening media…";
     try {
@@ -638,11 +701,13 @@ function mediaDialog(tools: Tools, reconnect: boolean, forgetOnly = false) {
     } catch (error) {
       status.textContent =
         error instanceof Error ? error.message : "Couldn't open this media.";
-      for (const el of [clear, cancel, type, target]) el.disabled = false;
+      for (const el of [clear, cancel, close, type, target])
+        el.disabled = false;
       file.disabled = apply.disabled = !pick && !items.length;
     }
   }
-  footer.append(clear, cancel, apply);
+  if (forgetOnly) footer.append(cancel, clear);
+  else footer.append(clear, cancel, apply);
   target.onchange = sync;
   type.onchange = () => void query();
   dialog.oncancel = (event) => {
@@ -652,7 +717,7 @@ function mediaDialog(tools: Tools, reconnect: boolean, forgetOnly = false) {
     if (activeDialog === dialog) activeDialog = undefined;
     dialog.remove();
   };
-  dialog.append(title);
+  dialog.append(title, close);
   if (reconnect) dialog.append(target);
   if (!pick && !forgetOnly) dialog.append(type, file);
   dialog.append(status, footer);
