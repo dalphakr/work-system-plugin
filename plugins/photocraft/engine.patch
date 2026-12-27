@@ -4915,10 +4915,10 @@ index 0000000..4c49c4e
 +}
 diff --git a/crates/ui-egui/src/panels/photo_ui.rs b/crates/ui-egui/src/panels/photo_ui.rs
 new file mode 100644
-index 0000000..9a45bb0
+index 0000000..d95fe35
 --- /dev/null
 +++ b/crates/ui-egui/src/panels/photo_ui.rs
-@@ -0,0 +1,453 @@
+@@ -0,0 +1,455 @@
 +//! Work System interface controls. Document pixels and fonts never pass through this module.
 +use crate::theme::{Tokens, medium};
 +use egui::{Align2, Color32, FontId, Rect, Response, Sense, Ui, pos2, vec2};
@@ -5144,9 +5144,11 @@ index 0000000..9a45bb0
 +}
 +// Use the same choice rows for the tool options, blend modes and footer pickers.
 +// The anchor is measured in guest points, so flipping also works inside the narrow drawer.
++pub const MENU_INSET: f32 = 4.;
++
 +pub fn menu<'a>(trigger: &Response, width: f32) -> egui::Popup<'a> {
 +    let t = Tokens::get(&trigger.ctx);
-+    let frame = egui::Frame::NONE.inner_margin(3.).fill(t.card).corner_radius(10.).stroke((1., t.separator)).shadow(egui::epaint::Shadow {
++    let frame = egui::Frame::NONE.inner_margin(MENU_INSET - 1.).fill(t.card).corner_radius(10.).stroke((1., t.separator)).shadow(egui::epaint::Shadow {
 +        offset: [0, 4],
 +        blur: 6,
 +        spread: 0,
@@ -5156,7 +5158,7 @@ index 0000000..9a45bb0
 +}
 +
 +pub fn menu_body(ui: &mut Ui, width: f32) {
-+    ui.set_width((width - 8.).min(ui.ctx().content_rect().width() - 24.).max(1.));
++    ui.set_width((width - 2. * MENU_INSET).min(ui.ctx().content_rect().width() - 24.).max(1.));
 +    ui.spacing_mut().item_spacing.y = 0.;
 +}
 +
@@ -5504,7 +5506,7 @@ index d631e62..cf0f2ac 100644
      super::adjustment_bottom_row::row(app, ui, id, adj);
  }
 diff --git a/crates/ui-egui/src/panels/toolbar.rs b/crates/ui-egui/src/panels/toolbar.rs
-index d3d4fcb..6986ea2 100644
+index d3d4fcb..a68d032 100644
 --- a/crates/ui-egui/src/panels/toolbar.rs
 +++ b/crates/ui-egui/src/panels/toolbar.rs
 @@ -94,7 +94,24 @@ pub(crate) fn tool_layout(custom: &ToolbarCustomization) -> (Vec<Vec<Tool>>, Vec
@@ -5554,7 +5556,7 @@ index d3d4fcb..6986ea2 100644
      let modes = |ui: &mut egui::Ui, app: &mut PhotocraftApp| {
          if show_quick_mask {
              quick_mask_button(app, ui);
-@@ -614,3 +636,214 @@ mod toolbar_swatch_grey_channel_tests;
+@@ -614,3 +636,224 @@ mod toolbar_swatch_grey_channel_tests;
  #[cfg(test)]
  #[path = "../screen_mode_button_shift_click_tests.rs"]
  mod screen_mode_button_shift_click_tests;
@@ -5669,22 +5671,34 @@ index d3d4fcb..6986ea2 100644
 +            egui::Popup::open_id(ui.ctx(), popup);
 +        }
 +        if egui::Popup::is_id_open(ui.ctx(), popup) {
++            // Measure the same columns we paint, including the check slot on unselected rows.
++            const ICON_CENTER: f32 = 6. + 8.;
++            const LABEL_START: f32 = 6. + 16. + 6.;
++            const END_GAP: f32 = 6. + 12.;
++            const KEY_END: f32 = 6. + 16. + END_GAP;
 +            let font = egui::FontId::proportional(14.);
++            let mut width = 248_f32;
 +            let choices: Vec<_> = group
 +                .iter()
 +                .map(|&item| {
 +                    let title = tl!(item.label());
-+                    let key = crate::tool_shortcuts::shortcut(app, item).unwrap_or_default();
-+                    let width = ui.painter().layout_no_wrap(title.to_owned(), font.clone(), t.text).size().x;
-+                    (item, title, key, width)
++                    let label = ui.painter().layout_no_wrap(title.to_owned(), font.clone(), t.text);
++                    let shortcut = crate::tool_shortcuts::shortcut(app, item).filter(|key| !key.is_empty()).map(|key| {
++                        let mut job = egui::text::LayoutJob::simple_singleline(key, egui::FontId::proportional(12.), t.text_dim);
++                        job.sections[0].format.extra_letter_spacing = 1.2;
++                        ui.painter().layout_job(job)
++                    });
++                    let trailing = KEY_END + shortcut.as_ref().map_or(0., |key| key.size().x + END_GAP);
++                    width = width.max(2. * pc::MENU_INSET + LABEL_START + label.size().x + trailing);
++                    (item, title, shortcut, trailing)
 +                })
 +                .collect();
-+            let width = choices.iter().map(|(_, _, key, w)| w + if key.is_empty() { 53. } else { 76. }).fold(248_f32, f32::max).min(320.);
++            let width = width.ceil().min(320.);
 +            let max_height = (ui.ctx().content_rect().height() - 24.).max(28.);
 +            pc::menu(&resp, width).id(popup).open_memory(None).align(egui::RectAlign::RIGHT_START).anchor(hit.translate(vec2(0., -4.))).gap(8.).show(|ui| {
 +                pc::menu_body(ui, width);
 +                egui::ScrollArea::vertical().max_height(max_height).auto_shrink([false, true]).show(ui, |ui| {
-+                    for (item, title, key, _) in choices {
++                    for (item, title, shortcut, trailing) in choices {
 +                        let (row, response) = ui.allocate_exact_size(vec2(ui.available_width(), 28.), egui::Sense::click());
 +                        response.widget_info(|| egui::WidgetInfo::selected(egui::accesskit::Role::MenuItem, true, item == tool, title));
 +                        if response.hovered() || response.has_focus() {
@@ -5695,17 +5709,15 @@ index d3d4fcb..6986ea2 100644
 +                        }
 +                        let left = row.left_center();
 +                        let right = row.right_center();
-+                        pc::glyph(ui, rail_glyph(item), left + vec2(14., 0.), 16., t.text_dim);
-+                        pc::text(
-+                            ui,
-+                            Rect::from_min_max(row.min + vec2(28., 0.), row.max - vec2(if key.is_empty() { 25. } else { 48. }, 0.)),
-+                            title,
-+                            font.clone(),
-+                            t.text,
-+                        );
-+                        ui.painter().text(right - vec2(28., 0.), egui::Align2::RIGHT_CENTER, key, egui::FontId::proportional(12.), t.text_dim);
++                        pc::glyph(ui, rail_glyph(item), left + vec2(ICON_CENTER, 0.), 16., t.text_dim);
++                        let bounds = Rect::from_min_max(row.min + vec2(LABEL_START, 0.), row.max - vec2(trailing, 0.));
++                        pc::text(ui, bounds, title, font.clone(), t.text);
++                        if let Some(key) = shortcut {
++                            let rect = egui::Align2::RIGHT_CENTER.anchor_size(right - vec2(KEY_END, 0.), key.size());
++                            ui.painter().galley(rect.min, key, t.text_dim);
++                        }
 +                        if item == tool {
-+                            pc::glyph(ui, "Check", right - vec2(14., 0.), 16., t.text);
++                            pc::glyph(ui, "Check", right - vec2(ICON_CENTER, 0.), 16., t.text);
 +                        }
 +                        if response.clicked() {
 +                            chosen = Some(item);
