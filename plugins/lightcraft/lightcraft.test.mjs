@@ -371,6 +371,29 @@ test("the header and Photos submenu call the native editor, without opening file
   });
   assert.equal(new Set(actions.map((x) => x.id)).size, actions.length);
   const buttons = actions.filter((x) => x.placement === "toolbar");
+  assert.deepEqual(
+    buttons.map(({ icon, separator }) => [icon, Boolean(separator)]),
+    [
+      ["undo", false],
+      ["redo", false],
+      ["squareSplitHorizontal", true],
+    ],
+  );
+  const photos = actions.filter((action) => action.menu === "Photos");
+  assert.equal(photos[0].menuIcon, "images");
+  assert.deepEqual(
+    photos.map((action) => action.icon),
+    [
+      "grid2x2",
+      "columns2",
+      "galleryHorizontal",
+      "find",
+      "arrowDownAZ",
+      "folderPlus",
+      "copy",
+      "settings",
+    ],
+  );
   for (const action of buttons) await action.run();
   assert.deepEqual(
     calls.map((x) => x[0]),

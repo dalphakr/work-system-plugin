@@ -74,8 +74,8 @@ export function editorActions(page: CraftPage): FileAction[] {
     id: string,
     label: string,
     command: string,
-    params: Record<string, unknown> = {},
-    icon: FileAction["icon"] = "image",
+    params: Record<string, unknown>,
+    icon: FileAction["icon"],
   ): FileAction => ({
     id,
     label,
@@ -101,37 +101,47 @@ export function editorActions(page: CraftPage): FileAction[] {
     {
       id: "lc-compare",
       label: "Before and after",
-      icon: "image",
+      icon: "squareSplitHorizontal",
+      separator: true,
       placement: "toolbar",
       async run() {
         await page.execute("view.detail");
         await page.execute("view.beforeAfter");
       },
     },
-    photos("photo-grid", "Grid view", "view.photoGrid"),
-    photos("photo-compare", "Compare view", "view.compare"),
-    photos("photo-survey", "Survey view", "view.survey"),
+    {
+      ...photos("photo-grid", "Grid view", "view.photoGrid", {}, "grid2x2"),
+      menuIcon: "images",
+    },
+    photos("photo-compare", "Compare view", "view.compare", {}, "columns2"),
+    photos(
+      "photo-survey",
+      "Survey view",
+      "view.survey",
+      {},
+      "galleryHorizontal",
+    ),
     photos("photo-search", "Search photos", "view.focusSearch", {}, "find"),
     photos(
       "photo-sort",
       "Sort photos…",
       "workSystem.commands",
       { group: "sort" },
-      "settings",
+      "arrowDownAZ",
     ),
     photos(
       "photo-album",
       "Add to album…",
       "workSystem.commands",
       { group: "albums" },
-      "plus",
+      "folderPlus",
     ),
     photos(
       "photo-copy",
       "Create virtual copy",
       "photo.virtualCopy",
       {},
-      "plus",
+      "copy",
     ),
     photos(
       "photo-tools",
@@ -143,7 +153,7 @@ export function editorActions(page: CraftPage): FileAction[] {
     {
       id: "lc-shortcuts",
       label: "Keyboard shortcuts",
-      icon: "settings",
+      icon: "keyboard",
       run: () => page.execute("app.shortcuts"),
     },
   ];

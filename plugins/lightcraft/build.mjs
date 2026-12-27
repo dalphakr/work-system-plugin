@@ -4,7 +4,12 @@ import { buildCraftPlugin } from "@work-system/craft-plugin-kit/build";
 // LightCraft's web release (storytold/lightcraft, MIT OR Apache-2.0). Change the
 // version and the digest from the release's SHA256SUMS.txt together.
 const version = "0.23.0";
+// Static Geist Latin faces and Lucide coverage masks for editor chrome only.
+process.env.WS_DARKROOM_FONT_DIR = fileURLToPath(
+  new URL("./fonts/", import.meta.url),
+);
 const { zip } = await buildCraftPlugin({
+  copy: ["plugin.json", "assets", "skills", "licenses"],
   root: new URL(".", import.meta.url),
   id: "lightcraft",
   title: "Darkroom",
