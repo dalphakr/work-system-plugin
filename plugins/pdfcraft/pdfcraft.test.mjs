@@ -964,6 +964,48 @@ test("Fill & Sign keeps the nine original commands and groups them with the two 
   assert.ok(fileActions().find((a) => a.label === "Find in PDF").checked);
 });
 
+test("Find returns to the canvas after a signature or initials draft is cancelled", async (t) => {
+  const { canvas, commands, doc, writes, outputs } = await session(t);
+  const run = (label) =>
+    fileActions()
+      .find((a) => a.label === label)
+      .run();
+  const sent = () =>
+    commands.filter(([m]) => m === "ui.workspace").map(([, p]) => p.id);
+  const focuses = [];
+  canvas.focus = (options) =>
+    focuses.push([sent().length, options.preventScroll]);
+
+  await run("Find in PDF");
+  await run("Highlight");
+  for (const label of ["Add signature", "Add initials"]) {
+    await run(label);
+    // The control double exposes the same stack key as ui.state while
+    // the pad is open. A stale header click must leave its focus alone.
+    doc.dialog = "signature-pad";
+    const before = sent();
+    await run("Find in PDF");
+    assert.deepEqual(sent(), before);
+    doc.dialog = null;
+    await run("Find in PDF");
+  }
+  assert.deepEqual(sent(), [
+    "bind",
+    "edit.find",
+    "comment.highlight",
+    "sign.fill.signature",
+    "edit.find",
+    "sign.fill.initials",
+    "edit.find",
+  ]);
+  assert.deepEqual(
+    focuses,
+    [1, 2, 3, 4, 5, 6].map((n) => [n, true]),
+  );
+  assert.deepEqual(writes, []);
+  assert.deepEqual(outputs, []);
+});
+
 test("a bound command rechecks its document, modal state, permission and native enablement", async (t) => {
   const { doc, commands, load } = await session(t);
   const action = (label) => fileActions().find((a) => a.label === label);

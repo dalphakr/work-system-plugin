@@ -169,7 +169,7 @@ index 978d7a0..2a2d275 100644
                  self.notify_fmt(template, &[("who", tl!(origin.noun())), ("e", &e.to_string())]);
              }
 diff --git a/crates/ui-egui/src/canvas.rs b/crates/ui-egui/src/canvas.rs
-index 2d06b03..1226277 100644
+index 2d06b03..ac78b72 100644
 --- a/crates/ui-egui/src/canvas.rs
 +++ b/crates/ui-egui/src/canvas.rs
 @@ -960,6 +960,7 @@ struct BodyOut {
@@ -338,6 +338,15 @@ index 2d06b03..1226277 100644
      // A primary click on the unclaimed pasteboard gives the reader its keyboard back. In
      // particular, a focused zoom editor must not keep the arrow keys after the reader clicks
      // beside a page. Canvas controls and page parts handle their own focus and are excluded.
+@@ -1980,7 +2051,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
+     let (visible_pages, rest_pages) = text_demand(view, out.visible.clone(), chosen == QuickTool::Hand);
+     view.want_text(&app.session, &visible_pages, &rest_pages);
+ 
+-    find_bar(view, info.pages.len(), rect, tool == QuickTool::EditText && can_modify, ui);
++    find_bar(view, info.pages.len(), rect, tool == QuickTool::EditText && can_modify, unobstructed, ui);
+     // The clipboard is read when Paste is invoked, so its menu stays enabled while the document is open.
+     let can_paste_image = true;
+     let doc = app.session.get(doc_id)?;
 diff --git a/crates/ui-egui/src/canvas/area.rs b/crates/ui-egui/src/canvas/area.rs
 index 5f53cca..d56d780 100644
 --- a/crates/ui-egui/src/canvas/area.rs
@@ -381,22 +390,31 @@ index 2814d29..239aaa3 100644
              &[("n", &n.to_string()), ("page", &page)],
          )
 diff --git a/crates/ui-egui/src/canvas/find.rs b/crates/ui-egui/src/canvas/find.rs
-index bd537be..a71ca6c 100644
+index bd537be..fb99503 100644
 --- a/crates/ui-egui/src/canvas/find.rs
 +++ b/crates/ui-egui/src/canvas/find.rs
+@@ -173,7 +173,7 @@ impl DocView {
+ /// The find bar at the page view's top edge, end-aligned. In Edit text mode (`editing`) it offers a
+ /// Replace row: Replace changes the highlighted match, Replace all every match, each inside its own
+ /// paragraph.
+-pub(super) fn find_bar(view: &mut DocView, pages: usize, area: Rect, editing: bool, ui: &mut egui::Ui) {
++pub(super) fn find_bar(view: &mut DocView, pages: usize, area: Rect, editing: bool, _unobstructed: bool, ui: &mut egui::Ui) {
+     let searched = view.session.texts.len() + view.session.text_failed.len();
+     let key = view.pane.key;
+     let Some(find) = view.find.as_mut() else { return };
 @@ -181,6 +181,11 @@ pub(super) fn find_bar(view: &mut DocView, pages: usize, area: Rect, editing: bo
      if find.in_panel {
          return;
      }
 +    #[cfg(target_arch = "wasm32")]
 +    if !editing || !find.replacing {
-+        workspace_find(view, area, pages, searched, ui);
++        workspace_find(view, area, pages, searched, _unobstructed, ui);
 +        return;
 +    }
      // One id per pane, so two panes' bars do not share a field id (and so the focus).
      let shown = ui
          .push_id(("find-bar", key), |ui| {
-@@ -212,3 +217,115 @@ pub(super) fn find_bar(view: &mut DocView, pages: usize, area: Rect, editing: bo
+@@ -212,3 +217,111 @@ pub(super) fn find_bar(view: &mut DocView, pages: usize, area: Rect, editing: bo
          view.show_current_match();
      }
  }
@@ -404,7 +422,7 @@ index bd537be..a71ca6c 100644
 +/// Same search model and command scope as the replace bar. The floating field does not
 +/// reflow the page, and only explicit steps add a history entry.
 +#[cfg(target_arch = "wasm32")]
-+fn workspace_find(view: &mut DocView, area: Rect, pages: usize, searched: usize, ui: &mut egui::Ui) {
++fn workspace_find(view: &mut DocView, area: Rect, pages: usize, searched: usize, unobstructed: bool, ui: &mut egui::Ui) {
 +    use crate::chrome::workspace::Ink;
 +    use craft::text::ui::find::FindStep;
 +    use craft::ui::contract::{BodyCx, Commands as _, ShowContainer as _};
@@ -418,89 +436,85 @@ index bd537be..a71ca6c 100644
 +    let mut close = false;
 +    let width = 340.0_f32.min((area.width() - 32.0).max(240.0));
 +    let position = pos2(area.right() - 16.0 - width, area.top() + 8.0);
-+    Area::new(key).movable(false).order(Order::Foreground).fixed_pos(position).default_size(vec2(width, 36.0)).show(ui.ctx(), |ui| {
-+        ink.frame().show(ui, |ui| {
-+            Stack::new().show(ui, |ui, cx: &mut BodyCx<'_>| {
-+                while let Some((command, _)) = cx.take_command::<FindStep>() {
-+                    step = Some(command == FindStep::Next);
-+                }
-+                let (bar, _) = ui.allocate_exact_size(vec2(width - 8.0, 28.0), Sense::hover());
-+                let y = bar.center().y;
-+                let input = Rect::from_min_max(bar.min, pos2(bar.right() - 169.0, bar.bottom()));
-+                ui.painter().rect_filled(input, 6.0, ink.accent);
-+                ink.glyph(ui, "search", input.left_center() + vec2(16.0, 0.0), ink.muted);
-+                let count = if find.query.trim().is_empty() {
-+                    String::new()
-+                } else if find.matches.len() == 0 && searched < pages {
-+                    format!("{searched}/{pages}")
-+                } else {
-+                    format!("{} of {}", find.matches.current().map_or(0, |n| n + 1), find.matches.len())
-+                };
-+                let caption = ui.painter().layout_no_wrap(count, FontId::proportional(12.0), ink.muted);
-+                let mut field = input.shrink2(vec2(0.0, 2.0));
-+                field.min.x += 30.0;
-+                if caption.size().x > 0.0 && field.width() > caption.size().x + 52.0 {
-+                    field.max.x -= caption.size().x + 14.0;
-+                    ui.painter().galley(pos2(field.right() + 6.0, y - caption.size().y / 2.0), caption, ink.muted);
-+                } else {
-+                    field.max.x -= 6.0;
-+                }
-+                let mut input_ui = ui.new_child(egui::UiBuilder::new().max_rect(field).id_salt("query"));
-+                input_ui.shrink_clip_rect(field);
-+                let id = key.with("query");
-+                let focus = find.bar.taken();
-+                if focus {
-+                    ui.memory_mut(|m| m.request_focus(id));
-+                }
-+                let escape = ui.memory(|m| m.has_focus(id)) && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
-+                let mut edit = TextEdit::singleline(&mut find.query)
-+                    .id(id)
-+                    .frame(Frame::NONE)
-+                    .margin(0)
-+                    .desired_width(field.width())
-+                    .min_size(field.size())
-+                    .align(Align2::LEFT_CENTER)
-+                    .font(FontId::proportional(14.0))
-+                    .text_color(ink.fg)
-+                    .hint_text("Find")
-+                    .show(&mut input_ui);
-+                if focus {
-+                    edit.state.cursor.set_char_range(Some(egui::text::CCursorRange::select_all(&edit.galley)));
-+                    edit.state.store(ui.ctx(), id);
-+                }
-+                again = edit.response.changed();
-+                if escape {
-+                    if find.query.is_empty() {
-+                        close = true;
++    Area::new(key).enabled(unobstructed).movable(false).order(Order::Foreground).fixed_pos(position).default_size(vec2(width, 36.0)).show(
++        ui.ctx(),
++        |ui| {
++            ink.frame().show(ui, |ui| {
++                Stack::new().show(ui, |ui, cx: &mut BodyCx<'_>| {
++                    while let Some((command, _)) = cx.take_command::<FindStep>() {
++                        step = Some(command == FindStep::Next);
++                    }
++                    let (bar, _) = ui.allocate_exact_size(vec2(width - 8.0, 28.0), Sense::hover());
++                    let y = bar.center().y;
++                    let input = Rect::from_min_max(bar.min, pos2(bar.right() - 169.0, bar.bottom()));
++                    ui.painter().rect_filled(input, 6.0, ink.accent);
++                    ink.glyph(ui, "search", input.left_center() + vec2(16.0, 0.0), ink.muted);
++                    let count = if find.query.trim().is_empty() {
++                        String::new()
++                    } else if find.matches.len() == 0 && searched < pages {
++                        format!("{searched}/{pages}")
 +                    } else {
-+                        find.query.clear();
++                        format!("{} of {}", find.matches.current().map_or(0, |n| n + 1), find.matches.len())
++                    };
++                    let caption = ui.painter().layout_no_wrap(count, FontId::proportional(12.0), ink.muted);
++                    let mut field = input.shrink2(vec2(0.0, 2.0));
++                    field.min.x += 30.0;
++                    if caption.size().x > 0.0 && field.width() > caption.size().x + 52.0 {
++                        field.max.x -= caption.size().x + 14.0;
++                        ui.painter().galley(pos2(field.right() + 6.0, y - caption.size().y / 2.0), caption, ink.muted);
++                    } else {
++                        field.max.x -= 6.0;
++                    }
++                    let mut input_ui = ui.new_child(egui::UiBuilder::new().max_rect(field).id_salt("query"));
++                    input_ui.shrink_clip_rect(field);
++                    let id = key.with("query");
++                    // egui releases focus on Escape before this pass renders the field.
++                    let owns_keys = unobstructed
++                        && !egui::Popup::is_any_open(ui.ctx())
++                        && ui.memory(|m| m.has_focus(id) || (m.focused().is_none() && m.had_focus_last_frame(id)));
++                    let mut edit = TextEdit::singleline(&mut find.query)
++                        .id(id)
++                        .frame(Frame::NONE)
++                        .margin(0)
++                        .desired_width(field.width())
++                        .min_size(field.size())
++                        .align(Align2::LEFT_CENTER)
++                        .font(FontId::proportional(14.0))
++                        .text_color(ink.fg)
++                        .hint_text("Find")
++                        .show(&mut input_ui);
++                    if find.bar.is_opening() && unobstructed && crate::chrome::workspace::focus_input(&input_ui, &edit.response) {
++                        let _ = find.bar.taken();
++                        edit.state.cursor.set_char_range(Some(egui::text::CCursorRange::select_all(&edit.galley)));
++                        edit.state.store(ui.ctx(), id);
++                    }
++                    again = edit.response.changed();
++                    close = owns_keys && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
++                    if owns_keys && edit.response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
++                        step = Some(ui.input(|i| !i.modifiers.shift));
++                        edit.response.request_focus();
++                    }
++                    let icon = |off: f32, name, label, on, enabled| ink.button(ui, pos2(bar.right() - off, y), name, label, on, enabled);
++                    if icon(149.0, "chevron-up", "Previous match", false, find.matches.len() > 0) {
++                        step = Some(false);
++                    }
++                    if icon(119.0, "chevron-down", "Next match", false, find.matches.len() > 0) {
++                        step = Some(true);
++                    }
++                    ui.painter().vline(bar.right() - 96.5, (y - 10.0)..=(y + 10.0), (1.0, ink.border));
++                    if icon(74.0, "case-sensitive", "Match case", find.options.match_case, true) {
++                        find.options.match_case = !find.options.match_case;
 +                        again = true;
 +                    }
-+                }
-+                if edit.response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-+                    step = Some(ui.input(|i| !i.modifiers.shift));
-+                    edit.response.request_focus();
-+                }
-+                let icon = |off: f32, name, label, on, enabled| ink.button(ui, pos2(bar.right() - off, y), name, label, on, enabled);
-+                if icon(149.0, "chevron-up", "Previous match", false, find.matches.len() > 0) {
-+                    step = Some(false);
-+                }
-+                if icon(119.0, "chevron-down", "Next match", false, find.matches.len() > 0) {
-+                    step = Some(true);
-+                }
-+                ui.painter().vline(bar.right() - 96.5, (y - 10.0)..=(y + 10.0), (1.0, ink.border));
-+                if icon(74.0, "case-sensitive", "Match case", find.options.match_case, true) {
-+                    find.options.match_case = !find.options.match_case;
-+                    again = true;
-+                }
-+                if icon(44.0, "whole-word", "Whole words", find.options.whole_word, true) {
-+                    find.options.whole_word = !find.options.whole_word;
-+                    again = true;
-+                }
-+                close |= icon(14.0, "x", "Close find", false, true);
++                    if icon(44.0, "whole-word", "Whole words", find.options.whole_word, true) {
++                        find.options.whole_word = !find.options.whole_word;
++                        again = true;
++                    }
++                    close |= icon(14.0, "x", "Close find", false, true);
++                });
 +            });
-+        });
-+    });
++        },
++    );
 +    if close {
 +        view.find = None;
 +    } else if again {
@@ -732,7 +746,7 @@ index c22a375..1c67be9 100644
      entries
  }
 diff --git a/crates/ui-egui/src/chrome/view_rail.rs b/crates/ui-egui/src/chrome/view_rail.rs
-index c452ebd..f995c3a 100644
+index c452ebd..969d7d8 100644
 --- a/crates/ui-egui/src/chrome/view_rail.rs
 +++ b/crates/ui-egui/src/chrome/view_rail.rs
 @@ -32,39 +32,8 @@ fn controls(app: &mut PdfCraftApp, ui: &mut Ui) {
@@ -852,7 +866,6 @@ index c452ebd..f995c3a 100644
 +    let size = Size::new(f64::from(page.width.max(1.0)), f64::from(page.height.max(1.0)));
 +    let dark = ink.bg != Color32::WHITE;
 +    let input = view.page_input_id();
-+    let reselect = std::mem::take(&mut view.page_input_reselect);
 +    if !view.page_input_draft {
 +        view.page_input = view.current_page_label(Some(&page.label));
 +    }
@@ -872,8 +885,9 @@ index c452ebd..f995c3a 100644
 +        .desired_width(26.0)
 +        .align(Align2::CENTER_CENTER)
 +        .show(ui);
++    let reselect = view.page_input_reselect && super::workspace::focus_input(ui, &field.response);
 +    if reselect {
-+        field.response.request_focus();
++        view.page_input_reselect = false;
 +    }
 +    if reselect || field.response.gained_focus() {
 +        field.state.cursor.set_char_range(Some(egui::text::CCursorRange::select_all(&field.galley)));
@@ -944,10 +958,10 @@ index c452ebd..f995c3a 100644
 +}
 diff --git a/crates/ui-egui/src/chrome/workspace.rs b/crates/ui-egui/src/chrome/workspace.rs
 new file mode 100644
-index 0000000..cec2f7d
+index 0000000..0392cfa
 --- /dev/null
 +++ b/crates/ui-egui/src/chrome/workspace.rs
-@@ -0,0 +1,593 @@
+@@ -0,0 +1,621 @@
 +//! Work System owns placement, the file menu and the linked resource. Keep the PDF
 +//! page, thumbnails, tools and dialogs in the same native command environment.
 +mod icons;
@@ -1352,11 +1366,37 @@ index 0000000..cec2f7d
 +    response
 +}
 +
++/// Areas are first laid out with invisible, disabled widgets. Keep the open
++/// request until the real field can take the keyboard, including after a modal.
++pub(crate) fn focus_input(ui: &Ui, field: &egui::Response) -> bool {
++    if !field.enabled()
++        || !field.visible()
++        || ui.is_sizing_pass()
++        || craft::ui::runtime::measure::active(ui.ctx())
++        || !ui.memory(|m| m.allows_interaction(field.layer_id))
++        || egui::Popup::is_any_open(ui.ctx())
++    {
++        return false;
++    }
++    field.request_focus();
++    ui.ctx().request_repaint();
++    ui.memory(|m| m.has_focus(field.id))
++}
++
++// An egui field or popup may retain the raw key. Otherwise the runtime
++// offers one Cancel intent after the focused control has had first refusal.
++fn take_escape(ui: &Ui) -> bool {
++    !egui::Popup::is_any_open(ui.ctx())
++        && (ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
++            || craft::ui::runtime::keys::with_window_intents(ui.ctx(), false, |window| window.take_exact(&craft::behavior::Intent::Cancel)))
++}
++
 +/// The page input remains available when the host is too narrow for the centre controls.
 +fn navigation(app: &mut PdfCraftApp, ui: &mut Ui, narrow: bool) {
 +    let (anchor, inset) = if narrow { (Align2::CENTER_BOTTOM, -16.0) } else { (Align2::CENTER_TOP, 8.0) };
 +    let ink = Ink::new(app.root_env(ui.ctx()).resolved(ui.ctx()).mode == craft::theme::Mode::Dark);
 +    let editing_zoom = app.workspace.edit_zoom;
++    let popup = egui::Popup::is_any_open(ui.ctx());
 +    let area = Area::new(Id::unique("pdf-navigation").with(narrow))
 +        .movable(false)
 +        .order(Order::Foreground)
@@ -1375,7 +1415,9 @@ index 0000000..cec2f7d
 +                    ui.horizontal(|ui| super::view_rail::page_and_zoom(app, ui, &ink));
 +                });
 +        });
-+    if (area.response.clicked_elsewhere() && (editing_zoom || !app.workspace.edit_zoom)) || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
++    if (area.response.clicked_elsewhere() && (editing_zoom || !app.workspace.edit_zoom))
++        || (!popup && (app.workspace.page_box || editing_zoom) && take_escape(ui))
++    {
 +        app.workspace.page_box = false;
 +        app.workspace.edit_zoom = false;
 +    }
@@ -1454,7 +1496,7 @@ index 0000000..cec2f7d
 +        app.open_colour_picker(crate::colour_picker::PickerHost::App, request, move |app, ctx, c| {
 +            change(app, ctx, crate::comments::to_rgb(c));
 +        });
-+    } else if result.response.clicked_elsewhere() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
++    } else if result.response.clicked_elsewhere() || take_escape(ui) {
 +        app.workspace.colour = false;
 +    }
 +}
@@ -1888,10 +1930,10 @@ index b58f22c..2bff363 100644
      crate::dialogs::host::open(app, SignaturePadDialog::new(draft).scan(tab));
 diff --git a/crates/ui-egui/src/dialogs/signature/pad.rs b/crates/ui-egui/src/dialogs/signature/pad.rs
 new file mode 100644
-index 0000000..df0dd7d
+index 0000000..a3c3536
 --- /dev/null
 +++ b/crates/ui-egui/src/dialogs/signature/pad.rs
-@@ -0,0 +1,413 @@
+@@ -0,0 +1,436 @@
 +//! Fill & Sign marks in the project editor. Strokes and image pixels stay in the editor.
 +//! Only the existing PDF placement tool may turn a draft into an annotation.
 +use crate::chrome::workspace::Ink;
@@ -1918,6 +1960,7 @@ index 0000000..df0dd7d
 +    pick: Option<PickId>,
 +    problem: bool,
 +    drawing: bool,
++    focus_type: bool,
 +}
 +pub(crate) struct Mark {
 +    doc: DocId,
@@ -1938,6 +1981,7 @@ index 0000000..df0dd7d
 +    let previous = app.workspace.signature_ink[usize::from(draft.initials)];
 +    let ink = if INKS.contains(&previous) { previous } else { INKS[0] };
 +    let pad = Pad {
++        focus_type: draft.tab == SignatureTab::Type,
 +        doc,
 +        draft,
 +        ink,
@@ -2023,6 +2067,7 @@ index 0000000..df0dd7d
 +            let response = ui.interact(r, ui.make_persistent_id(label), Sense::click());
 +            response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, active, label));
 +            if response.clicked() {
++                self.focus_type = tab == SignatureTab::Type;
 +                self.draft.tab = tab;
 +                self.drawing = false;
 +            }
@@ -2204,13 +2249,20 @@ index 0000000..df0dd7d
 +    fn id(&self) -> DialogId {
 +        dialog_id("signature-pad")
 +    }
++    fn key(&self) -> Option<&str> {
++        Some("signature-pad")
++    }
 +    fn confirm(&mut self, _: &egui::Context) -> Option<Mark> {
 +        self.result()
 +    }
 +    fn cancelled(&mut self, _: &egui::Context) {
 +        self.forget();
 +    }
-+    fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<Mark>> {
++    fn show(&mut self, ui: &mut Ui, stack: &DialogStack) -> Option<DialogResult<Mark>> {
++        use craft::ui::runtime::keys;
++        let owner = self.id();
++        let top = stack.is_top(owner);
++        let escape = craft::keymap::Chord::plain(craft::keymap::Key::Escape);
 +        let ink = Ink::of(ui);
 +        let mut cancel = false;
 +        let mut accept = false;
@@ -2254,12 +2306,15 @@ index 0000000..df0dd7d
 +                        entry.shrink_clip_rect(pad);
 +                        egui::ScrollArea::vertical().id_salt("signature-source").show(&mut entry, |ui| match self.draft.tab {
 +                            SignatureTab::Type => {
-+                                ui.add(
++                                let field = ui.add(
 +                                    egui::TextEdit::singleline(&mut self.draft.text)
 +                                        .hint_text("Type text")
 +                                        .desired_width(ui.available_width())
 +                                        .char_limit(craft::review::signature::MAX_SIGNATURE_CHARS),
 +                                );
++                                if top && self.focus_type && crate::chrome::workspace::focus_input(ui, &field) {
++                                    self.focus_type = false;
++                                }
 +                                DrawPad::typed("Type", &self.draft.text).show(ui);
 +                            }
 +                            SignatureTab::Image => self.image(ui),
@@ -2288,13 +2343,23 @@ index 0000000..df0dd7d
 +                cancel |= button(ui, &ink, box_at(root.right() - width - 89.0, 65.0), "Cancel", false, true);
 +                accept = button(ui, &ink, box_at(root.right() - width - 16.0, width), label, true, self.draft.ready());
 +            });
-+        if cancel || modal.should_close() {
++        // The runtime routes plain Escape before egui sees it. Reserve it only
++        // for the foreground pad, leaving any open popup or child its own key.
++        let foreground = top && modal.is_top_modal && !modal.any_popup_open && !egui::Popup::is_any_open(ui.ctx());
++        let escape_pressed = foreground
++            && (keys::take_claimed(ui.ctx(), owner, escape)
++                || keys::with_window_intents(ui.ctx(), false, |window| window.take_exact(&craft::behavior::Intent::Cancel)));
++        if top && (cancel || modal.should_close() || escape_pressed) {
 +            self.forget();
++            ui.ctx().request_repaint();
 +            return Some(DialogResult::Cancel);
 +        }
-+        if accept {
++        if top && accept {
 +            self.forget();
 +            return self.result().map(DialogResult::Ok);
++        }
++        if foreground {
++            keys::capture(ui.ctx(), owner, escape);
 +        }
 +        None
 +    }
@@ -2895,6 +2960,21 @@ index 0000000..0b55802
 +        });
 +    (response, events, file_gap)
 +}
+diff --git a/crates/ui-egui/src/panels/search_ui.rs b/crates/ui-egui/src/panels/search_ui.rs
+index d79b79b..f260c92 100644
+--- a/crates/ui-egui/src/panels/search_ui.rs
++++ b/crates/ui-egui/src/panels/search_ui.rs
+@@ -64,8 +64,8 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
+     Text::new(tl!("What word or phrase would you like to search for?").to_string()).show(ui);
+     let field = TextField::search(tl!("Search").to_string(), Bind::bound(&mut find.query)).placeholder(tl!("Search")).select_on_focus().show(ui);
+     // The bar was asked for (⇧⌘F, also with the panel open): the field takes the focus once.
+-    if find.bar.taken() {
+-        focus::request(ui.ctx(), FocusTarget::Id(field.response.id));
++    if find.bar.is_opening() && focus::request(ui.ctx(), FocusTarget::Id(field.response.id)) && focus::is_focused(ui.ctx(), field.response.id) {
++        let _ = find.bar.taken();
+     }
+     let before = (find.options.whole_word, find.options.match_case);
+     Row::new().show(ui, |ui, _| {
 diff --git a/crates/ui-egui/src/panels/side_panels.rs b/crates/ui-egui/src/panels/side_panels.rs
 index adc2a59..780a0aa 100644
 --- a/crates/ui-egui/src/panels/side_panels.rs
