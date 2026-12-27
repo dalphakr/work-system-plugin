@@ -7,6 +7,7 @@ import type {
 import { z } from "zod";
 import { fromBase64 } from "../craft-kit/bytes.ts";
 import { harmless, openArtwork } from "./artwork.ts";
+import { checkedOverwrite } from "./artwork-container.ts";
 import { trackSettings } from "./editor-settings.ts";
 import { exportedArtwork, outputName, outputQueue } from "./outputs.ts";
 import manifest from "./plugin.json" with { type: "json" };
@@ -24,6 +25,7 @@ const summary = z.object({
   uid: id,
   path: z.string().nullish(),
   revision: id,
+  editToken: z.string().min(1),
   dirty: z.boolean(),
   history: z.array(z.string()),
   redo: z.array(z.string()),
@@ -97,6 +99,7 @@ const sessions = new WeakMap<
     editable: boolean;
     dirty: boolean;
     exportPending: boolean;
+    refusedEdit?: string;
     importWarning?: string;
     artwork?: () => Promise<string>;
   }
@@ -182,8 +185,8 @@ async function encoded(
   return output;
 }
 
-async function serialize(page: CraftPage) {
-  const { doc, current } = await active(page);
+async function serialize(page: CraftPage, snapshot = active(page)) {
+  const { doc, current } = await snapshot;
   if (!current.editable || current.name !== writableName || previews.has(page))
     throw Error("This drawing is read-only.");
   const view = await screen(page);
@@ -554,7 +557,19 @@ export const vectorcraft: CraftAdapter = {
   },
   print: renderArtboards,
   async save(page) {
-    const { current, bytes, snapshot } = await serialize(page);
+    const start = active(page);
+    const { current, bytes, snapshot } = await checkedOverwrite(() =>
+      serialize(page, start),
+    ).catch(async (error: unknown) => {
+      // Older kits call Undo without passing the refusal token. Retain the
+      // exact step serialized here, never a new inspection after the error.
+      if (error instanceof Error && error.name === "UnsafeOverwriteError") {
+        const { current, doc } = await start;
+        current.refusedEdit = doc.editToken;
+      }
+      throw error;
+    });
+    current.refusedEdit = undefined;
     // With no path, document.save returns bytes and deliberately leaves dirty
     // set. Mark this snapshot saved without reopening or clearing undo history.
     settling.add(page);
@@ -564,7 +579,7 @@ export const vectorcraft: CraftAdapter = {
       if (
         doc.dirty ||
         doc.revision !== snapshot.revision ||
-        JSON.stringify(doc.history) !== JSON.stringify(snapshot.history)
+        doc.editToken !== snapshot.editToken
       ) {
         if (!doc.dirty)
           await page.execute("document.setSaved", { saved: false });
@@ -589,7 +604,7 @@ export const vectorcraft: CraftAdapter = {
         names: doc.artboards.map((board) => board.name),
       });
     return {
-      token: JSON.stringify([doc.uid, doc.history, doc.redo]),
+      token: doc.editToken,
       undo: doc.history.length,
       busy:
         interacting.has(page) ||
@@ -605,8 +620,17 @@ export const vectorcraft: CraftAdapter = {
   async holdsSave() {
     return false;
   },
-  async undo(page) {
-    await active(page);
+  async undo(page, expected?: string) {
+    const { doc, current } = await active(page);
+    if (!readOnly) expected ??= current.refusedEdit;
+    if (expected !== undefined) {
+      if (expected !== doc.editToken || !doc.history.length)
+        throw Error("The drawing changed before Undo.");
+      // Check again in the engine, in the same dispatch as the history change.
+      await page.request("ui.workSystem.undo", { token: expected });
+      if (current.refusedEdit === expected) current.refusedEdit = undefined;
+      return;
+    }
     await page.execute("edit.undo", {});
   },
   async redo(page) {

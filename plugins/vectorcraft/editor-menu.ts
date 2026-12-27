@@ -460,7 +460,7 @@ export function boardActions(
     navigation: typeof index === "number" ? picker : index,
     label: text,
     disabled,
-    icon: "file",
+    ...(typeof index === "number" && { checked: index === current }),
     run: () => go(index),
   });
   const items = [
@@ -472,13 +472,12 @@ export function boardActions(
       label: "Choose artboard…",
       menu,
       navigation: picker,
-      icon: "file",
       run: show,
     });
   else
     for (const [i, name] of names.entries())
       items.push(
-        action(String(i), `${i + 1}. ${label(name, 60) || "Artboard"}`, i),
+        action(String(i), `${i + 1} ${label(name, 60) || "Artboard"}`, i),
       );
   items.push(
     action("next", "Next artboard", "next", current === names.length - 1),

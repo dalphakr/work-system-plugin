@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { fileActions } from "../craft-kit/menu.ts";
+import { describeFileAction, fileActions } from "../craft-kit/menu.ts";
 import {
   boardActions,
   editorMenu,
@@ -53,6 +53,7 @@ function fixture() {
           const index = docs.length;
           docs.push({
             uid: ++serial,
+            editToken: `${serial}:0:0:0:0:0`,
             revision: 1,
             dirty: false,
             history: [],
@@ -137,6 +138,39 @@ test("File and Preview match the registered formats and icons", async () => {
   ])
     assert.equal(formats[name].save, undefined);
 });
+test("refused save undo follows the exact edit, even after branching at the same Move label", async () => {
+  const { page, docs, commands } = fixture();
+  await app.open(page, "A.vectorcraft", "YQ==");
+  const doc = docs[0];
+  // Captured with object.move, edit.undo, object.move and select.none.
+  Object.assign(doc, {
+    revision: 4,
+    history: ["Move"],
+    editToken: "1:0:0:0:14:0",
+  });
+  const a = await app.inspect(page);
+  Object.assign(doc, { revision: 7, editToken: "1:0:0:0:15:0" });
+  const b = await app.inspect(page);
+  assert.notEqual(a.token, b.token);
+  Object.assign(doc, { revision: 8, selection: [], selectionBounds: null });
+  assert.equal((await app.inspect(page)).token, b.token);
+  let requests = 0;
+  page.request = async (method, params) => {
+    assert.equal(method, "ui.workSystem.undo");
+    assert.deepEqual(params, { token: b.token });
+    requests++;
+    if (requests === 1) throw Error("Drawing changed during dispatch.");
+  };
+  await assert.rejects(app.undo(page, a.token), /changed/);
+  assert.equal(requests, 0);
+  await assert.rejects(app.undo(page, b.token), /during dispatch/);
+  assert.equal(commands.filter((c) => c.command === "edit.undo").length, 0);
+  await app.undo(page, b.token);
+  assert.equal(requests, 2);
+  await app.undo(page);
+  assert.equal(commands.at(-1).command, "edit.undo");
+});
+
 test("a failed open preserves the live document, a successful reload replaces it", async () => {
   const { page, docs, commands } = fixture();
   await app.open(page, "A.vectorcraft", "YQ==");
@@ -681,6 +715,33 @@ test("artboard navigation is bounded and strips control characters from host lab
     () => {},
   );
   assert.equal(actions.length, 5);
+  assert.deepEqual(
+    actions.slice(1, 4).map((a) => a.checked),
+    [true, false, false],
+  );
+  assert.equal(actions[2].label, "2 B");
+  assert.equal(actions[3].label, "3 B");
+  const last = boardActions(
+    { names: ["A", "B", "B"], current: 2 },
+    async () => {},
+    () => {},
+  );
+  assert.deepEqual(
+    last.slice(1, 4).map((a) => a.checked),
+    [false, false, true],
+  );
+  assert.equal(last[0].disabled, false);
+  assert.equal(last.at(-1).disabled, true);
+  const described = describeFileAction(last[3]);
+  assert.equal(described.icon, undefined);
+  assert.equal(described.checked, true);
+  assert.equal(described.placement, "center");
+  assert.deepEqual(described.counter, { current: 3, total: 3 });
+  const legacy = describeFileAction(last[3], true);
+  assert.equal(legacy.placement, "toolbar");
+  assert.equal(legacy.checked, undefined);
+  assert.equal(legacy.menu, "B 3/3");
+  assert.equal(legacy.label, "3 B");
   assert.equal(actions[0].disabled, true);
   assert.equal(new Set(actions.map((c) => c.id)).size, 5);
   for (const a of actions) {

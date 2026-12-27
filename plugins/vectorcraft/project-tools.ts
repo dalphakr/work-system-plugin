@@ -141,7 +141,7 @@ export function projectTools(
         id: "project-images",
         label: "Project images",
         placement: "toolbar",
-        icon: "image",
+        icon: "imagePlus",
         run: pick,
       });
     if (!small.matches) actions.push(...boardActions(boards, go, showBoards));

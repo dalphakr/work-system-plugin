@@ -6,6 +6,7 @@ import { openArtwork } from "./artwork.ts";
 import {
   binary,
   bytes,
+  checkedOverwrite,
   container,
   generatedArtwork,
   markArtwork,
@@ -185,4 +186,21 @@ test("EPS refuses a stale private outline, including a second live definition", 
     patchDrawing({ ...source, program: records }, drawing(), drawing(13), true),
     /EPS editing records/,
   );
+});
+
+test("only loss-check refusals offer undo on source save", async () => {
+  const mismatched = async () => comparePrograms(drawing(13), drawing());
+  await assert.rejects(checkedOverwrite(mismatched), {
+    name: "UnsafeOverwriteError",
+    message: /^Not saved\. /,
+  });
+  const changed = new Error("Drawing changed while saving.");
+  await assert.rejects(
+    checkedOverwrite(async () => {
+      throw changed;
+    }),
+    (error) => error === changed,
+  );
+  await assert.rejects(mismatched(), (e) => e.name !== "UnsafeOverwriteError");
+  assert.equal(await checkedOverwrite(async () => seed), seed);
 });

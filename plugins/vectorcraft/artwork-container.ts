@@ -2,11 +2,25 @@ import type { CraftPage } from "@work-system/craft-plugin-kit/types";
 import { z } from "zod";
 import { fromBase64, toBase64 } from "../craft-kit/bytes.ts";
 
+class RepresentationError extends Error {}
+
+/** Only a failed loss check on the original path offers an Undo action. */
+export async function checkedOverwrite<T>(save: () => Promise<T>): Promise<T> {
+  try {
+    return await save();
+  } catch (cause) {
+    if (!(cause instanceof RepresentationError)) throw cause;
+    const refusal = new Error(`Not saved. ${cause.message}`);
+    refusal.name = "UnsafeOverwriteError";
+    throw refusal;
+  }
+}
+
 export function requireArt(
   ok: unknown,
   why = "This drawing cannot be updated without changing other artwork.",
 ): asserts ok {
-  if (!ok) throw Error(why);
+  if (!ok) throw new RepresentationError(why);
 }
 // Lossless one-code-unit-per-byte view, including non-UTF8 dictionaries.
 export function binary(data: Uint8Array) {
