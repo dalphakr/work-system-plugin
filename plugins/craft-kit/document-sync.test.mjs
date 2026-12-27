@@ -1,0 +1,400 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { Busy, DocumentSync } from "./document-sync.ts";
+import { OpenFailure } from "./errors.ts";
+import { HostError } from "./host.ts";
+
+const hostError = (code) =>
+  new HostError({ code: -32000, message: code, data: { code } });
+
+// A host and an app that hold the workbook as a string.
+function fixture(t, options = {}) {
+  let disk = options.disk ?? { blob: "v1", etag: "e1", revision: 4 };
+  let draft = options.draft ?? null;
+  let busy = false;
+  let inputs = [];
+  let shown = null;
+  const writes = [];
+  const kept = [];
+  const states = [];
+  const editing = [];
+  const write =
+    options.write ??
+    ((input) => ({ etag: `e${writes.length + 1}w`, revision: input.revision }));
+  const sync = new DocumentSync(
+    {
+      read: async () => {
+        if (disk instanceof Error) throw disk;
+        return disk;
+      },
+      write: async (input) => {
+        writes.push(input);
+        return write(input);
+      },
+      readDraft: async () => draft,
+      keepDraft: async (input) => {
+        kept.push(input);
+        return { revision: input.revision };
+      },
+      discardDraft: async () => {
+        draft = null;
+      },
+      editing: (dirty, revision) => {
+        editing.push({ dirty, revision });
+      },
+    },
+    {
+      canSaveOpened: options.canSaveOpened,
+      show: async (blob) => {
+        if (blob === "broken") throw new OpenFailure("Not a workbook");
+        shown = blob;
+      },
+      capture: async (force) => {
+        if (busy && !force) throw new Busy();
+        // The app posts its save before the bytes come back.
+        sync.appSaved();
+        return shown;
+      },
+      busy: async () => {
+        const next = inputs.shift();
+        next?.();
+        return inputs.length > 0;
+      },
+    },
+    options.writable ?? true,
+    (state) => states.push(state),
+  );
+  t.after(() => sync.dispose());
+  return {
+    sync,
+    writes,
+    kept,
+    states,
+    editing,
+    state: () => states.at(-1),
+    shown: () => shown,
+    /** The member edits: the app shows new content and reports unsaved changes. */
+    edit(blob) {
+      shown = blob;
+      sync.appDirty(true);
+    },
+    /** The app saved on its own and reports no unsaved changes. */
+    appClean() {
+      sync.appDirty(false);
+    },
+    /** The member undoes back to the content the app saved. */
+    undoTo(blob) {
+      shown = blob;
+      sync.appDirty(false);
+    },
+    setDisk(value) {
+      disk = value;
+    },
+    setBusy(value) {
+      busy = value;
+    },
+    /** Steps of an input in progress, one for each time the sync looks at the app. */
+    inputInProgress(steps) {
+      inputs = steps;
+    },
+  };
+}
+
+test("loads the file into the app and allows editing", async (t) => {
+  const f = fixture(t);
+  assert.equal(await f.sync.load(), true);
+  assert.equal(f.shown(), "v1");
+  assert.deepEqual(
+    { ...f.state(), openError: undefined, loadError: undefined },
+    {
+      shown: true,
+      dirty: false,
+      editable: true,
+      reopening: false,
+      problem: null,
+      openError: undefined,
+      loadError: undefined,
+    },
+  );
+  assert.deepEqual(f.writes, []);
+});
+
+test("an edit is saved a second after the last input with the next revision", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fixture(t);
+  await f.sync.load();
+  f.edit("v2");
+  assert.deepEqual(f.editing, [{ dirty: true, revision: 5 }]);
+  t.mock.timers.tick(900);
+  f.sync.activity();
+  t.mock.timers.tick(900);
+  assert.equal(f.writes.length, 0);
+  t.mock.timers.tick(100);
+  await f.sync.flush();
+  assert.deepEqual(f.writes, [{ blob: "v2", ifMatch: "e1", revision: 5 }]);
+  assert.deepEqual(f.editing.at(-1), { dirty: false, revision: 5 });
+  assert.equal(f.state().dirty, false);
+});
+
+test("an edit made while the app saves stays unsaved until the next save", async (t) => {
+  let finish;
+  const f = fixture(t, {
+    write: (input) =>
+      input.revision === 5
+        ? new Promise((resolve) => {
+            finish = resolve;
+          })
+        : { etag: "e3", revision: input.revision },
+  });
+  await f.sync.load();
+  f.edit("v2");
+  const first = f.sync.flush();
+  await new Promise((resolve) => setImmediate(resolve));
+  f.appClean();
+  f.edit("v3");
+  assert.equal(f.state().dirty, true);
+  finish({ etag: "e2", revision: 5 });
+  assert.equal(await first, true);
+  assert.deepEqual(
+    f.writes.map(({ blob, ifMatch, revision }) => [blob, ifMatch, revision]),
+    [
+      ["v2", "e1", 5],
+      ["v3", "e2", 6],
+    ],
+  );
+  assert.equal(f.state().dirty, false);
+});
+
+test("a save asked right after an input includes it", async (t) => {
+  const f = fixture(t);
+  await f.sync.load();
+  // Enter is still on its way to the app when Save arrives.
+  f.inputInProgress([() => f.edit("mine")]);
+  assert.equal(await f.sync.flush(true), true);
+  assert.deepEqual(f.writes, [{ blob: "mine", ifMatch: "e1", revision: 5 }]);
+});
+
+test("undoing back to the saved version leaves nothing to save", async (t) => {
+  const f = fixture(t);
+  await f.sync.load();
+  f.edit("v2");
+  f.undoTo("v1");
+  assert.equal(f.state().dirty, false);
+  assert.equal(await f.sync.flush(), true);
+  assert.deepEqual(f.writes, []);
+});
+
+test("a save waits while the member is in the middle of an input unless forced", async (t) => {
+  const f = fixture(t);
+  await f.sync.load();
+  f.edit("v2");
+  f.setBusy(true);
+  assert.equal(await f.sync.flush(), false);
+  assert.deepEqual(f.writes, []);
+  assert.equal(f.state().problem, null);
+  assert.equal(await f.sync.flush(true), true);
+  assert.deepEqual(
+    f.writes.map((w) => w.blob),
+    ["v2"],
+  );
+});
+
+test("a clean file follows an outside change", async (t) => {
+  const f = fixture(t);
+  await f.sync.load();
+  f.setDisk({ blob: "outside", etag: "e9", revision: 7 });
+  await f.sync.changed("changed", "e9");
+  assert.equal(f.shown(), "outside");
+  assert.equal(f.state().problem, null);
+  f.edit("v2");
+  assert.deepEqual(f.editing.at(-1), { dirty: true, revision: 8 });
+});
+
+test("an outside change waits for an input in progress that becomes an edit", async (t) => {
+  const f = fixture(t);
+  await f.sync.load();
+  f.setDisk({ blob: "outside", etag: "e9", revision: 7 });
+  // The member is typing in a cell, then presses Enter.
+  f.inputInProgress([() => {}, () => {}, () => f.edit("mine")]);
+  await f.sync.changed("changed", "e9");
+  assert.equal(f.shown(), "mine");
+  assert.equal(f.state().problem, "conflict");
+  assert.deepEqual(f.writes, []);
+});
+
+test("an outside change follows once a cancelled input closes", async (t) => {
+  const f = fixture(t);
+  await f.sync.load();
+  f.setDisk({ blob: "outside", etag: "e9", revision: 7 });
+  f.inputInProgress([() => {}, () => {}]);
+  await f.sync.changed("changed", "e9");
+  assert.equal(f.shown(), "outside");
+  assert.equal(f.state().problem, null);
+});
+
+test("only the latest of several outside changes is read", async (t) => {
+  const f = fixture(t);
+  await f.sync.load();
+  f.inputInProgress([() => {}, () => {}, () => {}]);
+  f.setDisk({ blob: "first", etag: "e8", revision: 6 });
+  const first = f.sync.changed("changed", "e8");
+  f.setDisk({ blob: "second", etag: "e9", revision: 7 });
+  const second = f.sync.changed("changed", "e9");
+  await Promise.all([first, second]);
+  assert.equal(f.shown(), "second");
+});
+
+test("an outside change to an edited file waits for Overwrite with the banner's ETag", async (t) => {
+  const f = fixture(t, {
+    write: (input) => {
+      if (input.ifMatch !== "e9") throw hostError("conflict");
+      return { etag: "e10", revision: input.revision };
+    },
+  });
+  await f.sync.load();
+  f.edit("mine");
+  f.setDisk({ blob: "outside", etag: "e9", revision: 7 });
+  await f.sync.changed("changed", "e9");
+  assert.equal(f.state().problem, "conflict");
+  assert.equal(f.shown(), "mine");
+  assert.equal(await f.sync.flush(), false);
+  assert.deepEqual(f.writes, []);
+  assert.equal(await f.sync.resolve("overwrite", "e9"), true);
+  assert.deepEqual(f.writes, [{ blob: "mine", ifMatch: "e9", revision: 5 }]);
+  assert.equal(f.state().problem, null);
+  assert.equal(f.state().dirty, false);
+});
+
+test("Reload drops the edit and shows the outside change", async (t) => {
+  const f = fixture(t);
+  await f.sync.load();
+  f.edit("mine");
+  f.setDisk({ blob: "outside", etag: "e9", revision: 7 });
+  await f.sync.changed("changed", "e9");
+  assert.equal(await f.sync.resolve("reload"), true);
+  assert.equal(f.shown(), "outside");
+  assert.equal(f.state().dirty, false);
+  assert.equal(f.state().problem, null);
+});
+
+test("a save that meets a newer file becomes a conflict", async (t) => {
+  const f = fixture(t, {
+    write: () => {
+      throw hostError("conflict");
+    },
+  });
+  await f.sync.load();
+  f.edit("mine");
+  assert.equal(await f.sync.flush(), false);
+  assert.equal(f.state().problem, "conflict");
+  assert.equal(f.state().dirty, true);
+});
+
+test("an edited file deleted outside is recreated on request", async (t) => {
+  const f = fixture(t);
+  await f.sync.load();
+  f.edit("mine");
+  await f.sync.changed("deleted");
+  assert.equal(f.state().problem, "deleted");
+  assert.deepEqual(f.writes, []);
+  assert.equal(await f.sync.resolve("recreate"), true);
+  assert.deepEqual(f.writes, [{ blob: "mine", ifMatch: null, revision: 5 }]);
+});
+
+test("a kept draft is shown and saved over the file it was based on", async (t) => {
+  const f = fixture(t, {
+    draft: { blob: "draft", ifMatch: "e1", revision: 6 },
+  });
+  await f.sync.load();
+  assert.equal(f.shown(), "draft");
+  assert.equal(f.state().dirty, true);
+  assert.equal(await f.sync.flush(), true);
+  assert.deepEqual(f.writes, [{ blob: "draft", ifMatch: "e1", revision: 6 }]);
+});
+
+test("a draft based on an older file is a conflict", async (t) => {
+  const f = fixture(t, {
+    draft: { blob: "draft", ifMatch: "e0", revision: 6 },
+  });
+  await f.sync.load();
+  assert.equal(f.shown(), "draft");
+  assert.equal(f.state().problem, "conflict");
+  assert.equal(await f.sync.flush(), false);
+});
+
+test("Keep Editing after the source changed keeps the edit as a draft", async (t) => {
+  const f = fixture(t);
+  await f.sync.load();
+  f.edit("mine");
+  await f.sync.changed("sourceChanged");
+  assert.equal(f.state().problem, "source-changed");
+  assert.equal(await f.sync.resolve("keepEditing"), true);
+  assert.deepEqual(f.kept, [{ blob: "mine", ifMatch: "e1", revision: 5 }]);
+  assert.deepEqual(f.writes, []);
+});
+
+test("a read-only file ignores edits and puts the saved file back", async (t) => {
+  const f = fixture(t, { writable: false });
+  await f.sync.load();
+  assert.equal(f.state().editable, false);
+  f.edit("mine");
+  assert.equal(f.state().dirty, false);
+  assert.equal(await f.sync.flush(), true);
+  assert.deepEqual(f.writes, []);
+});
+
+test("losing write access drops an unsaved edit and shows the saved file", async (t) => {
+  const f = fixture(t);
+  await f.sync.load();
+  f.edit("mine");
+  f.sync.setWritable(false);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(f.shown(), "v1");
+  assert.equal(f.state().editable, false);
+  assert.equal(f.state().dirty, false);
+});
+
+test("a file the app can't read reports the app's reason", async (t) => {
+  const f = fixture(t, { disk: { blob: "broken", etag: "e1", revision: 1 } });
+  assert.equal(await f.sync.load(), false);
+  assert.equal(f.state().problem, "load-failed");
+  assert.equal(f.state().openError, "Not a workbook");
+  assert.equal(f.state().editable, false);
+});
+
+test("a failed read can be retried", async (t) => {
+  const f = fixture(t, { disk: hostError("internal") });
+  assert.equal(await f.sync.load(), false);
+  assert.equal(f.state().problem, "load-failed");
+  f.setDisk({ blob: "v1", etag: "e1", revision: 4 });
+  assert.equal(await f.sync.load(), true);
+  assert.equal(f.state().problem, null);
+  assert.equal(f.shown(), "v1");
+});
+
+test("a decoder can restrict one imported file without granting host writes", async (t) => {
+  for (const writable of [true, false]) {
+    let supported = false;
+    const f = fixture(t, { writable, canSaveOpened: () => supported });
+    await f.sync.load();
+    assert.equal(f.state().editable, false);
+    f.edit("ignored");
+    await f.sync.flush(true);
+    assert.equal(f.writes.length, 0);
+    supported = true;
+    assert.equal(f.sync.editable, writable);
+  }
+});
+
+test("a separate engine output keeps the linked document pending until its own capture", async (t) => {
+  const f = fixture(t);
+  await f.sync.load();
+  f.edit("changed");
+  f.sync.appSaved();
+  f.appClean();
+  assert.equal(f.sync.dirty, true);
+  assert.equal(f.writes.length, 0);
+  assert.equal(await f.sync.flush(true), true);
+  assert.equal(f.writes.length, 1);
+  assert.equal(f.writes[0].blob, "changed");
+});

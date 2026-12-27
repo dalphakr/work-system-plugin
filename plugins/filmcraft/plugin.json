@@ -1,0 +1,37 @@
+{
+  "name": "filmcraft",
+  "version": "0.4.0",
+  "description": "Edit video, audio and subtitles on a timeline. Render in the background and create proxies.",
+  "interface": {
+    "displayName": "Video",
+    "composerIcon": "./assets/icon.svg"
+  },
+  "extensions": {
+    "work-system": {
+      "fileTypes": [
+        {
+          "name": "Video Project",
+          "kind": "file",
+          "extension": "fcproj",
+          "icon": "assets/icon.svg"
+        }
+      ],
+      "screens": [
+        {
+          "type": "file",
+          "extensions": ["fcproj"],
+          "resource": "file.html"
+        },
+        {
+          "type": "preview",
+          "extensions": ["fcproj"],
+          "resource": "file.html"
+        },
+        {
+          "type": "global",
+          "resource": "global.html"
+        }
+      ]
+    }
+  }
+}

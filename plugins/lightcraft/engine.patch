@@ -1,0 +1,1446 @@
+diff --git a/apps/lightcraft-web/src/web.rs b/apps/lightcraft-web/src/web.rs
+index 31169ca..9178962 100644
+--- a/apps/lightcraft-web/src/web.rs
++++ b/apps/lightcraft-web/src/web.rs
+@@ -349,10 +349,9 @@ fn services(
+         open_with: None,
+         open_all_with: None,
+         check_editor: None,
+-        open_url: Some(Box::new(|url: &str| {
+-            let w = web_sys::window().ok_or("no window")?;
+-            w.open_with_url_and_target(url, "_blank").map(|_| ()).map_err(|_| "the browser blocked the new tab".to_string())
+-        })),
++        // Host navigation must be explicit. The embedded editor cannot open
++        // vendor links or arbitrary external tabs.
++        open_url: None,
+         pick_folder: None,
+         // the browser reports prefers-color-scheme to egui
+         system_theme: None,
+@@ -649,6 +648,13 @@ impl WebApp {
+             app.ui = ui;
+         }
+         app.ui = app.ui.sanitized();
++        if bridge.is_some() {
++            app.ui.seen_version = Some(env!("CARGO_PKG_VERSION").into());
++            app.ui.filmstrip = false;
++            // First draw is content-only until the host binds a project
++            // document. Inline preview never binds a project document.
++            app.run("workSystem.document", json!({"generation":0,"protected":true,"presets":[]}))?;
++        }
+         app.library_problem = problem;
+         let n = opts.workers.unwrap_or_else(|| {
+             let cores = window().map_or(1, |w| w.navigator().hardware_concurrency() as usize);
+@@ -874,6 +880,7 @@ impl WebApp {
+         let (alive, ready, remote, inline) = self.workers.as_ref().map_or((0, 0, 0, 0), Workers::stats);
+         let (orig_n, orig_bytes) = self.originals.usage();
+         json!({
++            "workSystem": 1,
+             "storage": self.backend.as_ref().map_or("memory", |b| b.kind()),
+             "library": self.lib_dir,
+             "dirty": self.files.is_dirty(),
+@@ -942,6 +949,17 @@ impl eframe::App for WebApp {
+         let ctx = ui.ctx().clone();
+         self.import_dropped(&ctx);
+         self.app.ui(ui);
++        // Local canvas only. A request carries a generation and a picker index,
++        // never a filesystem path, permission, URL or arbitrary host command.
++        if let Some(request) = self.app.take_work_system_request()
++            && let Some(canvas) = window().and_then(|w| w.document()).and_then(|d| d.get_element_by_id("lightcraft_canvas"))
++        {
++            let init = web_sys::CustomEventInit::new();
++            init.set_detail(&JsValue::from_str(&request));
++            if let Ok(event) = web_sys::CustomEvent::new_with_event_init_dict("lightcraft:request", &init) {
++                let _ = canvas.dispatch_event(&event);
++            }
++        }
+         // eframe's web runner ignores `ViewportCommand::Title`: name the open photo in the page title
+         let title = self.app.page_title(self.files.is_dirty() || self.flushing.get());
+         if title != self.title
+diff --git a/crates/ui-egui/src/app.rs b/crates/ui-egui/src/app.rs
+index 7a97e31..0ea413c 100644
+--- a/crates/ui-egui/src/app.rs
++++ b/crates/ui-egui/src/app.rs
+@@ -83,6 +83,8 @@ impl LightcraftApp {
+         // AI mask requests run on the model's worker; frames apply their results (never wait)
+         session.segmenter.background = true;
+         Self {
++            #[cfg(target_arch = "wasm32")]
++            work_system: None,
+             session,
+             ui: UiState::default(),
+             services,
+@@ -298,6 +300,10 @@ impl LightcraftApp {
+ 
+     /// Run a UI or engine command by id. The single entry point for every frontend path.
+     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
++        #[cfg(target_arch = "wasm32")]
++        if id.starts_with("workSystem.") {
++            return crate::work_system::command(self, id, params);
++        }
+         self.run_typed(id, params).map_err(|e| e.message)
+     }
+ 
+diff --git a/crates/ui-egui/src/app/shell.rs b/crates/ui-egui/src/app/shell.rs
+index 074150e..3220f82 100644
+--- a/crates/ui-egui/src/app/shell.rs
++++ b/crates/ui-egui/src/app/shell.rs
+@@ -63,6 +63,11 @@ pub(super) fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
+     if craft::ui::runtime::measure::active(ui.ctx()) {
+         return;
+     }
++    #[cfg(target_arch = "wasm32")]
++    if app.work_system.is_some() {
++        crate::work_system::show(app, ui);
++        return;
++    }
+     // Fullscreen preview and its reveal rules remain LightCraft's existing presentation path.
+     // A given Standard mode prevents a separate framework-owned screen-mode preference.
+     // The migrated shell owns placement, not the spacing of still-unported controls.
+diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
+index 61a7b64..a6d52a2 100644
+--- a/crates/ui-egui/src/lib.rs
++++ b/crates/ui-egui/src/lib.rs
+@@ -58,6 +58,8 @@ pub mod theme;
+ mod thumb;
+ pub mod widgets;
+ pub mod window_place;
++#[cfg(target_arch = "wasm32")]
++mod work_system;
+ 
+ #[cfg(test)]
+ mod test_budget;
+@@ -152,6 +154,8 @@ impl QuitPrompt {
+ }
+ 
+ pub struct LightcraftApp {
++    #[cfg(target_arch = "wasm32")]
++    work_system: Option<work_system::Workspace>,
+     /// Per-catalog-revision caches of library-wide results the panels show every frame
+     /// (expensive on big libraries).
+     pub caches: Caches,
+diff --git a/crates/ui-egui/src/menus/run.rs b/crates/ui-egui/src/menus/run.rs
+index 14e1559..f2282c8 100644
+--- a/crates/ui-egui/src/menus/run.rs
++++ b/crates/ui-egui/src/menus/run.rs
+@@ -371,6 +371,13 @@ fn theme_command(app: &mut LightcraftApp, p: &Value) -> Result<Value, String> {
+ 
+ /// Handle UI commands; `None` means "not a UI command — send it to the engine".
+ pub fn run_ui_command(app: &mut LightcraftApp, id: &str, p: &Value) -> Option<Result<Value, String>> {
++    #[cfg(target_arch = "wasm32")]
++    match id {
++        "app.help" => return run_ui_command(app, "app.shortcuts", p),
++        "view.enterFullScreen" => return run_ui_command(app, "view.fullScreenPreview", p),
++        "view.secondWindow" | "app.quit" => return Some(Err("Use the Work System file tab menu.".into())),
++        _ => {}
++    }
+     if matches!(id, "ui.dock" | "ui.dock.reset") {
+         return Some(crate::docking::command(app, id == "ui.dock.reset", p));
+     }
+diff --git a/crates/ui-egui/src/panels/bottombar.rs b/crates/ui-egui/src/panels/bottombar.rs
+index e09964f..1a31be0 100644
+--- a/crates/ui-egui/src/panels/bottombar.rs
++++ b/crates/ui-egui/src/panels/bottombar.rs
+@@ -27,7 +27,7 @@ const VIEW_MODES: &[(&str, Icon, ViewMode, &str)] = &[
+ ];
+ 
+ /// The bottom bar's zoom dropdown, up to the detail view's 1600 % ceiling (`state::MAX_ZOOM`).
+-const ZOOM_MENU: &[(&str, Zoom)] = &[
++pub(crate) const ZOOM_MENU: &[(&str, Zoom)] = &[
+     ("Fit", Zoom::Fit),
+     ("Fill", Zoom::Fill),
+     ("50%", Zoom::Percent(50.0)),
+@@ -299,8 +299,9 @@ fn right_side(app: &mut LightcraftApp, ui: &mut egui::Ui, full: Rect, compact_zo
+             let _ = app.run("view.filmstrip", json!({}));
+         }
+     } else if matches!(app.ui.view, ViewMode::Detail | ViewMode::Compare) {
+-        if icon_button(&mut child, "beforeAfter", Icon::BeforeAfter, vec2(30.0, 30.0), app.ui.before_after.is_layout(), true, "Before/After (Y)")
+-            .clicked()
++        if !cfg!(target_arch = "wasm32")
++            && icon_button(&mut child, "beforeAfter", Icon::BeforeAfter, vec2(30.0, 30.0), app.ui.before_after.is_layout(), true, "Before/After (Y)")
++                .clicked()
+         {
+             let _ = app.run("view.beforeAfter", json!({}));
+         }
+diff --git a/crates/ui-egui/src/panels/detail.rs b/crates/ui-egui/src/panels/detail.rs
+index 71197ae..05625a9 100644
+--- a/crates/ui-egui/src/panels/detail.rs
++++ b/crates/ui-egui/src/panels/detail.rs
+@@ -205,7 +205,13 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
+     let frame = Frame::with_lens(photo.width.max(1) as usize, photo.height.max(1) as usize, &d, !crop_tool, photo.embedded_lens.as_deref());
+     let aspect = frame.aspect() as f32;
+     let ppp = ui.ctx().pixels_per_point();
+-    let area = canvas.shrink(loupe_margin(fullscreen, crop_tool));
++    let margin = if cfg!(target_arch = "wasm32") && !fullscreen && !crop_tool {
++        let gap: f32 = if ui.ctx().content_rect().width() <= 675.0 { 16.0 } else { 32.0 };
++        gap.min(0.2 * canvas.width().min(canvas.height()).max(0.0))
++    } else {
++        loupe_margin(fullscreen, crop_tool)
++    };
++    let area = canvas.shrink(margin);
+     let native = output_px(&frame);
+     let texture_side = texture_side(ui.ctx());
+     // two views (before, after): side by side or stacked
+diff --git a/crates/ui-egui/src/panels/edit.rs b/crates/ui-egui/src/panels/edit.rs
+index 14356e4..54eb756 100644
+--- a/crates/ui-egui/src/panels/edit.rs
++++ b/crates/ui-egui/src/panels/edit.rs
+@@ -241,26 +241,28 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
+     if app.ui.soft_proof {
+         soft_proofing(app, ui, id);
+     }
+-    camera_line(app, ui, id, &t);
+-    // header: Edit + Auto / B&W / HDR
++    let web = cfg!(target_arch = "wasm32");
+     let mut reset_clicked = false;
+-    let (hr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
+-    ui.painter().text(pos2(hr.left() + 24.0, hr.bottom() - 10.0), Align2::LEFT_CENTER, crate::i18n::tr("Edit"), t.semibold(15.0), t.text);
+-    egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 8, bottom: 14 }).show(ui, |ui| {
+-        let tip = reset_tip(&app.ui.settings.keymap, ui.ctx().os() == egui::os::OperatingSystem::Mac);
+-        let clicks = header_buttons(ui, crate::is_bw(&d), d.hdr.enabled, &tip);
+-        if clicks.auto {
+-            let _ = app.run("develop.auto", json!({}));
+-            app.toast(ui.ctx(), crate::i18n::tr("Auto settings applied"));
+-        }
+-        if clicks.bw {
+-            let _ = app.run("develop.treatment", json!({}));
+-        }
+-        if clicks.hdr {
+-            let _ = app.run("develop.hdr", json!({"enabled": !d.hdr.enabled}));
+-        }
+-        reset_clicked = clicks.reset;
+-    });
++    if !web {
++        camera_line(app, ui, id, &t);
++        let (hr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
++        ui.painter().text(pos2(hr.left() + 24.0, hr.bottom() - 10.0), Align2::LEFT_CENTER, crate::i18n::tr("Edit"), t.semibold(15.0), t.text);
++        egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 8, bottom: 14 }).show(ui, |ui| {
++            let tip = reset_tip(&app.ui.settings.keymap, ui.ctx().os() == egui::os::OperatingSystem::Mac);
++            let clicks = header_buttons(ui, crate::is_bw(&d), d.hdr.enabled, &tip);
++            if clicks.auto {
++                let _ = app.run("develop.auto", json!({}));
++                app.toast(ui.ctx(), crate::i18n::tr("Auto settings applied"));
++            }
++            if clicks.bw {
++                let _ = app.run("develop.treatment", json!({}));
++            }
++            if clicks.hdr {
++                let _ = app.run("develop.hdr", json!({"enabled": !d.hdr.enabled}));
++            }
++            reset_clicked = clicks.reset;
++        });
++    }
+     if let Some(why) = &preview_only {
+         let reload = egui::Frame::NONE
+             .inner_margin(egui::Margin { left: 24, right: 22, top: 0, bottom: 12 })
+@@ -286,11 +288,17 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
+             });
+         });
+     }
+-    divider(ui);
++    if !web {
++        divider(ui);
++    }
+     // profile row
+-    egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 14, bottom: 14 }).show(ui, |ui| {
++    let margin = if web { egui::Margin::symmetric(16, 4) } else { egui::Margin { left: 24, right: 22, top: 14, bottom: 14 } };
++    egui::Frame::NONE.inner_margin(margin).show(ui, |ui| {
+         ui.horizontal(|ui| {
+-            ui.label(egui::RichText::new(crate::i18n::tr("Profile")).font(t.font(13.0)).color(t.text_dim));
++            let label = ui.label(egui::RichText::new(crate::i18n::tr("Profile")).font(t.font(if web { 14.0 } else { 13.0 })).color(t.text_dim));
++            if web {
++                ui.add_space((96.0 - label.rect.width()).max(0.0));
++            }
+             let name = app.session.profile_info(&d.profile.id).map(|(name, _)| name).unwrap_or("Color");
+             // a long name is cut short before Browse Profiles: a wider row would widen the whole panel's
+             // content, and the sliders below would run past its edge
+@@ -325,6 +333,39 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
+             });
+         });
+     });
++    if web {
++        egui::Frame::NONE.inner_margin(egui::Margin { left: 16, right: 16, top: 4, bottom: 12 }).show(ui, |ui| {
++            let (_, row) = ui.allocate_space(vec2(ui.available_width(), 28.0));
++            let mut clicked = None;
++            for (i, (name, on)) in [("Auto", false), ("B&W", crate::is_bw(&d)), ("HDR", d.hdr.enabled)].into_iter().enumerate() {
++                let rect = Rect::from_min_size(row.min + vec2(i as f32 * row.width() / 3.0, 0.0), vec2(row.width() / 3.0, row.height()));
++                let hit = crate::widgets::HitArea::new(name.to_string(), ui.scope_id().with(("ws-quick", name))).selected(on).show_at(ui, rect);
++                if on || hit.hovered() {
++                    ui.painter().rect_filled(rect, 4.0, t.hover);
++                }
++                if i > 0 {
++                    ui.painter().line_segment([rect.left_top(), rect.left_bottom()], Stroke::new(1.0, t.button_border));
++                }
++                ui.painter().text(rect.center(), Align2::CENTER_CENTER, name, t.semibold(14.0), t.text);
++                hit.face_under_ring();
++                if hit.clicked() {
++                    clicked = Some(i);
++                }
++            }
++            ui.painter().rect_stroke(row, 8.0, Stroke::new(1.0, t.button_border), egui::StrokeKind::Inside);
++            let action = match clicked {
++                Some(0) => Some(("develop.auto", json!({}))),
++                Some(1) => Some(("develop.treatment", json!({}))),
++                Some(2) => Some(("develop.hdr", json!({"enabled": !d.hdr.enabled}))),
++                _ => None,
++            };
++            if let Some((cmd, args)) = action
++                && let Err(e) = app.run(cmd, args)
++            {
++                app.toast_error(ui.ctx(), e);
++            }
++        });
++    }
+     if d.profile.id != "lc.color" {
+         control(app, ui, &d, "profile.amount", true);
+         ui.add_space(6.0);
+@@ -358,20 +399,30 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
+                 ui.add_space(6.0);
+             }
+         }
+-        let open = app.ui.flyout_open("curve");
+-        if flyout_row(ui, "curve", crate::i18n::tr("Curve"), Icon::Curve, open).clicked() {
+-            app.ui.toggle_flyout("curve");
+-        }
+-        if open {
+-            curve_editor(app, ui, id, d);
++        if !web {
++            let open = app.ui.flyout_open("curve");
++            if flyout_row(ui, "curve", crate::i18n::tr("Curve"), Icon::Curve, open).clicked() {
++                app.ui.toggle_flyout("curve");
++            }
++            if open {
++                curve_editor(app, ui, id, d);
++            }
+         }
+         ui.add_space(8.0);
+     });
+     section(app, ui, &d, "color", "Color", |app, ui, d| {
+         // White balance row
+-        egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 2, bottom: 2 }).show(ui, |ui| {
++        let margin = if web { egui::Margin::symmetric(16, 2) } else { egui::Margin { left: 24, right: 22, top: 2, bottom: 2 } };
++        egui::Frame::NONE.inner_margin(margin).show(ui, |ui| {
+             ui.horizontal(|ui| {
+-                ui.label(egui::RichText::new(crate::i18n::tr("White Balance")).font(t.font(13.0)).color(t.text_dim));
++                let label = ui.label(
++                    egui::RichText::new(crate::i18n::tr(if web { "White balance" } else { "White Balance" }))
++                        .font(t.font(if web { 14.0 } else { 13.0 }))
++                        .color(t.text_dim),
++                );
++                if web {
++                    ui.add_space((96.0 - label.rect.width()).max(0.0));
++                }
+                 color_controls::preset(app, ui, d.wb.mode);
+                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                     let active = app.ui.tool == "wbPicker";
+@@ -400,19 +451,21 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
+         color_controls::adjustment(app, ui, d, "color.vibrance");
+         color_controls::adjustment(app, ui, d, "color.saturation");
+         ui.add_space(6.0);
+-        let open = app.ui.flyout_open("mixer");
+-        if flyout_row(ui, "mixer", if crate::is_bw(d) { "B&W Mixer" } else { "Color Mixer" }, Icon::Radial, open).clicked() {
+-            app.ui.toggle_flyout("mixer");
+-        }
+-        if open {
+-            mixer(app, ui, d);
+-        }
+-        let open = app.ui.flyout_open("grading");
+-        if flyout_row(ui, "grading", crate::i18n::tr("Color Grading"), Icon::Presets, open).clicked() {
+-            app.ui.toggle_flyout("grading");
+-        }
+-        if open {
+-            grading(app, ui, d, id);
++        if !web {
++            let open = app.ui.flyout_open("mixer");
++            if flyout_row(ui, "mixer", if crate::is_bw(d) { "B&W Mixer" } else { "Color Mixer" }, Icon::Radial, open).clicked() {
++                app.ui.toggle_flyout("mixer");
++            }
++            if open {
++                mixer(app, ui, d);
++            }
++            let open = app.ui.flyout_open("grading");
++            if flyout_row(ui, "grading", crate::i18n::tr("Color Grading"), Icon::Presets, open).clicked() {
++                app.ui.toggle_flyout("grading");
++            }
++            if open {
++                grading(app, ui, d, id);
++            }
+         }
+         ui.add_space(8.0);
+     });
+@@ -435,6 +488,25 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
+         }
+         ui.add_space(8.0);
+     });
++    if web {
++        for (key, label) in [("curve", "Curve"), ("mixer", if crate::is_bw(&d) { "B&W mixer" } else { "Color mixer" }), ("grading", "Color grading")]
++        {
++            let open = app.ui.flyout_open(key);
++            let (heading, _) = section_header(ui, key, label, open, None);
++            if heading.clicked() {
++                app.ui.toggle_flyout(key);
++            }
++            if open {
++                match key {
++                    "curve" => curve_editor(app, ui, id, &d),
++                    "mixer" => mixer(app, ui, &d),
++                    _ => grading(app, ui, &d, id),
++                }
++                ui.add_space(8.0);
++            }
++            divider(ui);
++        }
++    }
+     section(app, ui, &d, "detail", "Detail", |app, ui, d| {
+         for c in ["detail.sharpenAmount", "detail.sharpenRadius", "detail.sharpenDetail", "detail.sharpenMasking"] {
+             control(app, ui, d, c, c == "detail.sharpenAmount" || d.detail.sharpen_amount > 0.0);
+diff --git a/crates/ui-egui/src/panels/edit/grading.rs b/crates/ui-egui/src/panels/edit/grading.rs
+index c2387fe..a0d3fc5 100644
+--- a/crates/ui-egui/src/panels/edit/grading.rs
++++ b/crates/ui-egui/src/panels/edit/grading.rs
+@@ -93,9 +93,21 @@ pub(super) fn grading(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSet
+         ui.horizontal(|ui| {
+             ui.spacing_mut().item_spacing.x = 4.0;
+             for (key, tip, icon) in GRADING_TABS {
+-                if crate::widgets::icon_button(ui, &format!("grading-{key}"), icon, vec2(28.0, 28.0), key == mode, true, crate::i18n::tr(tip))
+-                    .clicked()
+-                {
++                let web = cfg!(target_arch = "wasm32");
++                let choice = crate::widgets::icon_button(
++                    ui,
++                    &format!("grading-{key}"),
++                    icon,
++                    vec2(28.0, 28.0),
++                    !web && key == mode,
++                    true,
++                    crate::i18n::tr(tip),
++                );
++                if web && key == mode {
++                    let r = choice.rect;
++                    ui.painter().line_segment([r.left_bottom(), r.right_bottom()], Stroke::new(1.5, Tokens::get(ui.ctx()).text));
++                }
++                if choice.clicked() {
+                     app.ui.grading_mode = key.to_string();
+                 }
+             }
+diff --git a/crates/ui-egui/src/panels/edit/histogram.rs b/crates/ui-egui/src/panels/edit/histogram.rs
+index cc0e97a..aef34f1 100644
+--- a/crates/ui-egui/src/panels/edit/histogram.rs
++++ b/crates/ui-egui/src/panels/edit/histogram.rs
+@@ -97,7 +97,9 @@ pub(crate) fn histogram(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId)
+     // row under the plot
+     let hdr = flow.hdr_bins();
+     let legend = 26.0 * flow.morph;
+-    let (r, _) = ui.allocate_exact_size(vec2(w, 118.0 + legend), Sense::hover());
++    let web = cfg!(target_arch = "wasm32");
++    let height = if web { 98.0 } else { 118.0 };
++    let (r, _) = ui.allocate_exact_size(vec2(w, height + legend), Sense::hover());
+     // The panel paints the plot; the framework senses it (a click, the zones' drags and double-clicks, its node). A
+     // measuring run senses nothing.
+     let live = crate::panels::detail::host::live(ui);
+@@ -121,8 +123,12 @@ pub(crate) fn histogram(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId)
+     }
+     // an owned painter: the clipping buttons below borrow the Ui mutably
+     let p = &ui.painter().clone();
+-    p.rect_filled(r, 0.0, t.button);
+-    let plot = Rect::from_min_max(r.min + vec2(0.0, 6.0), pos2(r.right(), r.bottom() - 26.0 - legend));
++    let plot = Rect::from_min_max(r.min + vec2(0.0, if web { 0.0 } else { 6.0 }), pos2(r.right(), r.bottom() - 26.0 - legend));
++    if web {
++        p.rect_filled(plot, 6.0, t.button);
++    } else {
++        p.rect_filled(r, 0.0, t.button);
++    }
+     // Lightroom Classic's tonal zones (Blacks / Shadows / Exposure / Highlights / Whites across the
+     // plot): a drag over one moves its control (the band and the readout show which and how far), a
+     // double-click puts it back to its default, and Shift drags a tenth as far. Only the pass that draws
+@@ -257,8 +263,11 @@ pub(crate) fn histogram(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId)
+         if !parts.is_empty() {
+             let text = parts.join(" · ");
+             let y = r.bottom() - 13.0;
+-            let x = r.left() + r.width() / 2.0;
+-            p.text(pos2(x, y), Align2::CENTER_CENTER, text, t.font(12.5), t.text_label);
++            if web {
++                p.with_clip_rect(r).text(pos2(r.left(), y), Align2::LEFT_CENTER, text, t.font(12.0), t.text_dim);
++            } else {
++                p.text(pos2(r.center().x, y), Align2::CENTER_CENTER, text, t.font(12.5), t.text_label);
++            }
+         }
+     }
+ }
+diff --git a/crates/ui-egui/src/panels/edit/mixer.rs b/crates/ui-egui/src/panels/edit/mixer.rs
+index 4c09afb..dc8425e 100644
+--- a/crates/ui-egui/src/panels/edit/mixer.rs
++++ b/crates/ui-egui/src/panels/edit/mixer.rs
+@@ -130,6 +130,18 @@ pub(super) fn mixer(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSetti
+         return;
+     }
+     let pick = |ui: &mut egui::Ui, id: &str, items: &[(&str, &str)], current: &str| {
++        if cfg!(target_arch = "wasm32") && id == "mixerTab" {
++            let mut picked = None;
++            ui.horizontal(|ui| {
++                ui.add_space(16.0);
++                for &(title, key) in items {
++                    if group_tab(ui, key, title, key == current).clicked() {
++                        picked = Some(key.to_string());
++                    }
++                }
++            });
++            return picked;
++        }
+         let at = items.iter().position(|(_, k)| *k == current).unwrap_or(0);
+         egui::Frame::NONE
+             .inner_margin(egui::Margin { left: 24, right: 22, top: 6, bottom: 2 })
+diff --git a/crates/ui-egui/src/panels/right.rs b/crates/ui-egui/src/panels/right.rs
+index 851a26d..1fa5601 100644
+--- a/crates/ui-egui/src/panels/right.rs
++++ b/crates/ui-egui/src/panels/right.rs
+@@ -76,13 +76,13 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
+             return;
+         };
+         // the Edit panel's histogram stays above its sliders as they scroll (#2679)
+-        if app.ui.right == RightPanel::Edit && app.ui.histogram {
++        if app.ui.right == RightPanel::Edit && app.ui.histogram && !cfg!(target_arch = "wasm32") {
+             ui.spacing_mut().item_spacing.y = 0.0;
+             super::edit::histogram(app, ui, id);
+         }
+         // under it, also above the scrolling sliders: the values of the pixel under the pointer
+         // (Window ▸ Pixel Values) and the scope chosen in Window ▸ Vectorscope
+-        if app.ui.right == RightPanel::Edit {
++        if app.ui.right == RightPanel::Edit && !cfg!(target_arch = "wasm32") {
+             ui.spacing_mut().item_spacing.y = 0.0;
+             super::scopes::request_frame(app, ui, id);
+             if app.ui.pixel_values {
+@@ -113,7 +113,21 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
+         let scrolled = area.show(ui, |ui| {
+             ui.spacing_mut().item_spacing.y = 0.0;
+             match app.ui.right {
+-                RightPanel::Edit => super::edit::show(app, ui, id),
++                RightPanel::Edit => {
++                    if cfg!(target_arch = "wasm32") {
++                        if app.ui.histogram {
++                            egui::Frame::NONE
++                                .inner_margin(egui::Margin { left: 16, right: 16, top: 12, bottom: 0 })
++                                .show(ui, |ui| super::edit::histogram(app, ui, id));
++                        }
++                        super::scopes::request_frame(app, ui, id);
++                        if app.ui.pixel_values {
++                            super::pixel_values::show(app, ui, id);
++                        }
++                        super::scopes::show(app, ui, id);
++                    }
++                    super::edit::show(app, ui, id);
++                }
+                 RightPanel::Profiles => super::profiles::show(app, ui, id),
+                 RightPanel::Crop => crop(app, ui, id),
+                 RightPanel::Remove => remove(app, ui, id),
+diff --git a/crates/ui-egui/src/panels/topbar.rs b/crates/ui-egui/src/panels/topbar.rs
+index 1ca873c..87006f9 100644
+--- a/crates/ui-egui/src/panels/topbar.rs
++++ b/crates/ui-egui/src/panels/topbar.rs
+@@ -100,7 +100,7 @@ fn nav_buttons(app: &mut LightcraftApp, ui: &mut egui::Ui, search_left: f32) {
+ 
+ /// The centred search field: the framework's search field (glyph, placeholder, clear part, focus ring).
+ /// The library filters as the text changes.
+-fn search_field(app: &mut LightcraftApp, ui: &mut egui::Ui, _t: &Tokens, sr: Rect) {
++pub(crate) fn search_field(app: &mut LightcraftApp, ui: &mut egui::Ui, _t: &Tokens, sr: Rect) {
+     use craft::ui::contract::{Bind, Props as _, Show as _};
+     if std::mem::take(&mut app.ui.focus_search) {
+         crate::text_field::focus(ui.ctx(), "field:search");
+@@ -135,7 +135,7 @@ fn search_field(app: &mut LightcraftApp, ui: &mut egui::Ui, _t: &Tokens, sr: Rec
+ }
+ 
+ /// The filter icon beside the search field, with the active-filter badge.
+-fn filter_button(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, sr: Rect) {
++pub(crate) fn filter_button(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, sr: Rect) {
+     // filter icon right of the search field
+     let fr = Rect::from_center_size(pos2(sr.right() + 22.0, sr.center().y), vec2(28.0, 28.0));
+     let filtering = app.session.filter != Default::default() || app.ui.filter_bar;
+diff --git a/crates/ui-egui/src/theme.rs b/crates/ui-egui/src/theme.rs
+index ffcac3a..1543cd4 100644
+--- a/crates/ui-egui/src/theme.rs
++++ b/crates/ui-egui/src/theme.rs
+@@ -237,7 +237,7 @@ impl Tokens {
+     pub fn for_kind(kind: ThemeKind) -> Tokens {
+         let rgb = |v: u32| Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8);
+         let base = Tokens::default();
+-        match kind {
++        let native = match kind {
+             ThemeKind::Charcoal => base,
+             ThemeKind::Midnight => Tokens {
+                 chrome: rgb(0x1e1e1e),
+@@ -325,6 +325,29 @@ impl Tokens {
+                 caution: rgb(0xb0761a),
+                 ..base
+             },
++        };
++        if !cfg!(target_arch = "wasm32") {
++            return native;
++        }
++        // Work System video/photo surface tokens (Light / Dark).
++        let gray = |light, dark| Color32::from_gray(if kind.is_dark() { dark } else { light });
++        Tokens {
++            chrome: gray(255, 10),
++            canvas: gray(245, 23),
++            grid_bg: gray(245, 23),
++            text: gray(10, 250),
++            text_label: gray(10, 250),
++            text_dim: gray(115, 163),
++            divider: gray(240, 28),
++            hover: gray(245, 38),
++            tool_active: gray(245, 38),
++            pressed: gray(235, 48),
++            button: gray(245, 23),
++            field: gray(255, 23),
++            button_border: gray(229, 51),
++            field_border: gray(229, 51),
++            icon: gray(115, 163),
++            ..native
+         }
+     }
+ 
+diff --git a/crates/ui-egui/src/widgets.rs b/crates/ui-egui/src/widgets.rs
+index 37cfcd5..e661cad 100644
+--- a/crates/ui-egui/src/widgets.rs
++++ b/crates/ui-egui/src/widgets.rs
+@@ -513,15 +513,16 @@ pub fn section_header(ui: &mut Ui, id: &str, title: &str, open: bool, enabled: O
+     let title = crate::i18n::tr(title);
+     let t = Tokens::get(ui.ctx());
+     let w = ui.available_width();
+-    let (_, r) = ui.allocate_space(vec2(w, 52.0));
++    let web = cfg!(target_arch = "wasm32");
++    let (_, r) = ui.allocate_space(vec2(w, if web { 36.0 } else { 52.0 }));
+     let resp = HitArea::new(title.to_string(), ui.scope_id().with(("section", id))).widget(format!("section:{id}")).expanded(open).show_at(ui, r);
+     let p = ui.painter();
+     if ui.rect_contains_pointer(r) {
+         p.rect_filled(r, 0.0, t.chrome.gamma_multiply(1.06));
+     }
+-    let chev = Rect::from_center_size(pos2(r.left() + 30.0, r.center().y), vec2(16.0, 16.0));
++    let chev = Rect::from_center_size(pos2(r.left() + if web { 24.0 } else { 30.0 }, r.center().y), vec2(16.0, 16.0));
+     paint(p, chev, if open { Icon::ChevronDown } else { Icon::ChevronRight }, t.text_label);
+-    p.text(pos2(r.left() + 44.0, r.center().y), Align2::LEFT_CENTER, title, t.semibold(14.0), t.text);
++    p.text(pos2(r.left() + if web { 38.0 } else { 44.0 }, r.center().y), Align2::LEFT_CENTER, title, t.semibold(14.0), t.text);
+     // the face fills the leaf's focus ring: it goes under it, not over it
+     resp.face_under_ring();
+     let mut toggled = None;
+diff --git a/crates/ui-egui/src/widgets/slider.rs b/crates/ui-egui/src/widgets/slider.rs
+index d993f81..cd02006 100644
+--- a/crates/ui-egui/src/widgets/slider.rs
++++ b/crates/ui-egui/src/widgets/slider.rs
+@@ -255,6 +255,25 @@ fn show_row(props: &mut RowProps<'_>, ui: &mut Ui) {
+     let (id, enabled, value, scrub_rate) = (props.id, props.enabled, props.value, props.scrub_rate);
+     let name = props.name.clone();
+     // A vertical wheel edits only a row a press selected; a sideways swipe edits the row under the pointer.
++    // In the web inspector the SDK's enclosing Field owns the label so
++    // scrubbing, reset, text editing, focus and undo remain one control.
++    let inline = cfg!(target_arch = "wasm32")
++        && ui.available_width() >= 234.0
++        && matches!(
++            spec.id,
++            "light.exposure"
++                | "light.contrast"
++                | "light.highlights"
++                | "light.shadows"
++                | "light.whites"
++                | "light.blacks"
++                | "wb.temp"
++                | "wb.tint"
++                | "wb.tempRel"
++                | "wb.tintRel"
++                | "color.vibrance"
++                | "color.saturation"
++        );
+     let out = with_env(
+         ui,
+         |set| {
+@@ -264,42 +283,57 @@ fn show_row(props: &mut RowProps<'_>, ui: &mut Ui) {
+         },
+         |ui| {
+             egui::Frame::NONE
+-                .inner_margin(egui::Margin { left: 24, right: 22, top: 0, bottom: 0 })
++                .inner_margin(if inline { egui::Margin::symmetric(16, 2) } else { egui::Margin { left: 24, right: 22, top: 0, bottom: 0 } })
+                 .show(ui, |ui| {
+-                    let face = (enabled && ui.is_enabled()).then(|| track_face(&spec.track)).flatten();
+-                    let mut field = SliderField::new(name.clone(), Bind::given(value).reset(spec.default), spec.min..=spec.max)
+-                        .id(id)
+-                        .step(spec.step)
+-                        .wheel_step(nudge)
+-                        .key_policy(policy)
+-                        .pointer_model_step(spec.step)
+-                        .scrub_step(scrub_rate)
+-                        // Shift drags a tenth as far, as Lightroom's sliders do
+-                        .pointer_modifiers(DragModifiers::new(Some(DragModifier::Shift), None))
+-                        // the product's whole-value grammar: +12 is absolute, either decimal separator, K or %
+-                        .number_codec(
+-                            NumberCodec::new(Reader::new(), usize::from(spec.decimals))
+-                                .parse_with(move |text| super::typed_value(&number_spec, text)),
+-                        )
+-                        .scale(if spec.id == "wb.temp" { SliderScale::custom(kelvin_position, kelvin_value_at) } else { SliderScale::Linear })
+-                        .fill(false)
+-                        .tooltip(crate::i18n::tr(VALUE_HINT).to_owned())
+-                        .enabled(enabled)
+-                        .sizing(Sizing::FillWidth);
+-                    if let Some(face) = face {
+-                        field = field.track_face(face);
++                    let make = |ui: &Ui| {
++                        let face = (enabled && ui.is_enabled()).then(|| track_face(&spec.track)).flatten();
++                        let mut field = SliderField::new(name.clone(), Bind::given(value).reset(spec.default), spec.min..=spec.max)
++                            .id(id)
++                            .step(spec.step)
++                            .wheel_step(nudge)
++                            .key_policy(policy)
++                            .pointer_model_step(spec.step)
++                            .scrub_step(scrub_rate)
++                            // Shift drags a tenth as far, as Lightroom's sliders do
++                            .pointer_modifiers(DragModifiers::new(Some(DragModifier::Shift), None))
++                            // the product's whole-value grammar: +12 is absolute, either decimal separator, K or %
++                            .number_codec(
++                                NumberCodec::new(Reader::new(), usize::from(spec.decimals))
++                                    .parse_with(move |text| super::typed_value(&number_spec, text)),
++                            )
++                            .scale(if spec.id == "wb.temp" { SliderScale::custom(kelvin_position, kelvin_value_at) } else { SliderScale::Linear })
++                            .fill(false)
++                            .tooltip(crate::i18n::tr(VALUE_HINT).to_owned())
++                            .enabled(enabled)
++                            .sizing(Sizing::FillWidth);
++                        if let Some(face) = face {
++                            field = field.track_face(face);
++                        }
++                        field
++                    };
++                    if inline {
++                        use craft::ui::contract::{ShowContainer as _, SideLabel};
++                        use craft::ui::form::{Field, SliderFieldLayout};
++                        let (_, row) = ui.allocate_space(egui::vec2(ui.available_width(), 28.0));
++                        return Field::new(name.clone())
++                            .id_salt(("ws-value", id))
++                            .side(SideLabel::new().scrub(true))
++                            .show_at(ui, row, |ui, _| make(ui).layout(SliderFieldLayout::Inline).show(ui))
++                            .inner;
+                     }
++                    let mut field = make(ui);
+                     // The row takes the room it measures at the panel's width and is shown there. Measured in the
+                     // flow of the run it is in, so the body's measuring run and its real run record and check the same
+                     // leaf (a measure wrapped in a measuring run of its own was a leaf the real run never asked).
+                     let width = ui.available_width().max(1.0);
+                     let size = field.measure_in(ui, Proposal::Width(width));
+                     let (_, room) = ui.allocate_space(egui::vec2(width, size.y));
+-                    field.show_at(ui, room)
++                    Some(field.show_at(ui, room))
+                 })
+                 .inner
+         },
+     );
++    let Some(out) = out else { return };
+     // Kept for a pass that replays the row: its parts that have no egui response of their own borrow this one's layer.
+     // Only the layer is kept: a stored `Response` holds its `Context`, which would then hold it in its own memory.
+     ui.ctx().data_mut(|data| data.insert_temp(id.with("layer"), out.response.layer_id));
+diff --git a/crates/ui-egui/src/work_system.rs b/crates/ui-egui/src/work_system.rs
+new file mode 100644
+index 0000000..2fe6182
+--- /dev/null
++++ b/crates/ui-egui/src/work_system.rs
+@@ -0,0 +1,705 @@
++//! The Work System file surface. Its per-document state lives only in this
++//! web instance. Native panels, render jobs, commands and their dialogs remain
++//! owned by LightCraft. The host owns selection grants and guarded file writes.
++
++use crate::icons::Icon;
++use crate::menubar::MenuNode;
++use crate::state::{RightPanel, ViewMode, Zoom};
++use crate::theme::Tokens;
++use crate::{LightcraftApp, menubar, panels, widgets};
++use egui::{Align, Align2, Button, Color32, Layout, Rect, RichText, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
++use lightcraft_catalog::{PhotoId, Source};
++use serde_json::{Value, json};
++
++#[derive(Default)]
++pub(crate) struct Workspace {
++    generation: u64,
++    name: String,
++    presets: Vec<String>,
++    index: usize,
++    bound: Option<PhotoId>,
++    bindings: Vec<(PhotoId, usize)>,
++    protected: bool,
++    reset: Option<PhotoId>,
++    linked: Vec<PhotoId>,
++    request: Option<String>,
++    menu: Option<Vec<String>>,
++    search: bool,
++    inspector: bool,
++    last_panel: Option<RightPanel>,
++    last_presets: bool,
++}
++
++impl LightcraftApp {
++    pub fn take_work_system_request(&mut self) -> Option<String> {
++        self.work_system.as_mut()?.request.take()
++    }
++}
++
++pub(crate) fn command(app: &mut LightcraftApp, id: &str, params: Value) -> Result<Value, String> {
++    match id {
++        "workSystem.document" => {
++            let generation = params["generation"].as_u64().ok_or("Missing document generation")?;
++            let presets: Vec<String> = serde_json::from_value(params["presets"].clone()).map_err(|e| e.to_string())?;
++            let index = params["index"].as_u64().unwrap_or(0) as usize;
++            if index >= presets.len().max(1) {
++                return Err("Unknown preset".into());
++            }
++            let ws = app.work_system.get_or_insert_with(Workspace::default);
++            if ws.generation != generation {
++                *ws = Workspace { generation, ..Workspace::default() };
++                app.ui.left_panel = false;
++                app.ui.right = RightPanel::Edit;
++                app.ui.presets = false;
++                app.ui.filmstrip = false;
++                app.ui.pixel_values = false;
++                app.ui.open_sections = vec!["light".into(), "color".into()];
++                app.ui.open_flyouts.clear();
++            }
++            ws.protected = params["protected"].as_bool().unwrap_or(true);
++            if ws.protected {
++                ws.request = None;
++                ws.menu = None;
++            }
++            ws.name = params["name"].as_str().unwrap_or_default().to_owned();
++            ws.presets = presets;
++            ws.index = index;
++            ws.bound = params["bound"].as_u64().map(PhotoId);
++            ws.bindings = params["bindings"]
++                .as_array()
++                .into_iter()
++                .flatten()
++                .filter_map(|pair| {
++                    let index = pair[1].as_u64()? as usize;
++                    (index < ws.presets.len()).then_some((PhotoId(pair[0].as_u64()?), index))
++                })
++                .collect();
++            ws.linked = params["linked"].as_array().into_iter().flatten().filter_map(|v| v.as_u64().map(PhotoId)).collect();
++        }
++        "workSystem.commands" => {
++            let ws = app.work_system.as_mut().ok_or("No open file")?;
++            if ws.protected || app.ui.dialog.is_some() {
++                return Err("Close the current dialog or open an editable file.".into());
++            }
++            ws.menu = Some(match params["group"].as_str() {
++                Some("sort") => vec!["View".into(), "Sort".into()],
++                Some("albums") => vec!["Photo".into(), "Add to Album".into()],
++                Some("all") => vec![],
++                _ => return Err("Unknown command group".into()),
++            });
++        }
++        _ => return Err("Unsupported file action".into()),
++    }
++    Ok(Value::Null)
++}
++
++fn run(app: &mut LightcraftApp, ui: &Ui, id: &str) {
++    if let Err(e) = app.run(id, json!({})) {
++        app.toast_error(ui.ctx(), e);
++    }
++}
++
++fn region(ui: &mut Ui, key: &'static str, rect: Rect) -> Ui {
++    let mut child = ui.new_child(UiBuilder::new().id_salt(key).max_rect(rect).layout(Layout::top_down(Align::Min)));
++    child.set_clip_rect(ui.clip_rect().intersect(rect));
++    child.spacing_mut().item_spacing.y = 0.0;
++    child
++}
++
++fn line(ui: &Ui, r: Rect, vertical: bool, t: &Tokens) {
++    ui.painter().line_segment([r.left_top(), if vertical { r.left_bottom() } else { r.right_top() }], Stroke::new(1.0, t.divider));
++}
++
++fn rail(app: &mut LightcraftApp, ws: &mut Workspace, ui: &mut Ui, compact: bool, t: &Tokens) {
++    widgets::announce_region(ui, egui::accesskit::Role::Toolbar, "Modes");
++    let width = ui.available_width();
++    let has_photo = app.session.active().is_some();
++    egui::ScrollArea::vertical().id_salt("modes").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
++        ui.set_width(width);
++        ui.vertical_centered(|ui| {
++            ui.spacing_mut().item_spacing.y = 2.0;
++            ui.add_space(8.0);
++            for (id, panel, icon, label) in [
++                ("edit", RightPanel::Edit, Icon::Sliders, "Edit"),
++                ("crop", RightPanel::Crop, Icon::Crop, "Crop"),
++                ("remove", RightPanel::Remove, Icon::Eraser, "Healing"),
++                ("masking", RightPanel::Masking, Icon::Mask, "Masking"),
++                ("redeye", RightPanel::RedEye, Icon::Eye, "Red eye"),
++                ("presets", RightPanel::None, Icon::Presets, "Presets"),
++                ("versions", RightPanel::Versions, Icon::Versions, "Versions"),
++                ("activity", RightPanel::Activity, Icon::Clock, "History"),
++                ("keywords", RightPanel::Keywords, Icon::Tag, "Keywords"),
++                ("info", RightPanel::Info, Icon::Info, "Info"),
++            ] {
++                if matches!(id, "presets" | "keywords") {
++                    ui.add_space(3.0);
++                    let (rect, _) = ui.allocate_exact_size(vec2(16.0, 1.0), Sense::hover());
++                    ui.painter().rect_filled(rect, 0.0, t.divider);
++                    ui.add_space(3.0);
++                }
++                let on = if id == "presets" {
++                    app.ui.presets
++                } else {
++                    !app.ui.presets && (app.ui.right == panel || (id == "edit" && app.ui.right == RightPanel::Profiles))
++                };
++                let btn = widgets::icon_button(ui, id, icon, vec2(28.0, 28.0), on, has_photo || matches!(id, "activity" | "keywords"), label);
++                if btn.response.gained_focus() {
++                    btn.response.scroll_to_me(None);
++                }
++                if btn.clicked() {
++                    if compact && on {
++                        ws.inspector = !ws.inspector;
++                    } else {
++                        let was_preset = app.ui.presets;
++                        if id != "presets" {
++                            app.ui.presets = false;
++                        }
++                        if !was_preset || id == "presets" || app.ui.right != panel {
++                            run(app, ui, &format!("panel.{id}"));
++                        }
++                        ws.inspector = true;
++                    }
++                }
++            }
++        });
++    });
++}
++
++fn heading(app: &mut LightcraftApp, ws: &mut Workspace, ui: &mut Ui, t: &Tokens) {
++    let active = app.session.active();
++    let current = ws.bindings.iter().find(|(id, _)| Some(*id) == active).map(|(_, index)| *index);
++    let bound = current.is_some();
++    let displayed = current.unwrap_or(ws.index);
++    let recipe = !ws.presets.is_empty();
++    let sidecar = ws.name.to_ascii_lowercase().ends_with(".xmp");
++    let rect = ui.max_rect();
++    let row = Rect::from_min_max(rect.min + vec2(12.0, 6.0), rect.right_top() + vec2(-8.0, 34.0));
++    let mut header = region(ui, "target", row);
++    header.horizontal_centered(|ui| {
++        ui.spacing_mut().item_spacing.x = 4.0;
++        if recipe {
++            ui.label(RichText::new(if sidecar { "Sidecar" } else { "Preset" }).size(14.0).color(t.text_dim));
++            let width = (ui.available_width() - 62.0).max(20.0);
++            let name = &ws.presets[displayed];
++            if ws.presets.len() > 1 {
++                let mut picked = if bound { displayed } else { usize::MAX };
++                egui::ComboBox::from_id_salt("preset")
++                    .selected_text(RichText::new(name.as_str()).size(14.0))
++                    .width(width)
++                    .truncate()
++                    .show_ui(ui, |ui| {
++                        for (i, label) in ws.presets.iter().enumerate() {
++                            ui.selectable_value(&mut picked, i, label.as_str());
++                        }
++                    })
++                    .response
++                    .on_hover_text("Choose the preset to edit");
++                if picked < ws.presets.len() && (!bound || picked != displayed) {
++                    ws.request = Some(json!({"generation":ws.generation,"preset":picked}).to_string());
++                }
++            } else if bound {
++                ui.add_sized(vec2(width, 28.0), egui::Label::new(RichText::new(name.as_str()).font(t.semibold(14.0))).truncate())
++                    .on_hover_text(name.as_str());
++            } else if ui.add(Button::new("Return to look").frame(false).truncate()).on_hover_text(name.as_str()).clicked() {
++                ws.request = Some(json!({"generation":ws.generation,"preset":ws.index}).to_string());
++            }
++        } else {
++            ui.label(RichText::new("Adjustments").font(t.semibold(14.0)));
++        }
++        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
++            if ui
++                .add_enabled(active.is_some(), Button::new(RichText::new("Reset").size(14.0)).frame(false))
++                .on_hover_text("Reset the active photo's adjustments")
++                .clicked()
++            {
++                // Let an in-progress typed value commit on blur first.
++                ws.reset = active;
++            }
++        });
++    });
++    let label = Rect::from_min_max(rect.min + vec2(16.0, 35.0), rect.max - vec2(8.0, 6.0));
++    let font = t.font(12.0);
++    if recipe && bound {
++        // Preserve the extension even when a long stem has to collapse.
++        let (stem, ext) = ws.name.rsplit_once('.').map_or((ws.name.as_str(), String::new()), |(s, e)| (s, format!(".{e}")));
++        let text = if label.width() < 180.0 { "Saves to " } else { "Adjustments save to " };
++        let drawn = ui.painter_at(label).text(label.left_center(), Align2::LEFT_CENTER, text, font.clone(), t.text_dim);
++        let suffix = ui.painter().layout_no_wrap(ext, font.clone(), t.text);
++        let space = (label.right() - drawn.right() - suffix.size().x).max(0.0);
++        let title = ui.painter().layout_no_wrap(stem.to_owned(), font.clone(), t.text);
++        let width = space.min(title.size().x);
++        let target = Rect::from_min_size(pos2(drawn.right(), label.top()), vec2(width, label.height()));
++        if width > 0.0 {
++            let mut part = region(ui, "ws-stem", target);
++            part.add(egui::Label::new(RichText::new(stem).font(font).color(t.text)).truncate()).on_hover_text(ws.name.as_str());
++        }
++        ui.painter_at(label).galley(pos2(drawn.right() + width, label.center().y - suffix.size().y / 2.0), suffix, t.text);
++    } else {
++        let msg =
++            if active.is_some_and(|id| ws.linked.contains(&id)) { "Adjustments save on this device" } else { "Adjustments stay in this session" };
++        let mut row = region(ui, "ws-note", label);
++        row.add(egui::Label::new(RichText::new(msg).font(font).color(t.text_dim)).truncate()).on_hover_text(msg);
++    }
++}
++
++fn source(app: &mut LightcraftApp, ws: &mut Workspace, ui: &mut Ui, small: bool, t: &Tokens) {
++    let rect = ui.max_rect();
++    let recipe = !ws.presets.is_empty();
++    let title = if recipe { "Choose photo" } else { "Add photo" };
++    let w: f32 = if recipe { 126.0 } else { 102.0 };
++    let wrap = rect.width() < 312.0;
++    let button = Rect::from_min_size(
++        pos2((rect.right() - w - 8.0).max(rect.left()), if wrap { rect.bottom() - 32.0 } else { rect.center().y - 14.0 }),
++        vec2(w.min(rect.width()), 28.0),
++    );
++    let hit = widgets::HitArea::new(title, ui.scope_id().with("ws-choose-photo"))
++        .widget("ws:choosePhoto")
++        .show_at(ui, button)
++        .on_hover_text(if recipe { "Use a virtual copy of a project photo" } else { "Link another photo from this project" });
++    let p = ui.painter_at(button);
++    if hit.hovered() {
++        p.rect_filled(button, 8.0, t.hover);
++    }
++    if recipe {
++        let c = button.left_center() + vec2(12.0, 0.0);
++        let stroke = Stroke::new(1.35, t.text);
++        for sign in [1.0_f32, -1.0] {
++            let end = c + vec2(6.0 * sign, -3.0 * sign);
++            p.line_segment([end - vec2(12.0 * sign, 0.0), end], stroke);
++            for side in [1.0_f32, -1.0] {
++                p.line_segment([end - vec2(3.0 * sign, 3.0 * side), end], stroke);
++            }
++        }
++    } else {
++        crate::icons::paint(&p, Rect::from_center_size(button.left_center() + vec2(12.0, 0.0), vec2(16.0, 16.0)), Icon::Plus, t.text);
++    }
++    p.text(button.left_center() + vec2(25.0, 0.0), Align2::LEFT_CENTER, title, t.semibold(14.0), t.text);
++    hit.face_under_ring();
++    if hit.clicked() {
++        ws.request = Some(json!({"generation":ws.generation,"photo":true}).to_string());
++    }
++    let Some(id) = app.session.active() else { return };
++    if !wrap && rect.width() >= 362.0 {
++        panels::compare::request_thumb(app, id);
++    }
++    let Some(photo) = app.session.catalog.photo(id) else { return };
++    let demo = matches!(photo.source, Source::Demo { .. });
++    let name = if demo { "Sample photo" } else { photo.file_name.as_str() };
++    let local = if demo {
++        "Generated sample"
++    } else if ws.linked.contains(&id) || (recipe && Some(id) == ws.bound) {
++        "Linked on this device only"
++    } else {
++        "Session only"
++    };
++    let mut left = rect.left() + if small { 12.0 } else { 16.0 };
++    let y = if wrap { rect.top() + 22.0 } else { rect.center().y };
++    if !wrap && rect.width() >= 362.0 {
++        let size = if small { vec2(48.0, 32.0) } else { vec2(72.0, 48.0) };
++        if let Some(tex) = app.renderer.thumb(id).or_else(|| app.renderer.main_for_fit(id, [size.x, size.y])) {
++            let target = Rect::from_min_size(pos2(left, y - size.y / 2.0), size);
++            let ratio = photo.width.max(1) as f32 / photo.height.max(1) as f32;
++            let uv = Rect::from_center_size(pos2(0.5, 0.5), vec2((1.5 / ratio).min(1.0), (ratio / 1.5).min(1.0)));
++            ui.painter().image(tex.id(), target, uv, Color32::WHITE);
++            left += size.x + if small { 8.0 } else { 12.0 };
++        }
++    }
++    let right = if wrap { rect.right() - 8.0 } else { button.left() - 4.0 };
++    if right > left {
++        let mut labels = region(ui, "source-name", Rect::from_min_max(pos2(left, y - 18.0), pos2(right, y + 18.0)));
++        labels.add(egui::Label::new(RichText::new(name).font(t.font(14.0))).truncate()).on_hover_text(name);
++        labels.add(egui::Label::new(RichText::new(local).font(t.font(12.0)).color(t.text_dim)).truncate()).on_hover_text(local);
++    }
++}
++
++fn status(app: &mut LightcraftApp, ws: &mut Workspace, ui: &mut Ui, small: bool, compact: bool, t: &Tokens) {
++    let full = ui.max_rect().shrink2(vec2(8.0, 0.0));
++    let mut row = region(ui, "zoom", full);
++    row.with_layout(Layout::right_to_left(Align::Center), |ui| {
++        if compact && widgets::icon_button(ui, "inspector", Icon::Sidebar, vec2(24.0, 24.0), ws.inspector, true, "Show or hide inspector").clicked() {
++            ws.inspector = !ws.inspector;
++            if ws.inspector && app.ui.right == RightPanel::None && !app.ui.presets {
++                run(app, ui, "panel.edit");
++            }
++        }
++        let zoom = match app.ui.zoom {
++            Zoom::Fit => "Fit".into(),
++            Zoom::Fill => "Fill".into(),
++            Zoom::Percent(p) => format!("{p:.0}%"),
++        };
++        let before = app.ui.zoom;
++        egui::ComboBox::from_id_salt("photo-zoom").selected_text(zoom).width(65.0).show_ui(ui, |ui| {
++            for &(label, z) in panels::bottombar::ZOOM_MENU {
++                ui.selectable_value(&mut app.ui.zoom, z, label);
++            }
++            ui.separator();
++            ui.label("Click zoom");
++            for ratio in crate::state::CLICK_ZOOMS {
++                if ui.selectable_label(app.ui.click_zoom == ratio, format!("{}:1", ratio / 100)).clicked() {
++                    let _ = app.run("view.clickZoom", json!({"ratio":ratio/100}));
++                }
++            }
++        });
++        if before != app.ui.zoom {
++            app.ui.pan = (0.5, 0.5);
++        }
++        if let Some(photo) = app.session.active().and_then(|id| app.session.catalog.photo(id)) {
++            let mut info = if photo.preview_only.is_some() {
++                "Embedded preview".to_owned()
++            } else if photo.copy_of.is_some() {
++                "Virtual copy · Original unchanged".to_owned()
++            } else {
++                "Original unchanged".to_owned()
++            };
++            if !small {
++                info.push_str(&format!(" · {} × {} px", photo.width, photo.height));
++            }
++            let pos = ui.available_rect_before_wrap().left_center() + vec2(8.0, 0.0);
++            let rect = ui.available_rect_before_wrap();
++            ui.painter_at(rect).text(pos, Align2::LEFT_CENTER, info, t.font(12.0), t.text_dim);
++        }
++    });
++}
++
++// Use the live native menu model. Computed submenus (albums, labels, map,
++// languages, profiles…) and item enablement are rebuilt on every open frame.
++fn supported(id: &str) -> bool {
++    !matches!(
++        id,
++        "app.quit"
++            | "app.discord"
++            | "app.feedback"
++            | "app.website"
++            | "app.artcraft"
++            | "app.github"
++            | "app.checkForUpdates"
++            | "app.openLogFolder"
++            | "app.whatsNew"
++            | "app.help"
++            | "dialog.print"
++            | "dialog.contactSheet"
++            | "app.showInFinder"
++            | "view.enterFullScreen"
++            | "view.secondWindow"
++            | "ui.dock.reset"
++            | "app.newLibrary"
++            | "app.openLibrary"
++            | "file.backupLibrary"
++            | "file.restoreLibrary"
++            | "file.addFolder"
++            | "file.importLightroom"
++            | "photo.editInPhotoCraft"
++            | "photo.editInExternal"
++            | "photo.openOriginalInExternal"
++            | "edit.undo"
++            | "edit.redo"
++            | "view.beforeAfter"
++            | "app.shortcuts"
++            | "view.focusSearch"
++            | "view.photoGrid"
++            | "view.compare"
++            | "view.survey"
++            | "photo.virtualCopy"
++    )
++}
++
++fn has_rows(node: &MenuNode) -> bool {
++    match node {
++        MenuNode::Item { id, .. } => supported(id),
++        MenuNode::Submenu { children, .. } => children.iter().any(has_rows),
++        MenuNode::Separator => false,
++    }
++}
++
++fn commands(app: &mut LightcraftApp, ws: &mut Workspace, ui: &mut Ui) {
++    let Some(path) = ws.menu.as_mut() else { return };
++    if app.ui.dialog.is_some() {
++        ws.menu = None;
++        return;
++    }
++    let roots: Vec<_> = menubar::menu_bar(app).into_iter().map(|(label, children)| MenuNode::Submenu { label, children }).collect();
++    let mut rows = roots.as_slice();
++    for part in path.iter() {
++        if let Some(children) = rows.iter().find_map(|row| match row {
++            MenuNode::Submenu { label, children } if label == part => Some(children),
++            _ => None,
++        }) {
++            rows = children;
++        } else {
++            rows = &[];
++            break;
++        }
++    }
++    let mut next = None;
++    let mut pick = None;
++    let mut back = false;
++    let mut open = true;
++    let mac = ui.ctx().os() == egui::os::OperatingSystem::Mac;
++    let bounds = ui.ctx().content_rect().size();
++    egui::Window::new("Photo tools").id(egui::Id::unique("ws-photo-tools")).open(&mut open).collapsible(false).resizable(false).show(
++        ui.ctx(),
++        |ui| {
++            ui.set_width((bounds.x - 40.0).clamp(110.0, 300.0));
++            if let Some(title) = path.last() {
++                back = ui.button(format!("‹   {}", crate::i18n::tr(title))).clicked();
++                ui.separator();
++            }
++            egui::ScrollArea::vertical().id_salt(("photo-commands", path.as_slice())).max_height((bounds.y - 120.0).clamp(60.0, 540.0)).show(
++                ui,
++                |ui| {
++                    let mut separator = false;
++                    let mut empty = true;
++                    for node in rows {
++                        if matches!(node, MenuNode::Separator) {
++                            separator = !empty;
++                            continue;
++                        }
++                        if matches!(node, MenuNode::Submenu {label,..} if matches!(label.as_str(),"Add to Album"|"Sort")) {
++                            continue;
++                        }
++                        if !has_rows(node) {
++                            continue;
++                        }
++                        if separator {
++                            ui.separator();
++                            separator = false;
++                        }
++                        empty = false;
++                        let width = ui.available_width();
++                        let button = |label: String| Button::new(label).frame(false).min_size(vec2(width, 28.0)).wrap();
++                        match node {
++                            MenuNode::Submenu { label, .. } => {
++                                if ui.add(button(format!("{}   ›", crate::i18n::tr(label)))).clicked() {
++                                    next = Some(label.clone());
++                                }
++                            }
++                            MenuNode::Item { id, params, label, shortcut, enabled, checked } => {
++                                let name = match id.as_str() {
++                                    "dialog.export" => "Advanced export…",
++                                    "file.addPhotos" => "Import into this session…",
++                                    _ => menubar::display_item_label(id, params, label),
++                                };
++                                let mut caption = if *checked == Some(true) { format!("✓  {name}") } else { name.to_owned() };
++                                if let Some(key) = shortcut {
++                                    caption.push_str(&format!("    {}", menubar::shortcut_text(key, mac)));
++                                }
++                                if ui.add_enabled(*enabled, button(caption)).clicked() {
++                                    pick = Some((id.clone(), params.clone()));
++                                }
++                            }
++                            MenuNode::Separator => {}
++                        }
++                    }
++                    if empty {
++                        ui.label("No available commands for this selection.");
++                    }
++                },
++            );
++        },
++    );
++    if let Some((id, params)) = pick {
++        ws.menu = None;
++        if id.starts_with("panel.") && id != "panel.presets" {
++            app.ui.presets = false;
++        }
++        if let Err(e) = menubar::run_item(app, &id, params) {
++            app.toast_error(ui.ctx(), e);
++        }
++    } else if !open || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
++        ws.menu = None;
++    } else if back {
++        path.pop();
++    } else if let Some(title) = next {
++        path.push(title);
++    }
++}
++
++fn stage(app: &mut LightcraftApp, ui: &mut Ui, t: &Tokens) {
++    app.map_drawn = Default::default();
++    panels::compare::prepare(app);
++    let detail = app.ui.view == ViewMode::Detail;
++    if !detail {
++        panels::bottombar::show(app, ui);
++    }
++    let bg = if matches!(app.ui.view, ViewMode::SquareGrid | ViewMode::PhotoGrid | ViewMode::People) { t.grid_bg } else { t.canvas };
++    egui::CentralPanel::default().frame(egui::Frame::NONE.fill(bg)).show(ui, |ui| match app.ui.view {
++        ViewMode::PhotoGrid | ViewMode::SquareGrid => panels::grid::show(app, ui),
++        ViewMode::Detail => panels::detail::show(app, ui),
++        ViewMode::Compare => panels::compare::show_compare(app, ui),
++        ViewMode::Survey => panels::compare::show_survey(app, ui),
++        ViewMode::Reference => panels::compare::show_reference(app, ui),
++        ViewMode::People => panels::people::show(app, ui),
++        ViewMode::Map => panels::map::show(app, ui),
++    });
++    panels::map::tiles::end_frame(&app.session, ui.ctx());
++}
++
++fn inspector(app: &mut LightcraftApp, ui: &mut Ui) {
++    if app.ui.presets {
++        widgets::announce_region(ui, egui::accesskit::Role::Complementary, "Presets");
++        panels::presets::show(app, ui);
++    } else {
++        widgets::announce_region(ui, egui::accesskit::Role::Complementary, "Adjustments");
++        widgets::register(ui, "panel:right_panel", ui.max_rect());
++        panels::right::show(app, ui);
++    }
++}
++
++pub(crate) fn show(app: &mut LightcraftApp, ui: &mut Ui) {
++    let Some(mut ws) = app.work_system.take() else { return };
++    let t = Tokens::get(ui.ctx());
++    if let Some(active) = app.session.active()
++        && Some(active) != ws.bound
++        && let Some((_, index)) = ws.bindings.iter().find(|(id, _)| *id == active)
++        && !ws.protected
++    {
++        ws.bound = Some(active);
++        ws.index = *index;
++        ws.request = Some(json!({"generation":ws.generation,"follow":active.0}).to_string());
++    }
++    if ws.protected {
++        // An attachment tab or fixed revision must not advertise editing.
++        if !ws.presets.is_empty()
++            && app.session.active().and_then(|id| app.session.catalog.photo(id)).is_some_and(|photo| matches!(photo.source, Source::Demo { .. }))
++        {
++            egui::Panel::bottom("ws-sample").resizable(false).exact_size(28.0).show(ui, |ui| {
++                ui.horizontal_centered(|ui| {
++                    ui.label(RichText::new("Sample photo").color(t.text_dim).size(12.0));
++                });
++            });
++        }
++        egui::CentralPanel::default().frame(egui::Frame::NONE.fill(t.canvas)).show(ui, |ui| panels::detail::show(app, ui));
++        app.work_system = Some(ws);
++        return;
++    }
++    panels::library_problem::banner(app, ui);
++    app.mini_map = None;
++    panels::map::sync_location_filter(app);
++    panels::map::tracks::poll(app, ui.ctx());
++    if app.ui.presets && !ws.last_presets {
++        ws.inspector = true;
++    }
++    if ws.last_panel.is_some_and(|right| right != app.ui.right) {
++        app.ui.presets = false;
++    }
++    let mut body = ui.available_rect_before_wrap();
++    let size = body.size();
++    let compact = size.x <= 560.0;
++    let small = size.x <= 820.0;
++    ui.painter().rect_filled(body, 0.0, t.chrome);
++    if app.ui.focus_search {
++        ws.search = true;
++    }
++    if ws.search || !app.ui.search.is_empty() {
++        let mut top = body;
++        top.set_height(40.0);
++        body.min.y = top.bottom();
++        let mut search = region(ui, "search", top);
++        let field = Rect::from_min_size(top.min + vec2(8.0, 6.0), vec2((top.width() - 84.0).clamp(50.0, 390.0), 28.0));
++        panels::topbar::search_field(app, &mut search, &t, field);
++        panels::topbar::filter_button(app, &mut search, &t, field);
++        let close = Rect::from_min_size(top.right_top() + vec2(-36.0, 6.0), vec2(28.0, 28.0));
++        if search.put(close, Button::new("×").frame(false)).on_hover_text("Clear search").clicked() {
++            ws.search = false;
++            app.ui.search.clear();
++            if let Err(e) = app.run("library.filter", json!({"text":""})) {
++                app.toast_error(ui.ctx(), e);
++            }
++        }
++    }
++    if body.height() <= 0.0 || body.width() <= 44.0 {
++        app.work_system = Some(ws);
++        return;
++    }
++    let mut tools = body;
++    tools.set_width(if compact { 40.0 } else { 44.0 });
++    body.min.x = tools.right();
++    rail(app, &mut ws, &mut region(ui, "modes", tools), compact, &t);
++    line(ui, body, true, &t);
++    if ws.last_panel.is_some_and(|right| right != app.ui.right) {
++        ws.inspector = app.ui.right != RightPanel::None;
++    }
++    ws.last_panel = Some(app.ui.right);
++    ws.last_presets = app.ui.presets;
++    if app.ui.left_panel {
++        let mut left = body;
++        left.set_width(242.0_f32.min(body.width()));
++        if size.x > 820.0 {
++            body.min.x = left.right();
++        } else {
++            left.set_height((body.height() * 0.42).max(64.0).min(body.height()));
++            left.set_width(body.width());
++            body.min.y = left.bottom();
++        }
++        let mut nav = region(ui, "library", left);
++        widgets::register(&nav, "panel:left_panel", left);
++        panels::left::show(app, &mut nav);
++    }
++    let has_tools = app.ui.presets || app.ui.right != RightPanel::None;
++    let detail = app.ui.view == ViewMode::Detail;
++    let head_height = if compact { 60.0 } else { 68.0 };
++    if !compact && has_tools && body.height() > head_height {
++        let mut right = body;
++        right.min.x = right.right() - if small { 264.0 } else { 300.0 };
++        body.max.x = right.left();
++        let mut head = right;
++        head.set_height(head_height);
++        heading(app, &mut ws, &mut region(ui, "heading", head), &t);
++        right.min.y = head.bottom();
++        inspector(app, &mut region(ui, "inspector", right));
++        line(ui, head, true, &t);
++    }
++    if detail && body.height() > 160.0 {
++        let mut foot = body;
++        foot.min.y = foot.max.y - 32.0;
++        body.max.y = foot.top();
++        line(ui, foot, false, &t);
++        status(app, &mut ws, &mut region(ui, "status", foot), small, compact, &t);
++        let mut strip = body;
++        strip.min.y = strip.max.y
++            - if strip.width() < 312.0 {
++                78.0
++            } else if small {
++                60.0
++            } else {
++                72.0
++            };
++        body.max.y = strip.top();
++        line(ui, strip, false, &t);
++        source(app, &mut ws, &mut region(ui, "reference", strip), small, &t);
++    }
++    if (compact || !has_tools) && body.height() > 120.0 {
++        let mut head = body;
++        head.min.y = head.max.y - head_height;
++        body.max.y = head.top();
++        line(ui, head, false, &t);
++        heading(app, &mut ws, &mut region(ui, "heading", head), &t);
++    }
++    if body.width() > 0.0 && body.height() > 0.0 {
++        stage(app, &mut region(ui, "stage", body), &t);
++    }
++    if compact && has_tools && ws.inspector {
++        let mut open = true;
++        let mut dismiss = false;
++        egui::Window::new(if app.ui.presets { "Presets" } else { "Inspector" })
++            .id(egui::Id::unique("ws-inspector"))
++            .open(&mut open)
++            .collapsible(false)
++            .default_width(286.0)
++            .default_height((size.y * 0.58).max(144.0))
++            .show(ui.ctx(), |ui| {
++                ui.set_min_size(vec2((size.x - 40.0).clamp(96.0, 252.0), 132.0));
++                inspector(app, ui);
++                dismiss = app.ui.tool == "wbPicker" || app.ui.tool == "mixerPicker";
++            });
++        ws.inspector = open && !dismiss;
++    }
++    if let Some(id) = ws.reset.take()
++        && app.session.active() == Some(id)
++        && let Err(e) = app.run("develop.reset", json!({"ids":[id.0]}))
++    {
++        app.toast_error(ui.ctx(), e);
++    }
++    commands(app, &mut ws, ui);
++    app.work_system = Some(ws);
++}

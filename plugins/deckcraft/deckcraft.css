@@ -1,0 +1,79 @@
+.deck-media button,
+.deck-media select {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 4px 8px;
+  min-width: 0;
+  background: var(--background);
+  color: var(--foreground);
+  cursor: pointer;
+}
+.deck-media button {
+  flex-shrink: 0;
+}
+.deck-media button:hover {
+  background: var(--muted);
+}
+.deck-media :disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.deck-media {
+  margin: auto;
+  width: min(400px, 94vw);
+  max-height: 94vh;
+  background: var(--background);
+  color: var(--foreground);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 18px;
+  font-size: 14px;
+}
+.deck-media::backdrop {
+  background: rgb(0 0 0 / 30%);
+}
+.deck-media h2 {
+  font-size: 16px;
+  font-weight: 600;
+}
+.deck-media select {
+  display: block;
+  width: 100%;
+  margin-top: 12px;
+  padding: 8px;
+}
+.deck-media p {
+  margin-block: 12px;
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+.deck-media > div {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.deck-media button:last-child {
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+
+/* Fit each real PDF slide into the attachment. Let the kit virtualize the rest. */
+#craft-preview {
+  container-type: size;
+  background: var(--muted);
+  scroll-snap-type: y proximity;
+}
+#craft-preview .craft-pages {
+  grid-template-columns: minmax(0, 1fr);
+}
+#craft-preview .craft-pages > div {
+  height: 100cqh;
+  min-width: 0;
+  background: var(--muted);
+  scroll-snap-align: start;
+}
+#craft-preview .craft-pages > div canvas {
+  height: 100%;
+  object-fit: contain;
+}

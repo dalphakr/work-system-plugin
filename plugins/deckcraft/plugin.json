@@ -1,0 +1,121 @@
+{
+  "name": "deckcraft",
+  "version": "0.4.0",
+  "description": "Edit PowerPoint presentations, arrange slides and speaker notes, present a deck or export a PDF.",
+  "interface": {
+    "displayName": "Slides",
+    "composerIcon": "./assets/icon.svg"
+  },
+  "extensions": {
+    "work-system": {
+      "fileTypes": [
+        {
+          "name": "Slides Presentation",
+          "kind": "file",
+          "extension": "deckcraft",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "PowerPoint Presentation",
+          "kind": "file",
+          "extension": "pptx",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "PowerPoint Template",
+          "kind": "file",
+          "extension": "potx",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "PowerPoint Show",
+          "kind": "file",
+          "extension": "ppsx",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "SlideCraft Presentation",
+          "kind": "file",
+          "extension": "slidecraft",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "PowerPoint 97-2003 Presentation",
+          "kind": "file",
+          "extension": "ppt",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "PowerPoint 97-2003 Template",
+          "kind": "file",
+          "extension": "pot",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "PowerPoint 97-2003 Show",
+          "kind": "file",
+          "extension": "pps",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "Text Outline",
+          "kind": "file",
+          "extension": "txt",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "Markdown Outline",
+          "kind": "file",
+          "extension": "md",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "Rich Text Outline",
+          "kind": "file",
+          "extension": "rtf",
+          "icon": "assets/icon.svg"
+        }
+      ],
+      "screens": [
+        {
+          "type": "file",
+          "extensions": [
+            "deckcraft",
+            "pptx",
+            "potx",
+            "ppsx",
+            "slidecraft",
+            "ppt",
+            "pot",
+            "pps",
+            "txt",
+            "md",
+            "rtf"
+          ],
+          "resource": "file.html"
+        },
+        {
+          "type": "preview",
+          "extensions": [
+            "deckcraft",
+            "pptx",
+            "potx",
+            "ppsx",
+            "slidecraft",
+            "ppt",
+            "pot",
+            "pps",
+            "txt",
+            "md",
+            "rtf"
+          ],
+          "resource": "file.html"
+        },
+        {
+          "type": "global",
+          "resource": "global.html"
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,1004 @@
+diff --git a/apps/wordcraft-web/src/web.rs b/apps/wordcraft-web/src/web.rs
+index e7a3f04..97beb69 100644
+--- a/apps/wordcraft-web/src/web.rs
++++ b/apps/wordcraft-web/src/web.rs
+@@ -41,6 +41,7 @@ pub fn start() {
+         // own stays the normal app with downloads. `data-host="page"` on the canvas opts a page
+         // in instead: it runs WordCraft in its own document and talks over DOM `CustomEvent`s
+         // on the canvas (`host`). The host guards leaving the page, so this one doesn't.
++        let embedded = canvas.get_attribute("data-host").as_deref() == Some("page");
+         let bridge = crate::host::Bridge::detect(&canvas);
+         let app_bridge = bridge.clone();
+         let dirty = Rc::new(Cell::new(false));
+@@ -129,7 +130,9 @@ pub fn start() {
+                     let mut app =
+                         WordApp::new(session, services).with_host(host).with_settings(settings.clone()).with_control(ControlChannel::new(requests));
+                     app.autosave = false;
+-                    app.tell_about_font_downloads();
++                    if !embedded {
++                        app.tell_about_font_downloads();
++                    }
+                     // The first blank document, like every other: the Normal template's formatting
+                     // (#4237), on the paper of the region chosen in File › Options, else the
+                     // browser's (#838).
+@@ -137,8 +140,11 @@ pub fn start() {
+                         let doc = app.session.normal_document();
+                         app.session.set_document(doc);
+                     }
+-                    // No document to show: start on File › Home, as the desktop app does (#766).
+-                    if !sample {
++                    // Do not flash a second title bar or start page while the host supplies the document.
++                    if embedded {
++                        let doc = app.session.document_id();
++                        let _ = app.execute("ui.workSystem", serde_json::json!({"action":"mount","doc":doc}));
++                    } else if !sample {
+                         app.start_screen();
+                     }
+                     // The host's name for the user signs this visit's work, but isn't stored as the
+diff --git a/crates/fonts/src/fontdb/user.rs b/crates/fonts/src/fontdb/user.rs
+index 1aec916..336f337 100644
+--- a/crates/fonts/src/fontdb/user.rs
++++ b/crates/fonts/src/fontdb/user.rs
+@@ -432,6 +432,21 @@ impl FontDb {
+         self.read_user().fonts.clone()
+     }
+ 
++    /// The first loaded face of each non-static font file, in load order,
++    /// and whether the user added it. Collection faces share the same bytes.
++    /// The picker needs the decoded files, not paths, in the web sandbox.
++    pub fn added_font_files(&self) -> Vec<(Arc<super::FontFace>, bool)> {
++        let user: std::collections::HashSet<u32> = self.read_user().fonts.iter().flat_map(|file| file.face_ids.iter().copied()).collect();
++        let mut seen = std::collections::HashSet::new();
++        self.read_faces()
++            .iter()
++            .filter_map(|face| {
++                let FontBytes::Owned(bytes) = &face.bytes else { return None };
++                seen.insert(Arc::as_ptr(bytes)).then(|| (Arc::clone(face), user.contains(&face.id())))
++            })
++            .collect()
++    }
++
+     /// The folder user fonts are stored in, if any ([`FontDb::load_user_fonts`]).
+     pub fn user_font_dir(&self) -> Option<PathBuf> {
+         self.read_user().dir.clone()
+diff --git a/crates/ui-egui/src/app.rs b/crates/ui-egui/src/app.rs
+index 498beb9..1655023 100644
+--- a/crates/ui-egui/src/app.rs
++++ b/crates/ui-egui/src/app.rs
+@@ -24,6 +24,7 @@ mod frame;
+ mod input;
+ mod pictures;
+ mod prefs;
++pub(crate) mod workspace;
+ 
+ #[cfg(test)]
+ pub(crate) use commands::works_without_document;
+diff --git a/crates/ui-egui/src/app/commands.rs b/crates/ui-egui/src/app/commands.rs
+index b882e80..6843ac8 100644
+--- a/crates/ui-egui/src/app/commands.rs
++++ b/crates/ui-egui/src/app/commands.rs
+@@ -537,6 +537,9 @@ impl WordApp {
+ 
+     fn after_command(&mut self, id: &str, undo_keeps_view: bool) {
+         self.canvas.glide.restart(craft::platform::clock::monotonic_ms());
++        if matches!(id, "view.zoom" | "view.zoom100" | "view.zoomIn" | "view.zoomOut" | "view.pageWidth" | "view.onePage" | "view.multiplePages") {
++            self.chrome.workspace.auto_fit = false;
++        }
+         if id == "view.outline" {
+             self.ui.nav_tab = "headings".into();
+         }
+@@ -711,6 +714,7 @@ impl WordApp {
+     pub(crate) fn ui_command(&mut self, id: &str, p: &Value) -> Option<Result<Value, String>> {
+         let s = |k: &str| p.get(k).and_then(Value::as_str);
+         Some(Ok(match id {
++            "ui.workSystem" if cfg!(target_arch = "wasm32") => return Some(self.workspace_action(p)),
+             "ui.checkForUpdates" | "help.checkForUpdates" => {
+                 crate::updates_ui::check(self);
+                 Value::Null
+@@ -720,6 +724,9 @@ impl WordApp {
+                 if tab == "File" {
+                     self.ui.backstage = true;
+                 } else {
++                    if self.embedded() && !self.chrome.workspace.read_only {
++                        self.chrome.workspace.expanded = true;
++                    }
+                     self.ui.tab = tab;
+                     self.ui.backstage = false;
+                 }
+@@ -771,6 +778,10 @@ impl WordApp {
+             }
+             "ui.paneDock" => return Some(panes::dock_command(self, p)),
+             "ui.collapseRibbon" => {
++                if self.embedded() {
++                    self.chrome.workspace.expanded = !self.chrome.workspace.read_only && !self.chrome.workspace.expanded;
++                    return Some(Ok(json!({"collapsed": !self.chrome.workspace.expanded})));
++                }
+                 self.ui.ribbon_collapsed = !self.ui.ribbon_collapsed;
+                 json!({"collapsed": self.ui.ribbon_collapsed})
+             }
+diff --git a/crates/ui-egui/src/app/fonts.rs b/crates/ui-egui/src/app/fonts.rs
+index 4359c6d..dee5195 100644
+--- a/crates/ui-egui/src/app/fonts.rs
++++ b/crates/ui-egui/src/app/fonts.rs
+@@ -106,6 +106,8 @@ impl WordApp {
+             return;
+         }
+         self.font_generation = generation;
++        #[cfg(target_arch = "wasm32")]
++        crate::widgets::font_box::web::refresh(db);
+         self.session.relayout();
+         self.previews.fonts_changed();
+         ctx.request_repaint();
+diff --git a/crates/ui-egui/src/app/frame.rs b/crates/ui-egui/src/app/frame.rs
+index 0242d08..479cea3 100644
+--- a/crates/ui-egui/src/app/frame.rs
++++ b/crates/ui-egui/src/app/frame.rs
+@@ -95,13 +95,16 @@ impl WordApp {
+         let dropped = self.ribbon_dropped;
+         let key = self.windows.window_key();
+         let ribbon_out = std::cell::RefCell::new(None);
++        let embedded = self.embedded();
++        let expanded = !embedded || self.chrome.workspace.expanded || self.session.view.read_mode;
++        let selection = embedded && !expanded && !self.chrome.workspace.read_only && crate::ribbon::selection_visible(self);
+         let shell = AppShell::new(key)
+             .mode_set(ScreenModeSet::Document)
+             .screen_mode(Bind::given(mode))
+             .dropped(Bind::given(dropped))
+             .window_title(self.window_title())
+             .page(self.ui.backstage, crate::backstage::scope(), |_| None, crate::backstage::show)
+-            .title_bar(WordApp::title_bar_slot_version, chrome::title_bar::show)
++            .title_bar_if(!embedded, WordApp::title_bar_slot_version, chrome::title_bar::show)
+             .top(Slot::new("screenBar").screen_bar(), WordApp::screen_bar_slot_version, chrome::screen_bar::show)
+             // The ribbon is a tab strip over a group row: its slots are as tall as it is and stack it. A slot of the
+             // default size is one options bar high and lays its content in one line, which put the groups beside the
+@@ -115,7 +118,7 @@ impl WordApp {
+                     }
+                 }
+             })
+-            .top(Slot::new("ribbon").size(SlotSize::Content), WordApp::ribbon_slot_version, |ui, _cx, app: &mut WordApp| {
++            .top(Slot::new("ribbon").size(SlotSize::Content).visible(expanded), WordApp::ribbon_slot_version, |ui, _cx, app: &mut WordApp| {
+                 if !stale(app) {
+                     let shown = ribbon::show(app, ui);
+                     // A measuring run lays out no tabs; when the real run then replays, keep the last real output.
+@@ -126,7 +129,18 @@ impl WordApp {
+             })
+             // As tall as the bar: a failure's line under the message puts Install below the first line, and a slot of
+             // the default size (one options bar high) clips it, so a press on it reached nothing.
+-            .top(Slot::new("languagePack").size(SlotSize::Content).visible(language_packs::bar_offer(self)), |_| None, language_packs::pack_bar)
++            .top(
++                Slot::new("languagePack").size(SlotSize::Content).visible(!embedded && language_packs::bar_offer(self)),
++                |_| None,
++                language_packs::pack_bar,
++            )
++            .top(
++                Slot::new("selection").size(SlotSize::Content).visible(selection),
++                |_| None,
++                |ui, _, app| {
++                    crate::ribbon::selection_tools(ui, app);
++                },
++            )
+             .status(true, WordApp::status_bar_slot_version, chrome::status_bar::show)
+             .body(|ui, _cx, app: &mut WordApp| {
+                 if stale(app) {
+@@ -143,6 +157,7 @@ impl WordApp {
+                     if app.session.md_source.is_some() {
+                         crate::md_source::show(app, ui);
+                     } else {
++                        app.fit_workspace(ui.available_width());
+                         canvas::show(app, ui);
+                     }
+                 });
+@@ -163,8 +178,10 @@ impl WordApp {
+         self.ribbon_dropped = out.dropped;
+         // Keytips run outside the ribbon slots so legacy sequences and their hint still work when
+         // no ribbon shows (Focus, Full Screen View) and anchor under the slim screen bar.
+-        let ribbon_visible =
+-            !self.ui.backstage && (out.screen_mode == craft::ui::shell::ScreenMode::Standard || self.ribbon_dropped) && !out.panels_hidden;
++        let ribbon_visible = !self.ui.backstage
++            && (expanded || self.ribbon_dropped)
++            && (out.screen_mode == craft::ui::shell::ScreenMode::Standard || self.ribbon_dropped)
++            && !out.panels_hidden;
+         let ribbon = match ribbon_out.into_inner() {
+             Some(r) => {
+                 self.chrome.last_ribbon = Some(craft::menu::RibbonOutput {
+diff --git a/crates/ui-egui/src/app/workspace.rs b/crates/ui-egui/src/app/workspace.rs
+new file mode 100644
+index 0000000..e44a1c9
+--- /dev/null
++++ b/crates/ui-egui/src/app/workspace.rs
+@@ -0,0 +1,155 @@
++//! One embedded editor, one project document. Only the fixed actions below enter the
++//! interactive command path. The page cannot supply a command id, path or arguments.
++use super::command_board::command_enabled;
++use super::{Value, WordApp, json};
++
++#[derive(Default)]
++pub(crate) struct Workspace {
++    pub(crate) linked: Option<u64>,
++    pub(crate) read_only: bool,
++    pub(crate) expanded: bool,
++    pub(crate) auto_fit: bool,
++}
++
++impl WordApp {
++    pub(crate) fn embedded(&self) -> bool {
++        self.chrome.workspace.linked.is_some()
++    }
++
++    /// Commands that belong to a standalone application window or external service.
++    /// Keep the same exclusions in search, custom ribbon groups, keytips and Quick Access.
++    pub(crate) fn workspace_excludes(&self, id: &str) -> bool {
++        self.embedded()
++            && matches!(
++                id,
++                "view.newWindow"
++                    | "view.arrangeAll"
++                    | "view.sideBySide"
++                    | "view.syncScroll"
++                    | "view.split"
++                    | "view.fullScreen"
++                    | "file.share"
++                    | "ui.discord"
++                    | "ui.checkForUpdates"
++                    | "help.checkForUpdates"
++            )
++    }
++
++    pub(super) fn workspace_action(&mut self, p: &Value) -> Result<Value, String> {
++        let doc = self.session.document_id();
++        let action = p.get("action").and_then(Value::as_str).unwrap_or("");
++        if action == "mount" && p.get("doc").and_then(Value::as_u64) == Some(doc) {
++            self.chrome.workspace = Workspace { linked: Some(doc), read_only: true, expanded: false, auto_fit: true };
++            self.ui.backstage = false;
++            self.chrome.search = false;
++            self.ui.tab = "Home".into();
++            self.session.view.ruler = false;
++            self.session.view.full_screen_view = false;
++            self.session.view.focus_mode = false;
++            self.session.view.dark_mode = false;
++            self.session.view.single_column = true;
++            self.session.view.multi_page = false;
++            self.session.view.zoom = 1.0;
++            self.session.view.fit.clear();
++            return Ok(json!({"linked": doc}));
++        }
++        if !self.embedded() || self.chrome.workspace.linked != p.get("doc").and_then(Value::as_u64) {
++            return Err("The project document changed.".into());
++        }
++        if action == "access" {
++            let read_only = p.get("readOnly").and_then(Value::as_bool).unwrap_or(true);
++            self.chrome.workspace.read_only = read_only;
++            if read_only {
++                self.chrome.workspace.expanded = false;
++            }
++            return Ok(json!({"readOnly": read_only}));
++        }
++        if self.chrome.workspace.linked != Some(doc) || self.modal_open() || self.file_dialog_open() || self.ui.backstage {
++            return Err("Return to the project document and close any dialog first.".into());
++        }
++        if self.chrome.workspace.read_only && !matches!(action, "outline" | "ruler" | "find") {
++            return Err("This document is read-only.".into());
++        }
++        if self.session.view.read_mode && !matches!(action, "outline" | "ruler" | "find" | "tools") {
++            return Err("Exit Reading Mode to edit this document.".into());
++        }
++        let dialog = |name: &str| ("ui.dialog", json!({"name":name}));
++        let (id, params) = match action {
++            "undo" => ("edit.undo", json!({})),
++            "redo" => ("edit.redo", json!({})),
++            "table" => dialog("insertTable"),
++            "picture" => ("insert.picture", json!({})),
++            "page-break" => ("insert.pageBreak", json!({})),
++            "footnote" => ("references.footnote", json!({})),
++            "contents" => dialog("toc"),
++            "header" => ("insert.editHeader", json!({})),
++            "footer" => ("insert.editFooter", json!({})),
++            "style" => ("styles.pane", json!({})),
++            "alignment" | "spacing" => dialog("paragraph"),
++            "bullets" => ("para.bullets", json!({})),
++            "numbering" => ("para.numbering", json!({})),
++            "outdent" => ("para.outdent", json!({})),
++            "indent" => ("para.indent", json!({})),
++            "font" => dialog("font"),
++            "track" => ("review.trackChanges", json!({})),
++            "accept-all" => ("review.acceptAll", json!({})),
++            "reject-all" => ("review.rejectAll", json!({})),
++            "spelling" => ("review.spelling", json!({})),
++            "language" => dialog("language"),
++            "comments" => ("view.commentsPane", json!({"value":true})),
++            "find" => dialog(if self.chrome.workspace.read_only || self.session.view.read_mode { "find" } else { "replace" }),
++            "outline" => {
++                self.ui.nav_tab = "headings".into();
++                ("view.navigationPane", json!({"value":true}))
++            }
++            "ruler" => ("view.ruler", json!({})),
++            "page-setup" => dialog("pageSetup"),
++            "commands" => dialog("commands"),
++            "tools" | "insert-tools" | "review-tools" => {
++                self.session.view.focus_mode = false;
++                self.session.view.full_screen_view = false;
++                let tab = match action {
++                    "insert-tools" => "Insert",
++                    "review-tools" => "Review",
++                    _ => crate::ribbon::contextual_tabs(&self.session).first().copied().unwrap_or("Home"),
++                };
++                ("ui.tab", json!({"tab":tab}))
++            }
++            "options" | "info" | "new" | "open" | "recover" => ("ui.backstage", json!({"value":true, "page":action})),
++            _ => return Err("Unknown document action.".into()),
++        };
++        if !command_enabled(self, id) {
++            return Err(self.session.why_disabled(id).unwrap_or("This command is unavailable here.").to_owned());
++        }
++        let result = self.run(id, params)?;
++        if id == "ui.dialog" && result.get("dialog").is_none_or(Value::is_null) {
++            return Err("This dialog is unavailable here.".into());
++        }
++        if let Some(ctx) = &self.ctx {
++            ctx.request_repaint();
++        }
++        if id == "ui.tab" {
++            return Ok(json!({"expanded":self.chrome.workspace.expanded}));
++        }
++        Ok(result)
++    }
++
++    // Follow the actual pane, including a drawer or a split. A manual zoom wins until reopen.
++    pub(crate) fn fit_workspace(&mut self, width: f32) {
++        if !self.chrome.workspace.auto_fit
++            || self.chrome.workspace.linked != Some(self.session.document_id())
++            || self.session.view.read_mode
++            || self.session.view.mode != wordcraft_layout::ViewMode::Print
++        {
++            return;
++        }
++        let paper = self.session.layout().pages.first().map_or(816.0, |page| page.w * (96.0 / 72.0));
++        let view = &mut self.session.view;
++        if width < paper + 48.0 {
++            view.fit = "pageWidth".into();
++        } else {
++            view.fit.clear();
++            view.zoom = 1.0;
++        }
++    }
++}
+diff --git a/crates/ui-egui/src/backstage.rs b/crates/ui-egui/src/backstage.rs
+index c7c491f..031d9b6 100644
+--- a/crates/ui-egui/src/backstage.rs
++++ b/crates/ui-egui/src/backstage.rs
+@@ -190,10 +190,12 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut BodyCx<'_>, app: &mut WordApp) {
+     let page_band = (band - craft::ui::contract::pad_of(&craft::ui::runtime::env::Env::of(ui).tokens, Pad::Page)).max(0.0);
+     let choice = MenuChoice::default();
+     let current = app.ui.backstage_page.clone();
+-    let show_discord = app.ui.show_discord;
++    let show_discord = !app.embedded() && app.ui.show_discord;
+     // The row starts at the reading start, so the side menu is at the right in a mirrored interface.
+     let _ = Row::new().fill().show(ui, |ui, _| {
+-        side_menu(ui, band, &current, has_document, show_discord, &choice);
++        if !app.embedded() {
++            side_menu(ui, band, &current, has_document, show_discord, &choice);
++        }
+         let print = current == "print";
+         // Stacked rows' spacing between a page's controls, as production's (Browse… over Browse in WordCraft…).
+         // The page stands on the window's background (production's `t.ribbon`, #f9f9f9 light), not the white panel,
+@@ -205,6 +207,13 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut BodyCx<'_>, app: &mut WordApp) {
+         }
+         let _ = body.show(ui, |ui, _| {
+             ui.add_space(page_band);
++            if app.embedded() {
++                if clicked(&Button::new(label("Back to document")).variant(Variant::GHOST).show(ui)) {
++                    let _ = app.run("ui.backstage", json!({"value": false}));
++                    app.canvas.focus_page_after_pass();
++                    return;
++                }
++            }
+             page_body(ui, app, &current);
+         });
+     });
+diff --git a/crates/ui-egui/src/canvas.rs b/crates/ui-egui/src/canvas.rs
+index 35d3e1b..f9972de 100644
+--- a/crates/ui-egui/src/canvas.rs
++++ b/crates/ui-egui/src/canvas.rs
+@@ -972,7 +972,9 @@ fn show_pages(app: &mut WordApp, ui: &mut Ui, layout: &Arc<DocLayout>, full: Rec
+                 };
+                 app.canvas.mini_anchor = crate::mini_toolbar::visible_anchor(anchor_rects, body.view.rect, crate::mini_toolbar::starts_rtl(app));
+                 // The bar is its own floating layer: shown after the host, it keeps its buttons' presses (S-L410).
+-                crate::mini_toolbar::show(app, ui, body);
++                if !app.embedded() {
++                    crate::mini_toolbar::show(app, ui, body);
++                }
+             }
+         });
+     let caret = caret_after.or(caret);
+diff --git a/crates/ui-egui/src/chrome.rs b/crates/ui-egui/src/chrome.rs
+index 262eb37..5e080a6 100644
+--- a/crates/ui-egui/src/chrome.rs
++++ b/crates/ui-egui/src/chrome.rs
+@@ -14,6 +14,7 @@ pub(crate) mod title_bar;
+ /// the window state so a popup stays open across passes.
+ #[derive(Default)]
+ pub(crate) struct ChromeOpen {
++    pub(crate) workspace: crate::app::workspace::Workspace,
+     /// The Undo drop-down.
+     pub(crate) undo: bool,
+     /// The actions marked in the open Undo drop-down; back to none whenever the drop-down is closed.
+@@ -573,6 +574,9 @@ impl WordApp {
+         self.session.view.read_height.to_bits().hash(&mut h);
+         self.session.view.read_line_spacing.map(f32::to_bits).hash(&mut h);
+         self.session.view.read_column_width.map(f32::to_bits).hash(&mut h);
++        self.chrome.workspace.linked.hash(&mut h);
++        self.chrome.workspace.expanded.hash(&mut h);
++        self.session.view.fit.hash(&mut h);
+         self.chrome.page_total.hash(&mut h);
+         self.session.doc.settings.track_changes.hash(&mut h);
+         self.session.read_aloud.open.hash(&mut h);
+diff --git a/crates/ui-egui/src/chrome/search.rs b/crates/ui-egui/src/chrome/search.rs
+index f630127..99048bb 100644
+--- a/crates/ui-egui/src/chrome/search.rs
++++ b/crates/ui-egui/src/chrome/search.rs
+@@ -50,6 +50,7 @@ pub(crate) fn help_entries(app: &WordApp) -> Vec<HelpEntry> {
+         .all()
+         .iter()
+         .filter(|c| !crate::dialogs::NOT_IN_SEARCH.contains(&c.id))
++        .filter(|c| !app.workspace_excludes(c.id))
+         .map(|c| {
+             let command = if c.id == "view.paperColor" || c.id == "view.textSmoothing" {
+                 CommandRef::with_params("file.options", json!({"pane": "general"}))
+@@ -72,7 +73,7 @@ const SEARCH_POPUP_MIN_WIDTH: f32 = 350.0;
+ /// Opens the search where this window shows its field (the title bar, or Immersive's screen bar). `false`
+ /// when it shows none: Focus hides it, so the Search dialog takes over.
+ pub(crate) fn open(app: &mut WordApp) -> bool {
+-    if matches!(crate::chrome::Screen::of(&app.session.view), crate::chrome::Screen::Focus) {
++    if app.embedded() || matches!(crate::chrome::Screen::of(&app.session.view), crate::chrome::Screen::Focus) {
+         return false;
+     }
+     app.chrome.search = true;
+diff --git a/crates/ui-egui/src/chrome/status_bar.rs b/crates/ui-egui/src/chrome/status_bar.rs
+index 0d782f8..a625e61 100644
+--- a/crates/ui-egui/src/chrome/status_bar.rs
++++ b/crates/ui-egui/src/chrome/status_bar.rs
+@@ -103,6 +103,18 @@ fn readouts(app: &mut WordApp, ui: &mut Ui) -> (egui::Rect, f32) {
+     })
+     .x;
+     let page = page(ui);
++    if let Some(linked) = app.chrome.workspace.linked
++        && app.session.document_id() != linked
++    {
++        // Outputs of New, Open and Mail Merge are temporary until saved separately.
++        if !app.chrome.workspace.expanded && item(ui, tl!("Editing tools").to_string(), None).clicked() {
++            let _ = app.run("ui.collapseRibbon", json!({}));
++        }
++        let title = app.title_stem();
++        if item(ui, format!("{} · {}", title, tl!("Back to document")), None).clicked() {
++            let _ = app.run("view.switchWindows", json!({"id":linked}));
++        }
++    }
+     count(app, ui);
+     if app.session.sel.focus.story != StoryRef::Body && !crate::canvas::in_text_box(app) {
+         let label = match crate::canvas::part_kind(app, app.session.sel.focus.story) {
+@@ -142,7 +154,7 @@ fn count(app: &mut WordApp, ui: &mut Ui) {
+     let unit = app.ui.status_count;
+     let total = app.cached_status_count(unit);
+     // A selected picture/shape/text box isn't a text selection: show the total.
+-    let text = if app.session.sel.is_collapsed() || crate::objects::selected(app).is_some() {
++    let text = if app.embedded() || app.session.sel.is_collapsed() || crate::objects::selected(app).is_some() {
+         status_count_text(unit, total, None)
+     } else {
+         let selected = crate::count_in_unit(&app.session.selected_text(), unit);
+@@ -215,7 +227,7 @@ fn missing_fonts(app: &mut WordApp, ui: &mut Ui) {
+             MenuItem::heading(crate::i18n::tn((count - SHOWN) as u64, "…and {n} more", "…and {n} more")).show(ui);
+         }
+         Divider::horizontal().show(ui);
+-        if missing.iter().any(|f| f.download.is_some()) {
++        if !app.embedded() && missing.iter().any(|f| f.download.is_some()) {
+             MenuItem::command(CommandRef::with_params("ui.dialog", json!({"name": "fontDownload"})))
+                 .label(tl!("Get the Missing Fonts…").to_string())
+                 .show(ui);
+@@ -229,6 +241,16 @@ fn missing_fonts(app: &mut WordApp, ui: &mut Ui) {
+ /// out (Zoom Out, Zoom In and the percentage stay), at 2 Focus shows its icon alone as well.
+ fn controls(app: &mut WordApp, ui: &mut Ui, fit: usize) -> Option<egui::Rect> {
+     use craft::ui::contract::Outcome as _;
++    if app.embedded() && !app.session.view.read_mode {
++        let label = if app.session.view.fit == "pageWidth" { tl!("Fit width").to_string() } else { format!("{:.0}%", app.canvas.zoom() * 100.0) };
++        let zoom = Button::command(CommandRef::with_params("ui.dialog", json!({"name":"zoom"})))
++            .label(label)
++            .variant(Variant::GHOST)
++            .tooltip(tl!("Zoom").to_string())
++            .trailing_icon(craft::ui::primitives::IconSpec::glyph(&crate::ribbon::common::MENU_ARROW))
++            .show(ui);
++        return Some(zoom.response.rect);
++    }
+     let mut rects = Vec::new();
+     let _ = Row::new().gap(Gap::Section).show(ui, |ui, _| {
+         let focus = if fit >= 2 {
+diff --git a/crates/ui-egui/src/chrome/title_bar.rs b/crates/ui-egui/src/chrome/title_bar.rs
+index 34636ad..dcacd78 100644
+--- a/crates/ui-egui/src/chrome/title_bar.rs
++++ b/crates/ui-egui/src/chrome/title_bar.rs
+@@ -135,14 +135,21 @@ fn autosave(app: &mut WordApp, ui: &mut Ui) -> egui::Rect {
+ 
+ /// The user's Quick Access Toolbar commands, then the menu button that customizes it (#376); returns the rect they
+ /// took.
+-fn quick_access(app: &mut WordApp, ui: &mut Ui) -> Option<egui::Rect> {
++pub(crate) fn quick_access(app: &mut WordApp, ui: &mut Ui) -> Option<egui::Rect> {
+     let ids: Vec<String> = app.session.ribbon.qat().into_iter().map(str::to_string).collect();
+     let ctx = ui.ctx().clone();
+     let mut rects = Vec::new();
+     // The buttons are an inspected region, so the keytips badge them.
+     inspect::record(ui, crate::keytips::qat_region(), |ui| {
+         for id in &ids {
++            if app.workspace_excludes(id) || (app.embedded() && matches!(id.as_str(), "edit.redo" | "file.save")) {
++                continue;
++            }
+             let enabled = qat_enabled(&ctx, app, id);
++            if app.embedded() && id == "edit.undo" {
++                rects.push(undo_arrow(app, ui, enabled && app.session.md_source.is_none()));
++                continue;
++            }
+             // Tool glyphs: the old toolbar drew its icons at the standard icon side, not a small glyph.
+             let mut button =
+                 IconButton::command(crate::icons::for_command(id), CommandRef::new(id.as_str())).glyphs(GlyphRole::Tool).enabled(enabled);
+diff --git a/crates/ui-egui/src/control/handler.rs b/crates/ui-egui/src/control/handler.rs
+index 1cc1f7f..13f375d 100644
+--- a/crates/ui-egui/src/control/handler.rs
++++ b/crates/ui-egui/src/control/handler.rs
+@@ -52,6 +52,11 @@ pub fn inspect(app: &mut WordApp, ctx: &egui::Context) -> Value {
+     // needs the full path (#8421).
+     let mut ui = app.prefs();
+     ui.recent.clone_from(&app.ui.recent);
++    if app.embedded() {
++        // This is a snapshot only. Do not persist the host's transient tools state.
++        let standard = crate::chrome::Screen::of(&app.session.view) == crate::chrome::Screen::Normal;
++        ui.ribbon_collapsed = app.ui.backstage || app.session.view.read_mode || !(app.ribbon_dropped || (standard && app.chrome.workspace.expanded));
++    }
+     json!({
+         "ui": ui,
+         "view": app.session.view,
+@@ -419,6 +424,12 @@ fn handle_request(app: &mut WordApp, ctx: &egui::Context, req: &ControlRequest)
+             Ok(v) => ok(v),
+             Err(e) => err(e),
+         },
++        #[cfg(target_arch = "wasm32")]
++        "ui.inspect" if app.embedded() && p.get("fontPicker").and_then(Value::as_bool) == Some(true) => {
++            let mut state = inspect(app, ctx);
++            state["fontPicker"] = crate::widgets::font_box::web::snapshot();
++            ok(state)
++        }
+         "ui.inspect" => ok(inspect(app, ctx)),
+         "ui.parity" => ok(wordcraft_engine::catalog::parity(&app.session.registry)),
+         "ui.clickText" => click_text(app, ctx, p),
+diff --git a/crates/ui-egui/src/credits.rs b/crates/ui-egui/src/credits.rs
+index a104ca9..49960ae 100644
+--- a/crates/ui-egui/src/credits.rs
++++ b/crates/ui-egui/src/credits.rs
+@@ -69,6 +69,10 @@ pub fn credits() -> Credits {
+ /// Discord, source), one to a line. A Nightly window names its channel, its exact feed version
+ /// and commit, and offers a link to report a problem.
+ pub fn about_info() -> AboutInfo {
++    if cfg!(target_arch = "wasm32") {
++        return AboutInfo::new(tl!("WordCraft").to_string(), tl!("Document editor").to_string(), env!("CARGO_PKG_VERSION").to_string())
++            .built_with(tl!("MIT OR Apache-2.0. Copyright (c) 2026 ArtCraft Team and the WordCraft contributors.").to_string());
++    }
+     about_info_for(crate::os_window::identity(), option_env!("WORDCRAFT_BUILD_SHA"))
+ }
+ 
+diff --git a/crates/ui-egui/src/keytips.rs b/crates/ui-egui/src/keytips.rs
+index 932b3e2..1f96f85 100644
+--- a/crates/ui-egui/src/keytips.rs
++++ b/crates/ui-egui/src/keytips.rs
+@@ -477,6 +477,7 @@ impl KeytipCache {
+     fn build_tab_controls(app: &WordApp, tab: &str) -> Vec<KeytipControl<'static>> {
+         let mut out: Vec<KeytipControl<'static>> = controls(tab)
+             .into_iter()
++            .filter(|control| !app.workspace_excludes(&control.command.id))
+             .map(|control| {
+                 let letters = shortcut_letter(app, &control.command.id).and_then(ascii_upper_str);
+                 KeytipControl::new(control.command, control.tip, letters)
+@@ -559,7 +560,7 @@ pub(crate) fn show(ui: &mut Ui, app: &mut WordApp, ribbon: &RibbonOutput<String>
+             .qat()
+             .iter()
+             // PLAN: chrome-w8 gives `qat_enabled` a leading `ctx`.
+-            .filter(|id| crate::chrome::qat_enabled(&ctx, app, id))
++            .filter(|id| !app.workspace_excludes(id) && crate::chrome::qat_enabled(&ctx, app, id))
+             .map(|id| CommandRef::new(id.to_string()))
+             .collect()
+     } else {
+diff --git a/crates/ui-egui/src/options.rs b/crates/ui-egui/src/options.rs
+index c10bfc4..93ae6c3 100644
+--- a/crates/ui-egui/src/options.rs
++++ b/crates/ui-egui/src/options.rs
+@@ -356,12 +356,12 @@ impl PreferencesModel for OptionsModel<'_> {
+                         b("general.miniToolbar", tl!("Show the mini toolbar when text is selected"), app.ui.mini_toolbar),
+                         b("general.darkPage", tl!("Dark page (white text on black)"), app.session.view.dark_mode)
+                             .help(tl!("Show documents with their colours inverted, like View › Switch Modes. Saving, printing and PDFs are unchanged.")),
+-                        b("general.showCommunity", tl!("Show the community button in the title bar"), app.ui.show_discord),
++                        b("general.showCommunity", tl!("Show the community button in the title bar"), app.ui.show_discord).visible(!app.embedded()),
+                         b(
+                             "general.fontDownloadNotice",
+                             tl!("Tell me when a document's missing fonts can be downloaded"),
+                             app.ui.font_download_notice,
+-                        ),
++                        ).visible(!app.embedded()),
+                         RowSpec::new("general.defaultApp", "", RowKind::CustomRows)
+                             .keywords(tl!("Make WordCraft the default for Word documents…"))
+                             .visible(can_default),
+@@ -371,7 +371,7 @@ impl PreferencesModel for OptionsModel<'_> {
+                     Some(tl!("Start-up")),
+                     vec![b("general.startScreen", tl!("Show the Start screen when WordCraft starts"), app.ui.start_screen).help(tl!(
+                         "On: WordCraft opens on File › Home, with a blank document, the templates and your recent documents. Off: it opens a blank document."
+-                    ))],
++                    )).visible(!app.embedded())],
+                 ),
+                 GroupSpec::new(
+                     Some(tl!("Personalize")),
+diff --git a/crates/ui-egui/src/ribbon.rs b/crates/ui-egui/src/ribbon.rs
+index 6bbbf26..bc29a8e 100644
+--- a/crates/ui-egui/src/ribbon.rs
++++ b/crates/ui-egui/src/ribbon.rs
+@@ -42,6 +42,18 @@ pub(crate) use context_menu::command_menu;
+ use design::design;
+ use draw::draw;
+ use home::home;
++pub(crate) use home::selection_tools;
++
++pub(crate) fn selection_visible(app: &WordApp) -> bool {
++    !app.ui.backstage
++        && !app.modal_open()
++        && !app.canvas.context_menu_open
++        && !app.canvas.drag_selecting()
++        && !crate::table_mouse::dragging(app)
++        && !app.keytips_active
++        && app.session.md_source.is_none()
++        && ((!app.session.sel.is_collapsed() && crate::mini_toolbar::context_menu_visible(app)) || !contextual_tabs(&app.session).is_empty())
++}
+ use insert::insert;
+ #[cfg(test)]
+ pub(crate) use language::PROOFING_LANGUAGES;
+@@ -119,11 +131,12 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) -> RibbonOutput<String> {
+     // contextual ones (the Outlining tab right after File). A contextual tab (Table, Picture
+     // Format) may be stored while the selection moved away, and a tab may have been hidden.
+     let user_tabs = app.session.ribbon.tabs().into_owned();
+-    let mut names: Vec<(String, bool)> = vec![("File".to_string(), false)];
++    let embedded = app.embedded();
++    let mut names: Vec<(String, bool)> = if embedded { Vec::new() } else { vec![("File".to_string(), false)] };
+     names.extend(user_tabs.iter().filter(|e| !e.hidden).map(|e| (e.name.clone(), e.custom)));
+     for ct in contextual_tabs(&app.session) {
+         if ct == "Outlining" {
+-            names.insert(1.min(names.len()), (ct.to_string(), false));
++            names.insert(if embedded { 0 } else { 1.min(names.len()) }, (ct.to_string(), false));
+         } else if !names.iter().any(|(n, _)| n == ct) {
+             names.push((ct.to_string(), false));
+         }
+@@ -171,10 +184,11 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) -> RibbonOutput<String> {
+     let qat: Vec<String> = app.session.ribbon.qat().into_iter().map(str::to_string).collect();
+     let qat_shown = app.ui.quick_access_toolbar;
+     // The collapse state is written through `ui.collapseRibbon`, the one write path, when the strip toggles it.
+-    let mut collapsed = app.ui.ribbon_collapsed;
++    let mut collapsed = !embedded && app.ui.ribbon_collapsed;
++    let dismiss = [StripEnd::command(tl!("Close tools").to_string(), IconSpec::svg(IconId::new("close")), CommandRef::new("ui.collapseRibbon"))];
+     let context_open = std::cell::Cell::new(false);
+     let out = Ribbon::new(tl!("Ribbon").to_string(), &tabs, Bind::given(app.ui.tab.clone()))
+-        .trailing(&ends)
++        .trailing(if embedded { &dismiss[..] } else { &ends[..] })
+         .minimised(Bind::bound(&mut collapsed))
+         .context_menu(&mut |ui, request, _| {
+             context_open.set(true);
+@@ -200,7 +214,7 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) -> RibbonOutput<String> {
+     if !ui.is_sizing_pass() {
+         app.chrome.ribbon_context_menu = context_open.get();
+     }
+-    if collapsed != app.ui.ribbon_collapsed {
++    if (embedded && collapsed) || (!embedded && collapsed != app.ui.ribbon_collapsed) {
+         let _ = app.run("ui.collapseRibbon", json!({}));
+     }
+     // A click on a tab is reported as `shown`, a pick from the overflow menu as `picked`.
+diff --git a/crates/ui-egui/src/ribbon/common.rs b/crates/ui-egui/src/ribbon/common.rs
+index ccde799..32adc4c 100644
+--- a/crates/ui-egui/src/ribbon/common.rs
++++ b/crates/ui-egui/src/ribbon/common.rs
+@@ -155,7 +155,8 @@ pub(crate) fn body_gallery<R>(ui: &mut Ui, show: impl FnOnce(&mut Ui) -> R) -> R
+ /// buttons in columns of three. Each shows the command's own icon and label.
+ pub(super) fn custom_groups(row: &mut RibbonRow<'_>, app: &mut WordApp, groups: &[wordcraft_engine::ribbon::CustomGroup]) {
+     for g in groups {
+-        let ids: Vec<&'static str> = g.commands.iter().filter_map(|id| app.session.registry.get(id).map(|s| s.id)).collect();
++        let ids: Vec<&'static str> =
++            g.commands.iter().filter(|id| !app.workspace_excludes(id)).filter_map(|id| app.session.registry.get(id).map(|s| s.id)).collect();
+         let Some(first) = ids.first() else { continue };
+         let group = RibbonGroup::new(&g.name, g.name.clone(), icons::for_command(first));
+         row.group(group, |ui| {
+diff --git a/crates/ui-egui/src/ribbon/home.rs b/crates/ui-egui/src/ribbon/home.rs
+index d09db46..33a4c2a 100644
+--- a/crates/ui-egui/src/ribbon/home.rs
++++ b/crates/ui-egui/src/ribbon/home.rs
+@@ -615,6 +615,11 @@ pub(super) fn home(row: &mut RibbonRow<'_>, app: &mut WordApp) {
+             });
+         });
+     });
++    if app.embedded() && app.ui.quick_access_toolbar {
++        row.group(ribbon_group("workspace.quickAccess", "Quick Access Toolbar", "undo", None), |ui| {
++            crate::chrome::title_bar::quick_access(app, ui);
++        });
++    }
+     row.group(ribbon_group("voice", "Voice", "dictate", None), |ui| {
+         Button::command(CommandRef::new("tools.dictate"))
+             .icon(IconId::new("dictate"))
+@@ -631,6 +636,84 @@ pub(super) fn home(row: &mut RibbonRow<'_>, app: &mut WordApp) {
+     });
+ }
+ 
++/// The embedded editor reuses the Home pickers and commands, outside the page transform.
++pub(crate) fn selection_tools(ui: &mut Ui, app: &mut WordApp) {
++    use craft::ui::layout::RowAlign;
++    use craft::ui::layout_components::Row;
++    let width = ui.available_width();
++    let wide = width > 600.0;
++    let st = wordcraft_engine::cmd::format::cached_state(&app.session);
++    let text = !app.session.sel.is_collapsed() && crate::mini_toolbar::context_menu_visible(app);
++    let tabs = super::contextual_tabs(&app.session);
++    Stack::new().gap(Gap::None).show(ui, |ui, _| {
++        ui.add_space(6.0);
++        Row::new().fill_width().align(RowAlign::Center).gap(Gap::None).show(ui, |ui, _| {
++            if text {
++                icon_only(ui, |ui| {
++                    if wide {
++                        font_family_box(ui, app, st.get("font").and_then(Value::as_str).unwrap_or(""));
++                        let size = st.get("size").and_then(Value::as_f64).map(format_font_size).unwrap_or_default();
++                        font_size_box(ui, app, &size);
++                        Divider::vertical().show(ui);
++                    }
++                    for (id, key, icon, tip) in [
++                        ("format.bold", "bold", "bold", "Bold"),
++                        ("format.italic", "italic", "italic", "Italic"),
++                        ("format.underline", "underline", "underline", "Underline"),
++                        ("format.strikethrough", "strike", "strike", "Strikethrough"),
++                    ] {
++                        let on = st.get(key).is_some_and(|value| match value {
++                            Value::Bool(on) => *on,
++                            Value::String(s) => !s.is_empty() && s != "none",
++                            _ => false,
++                        });
++                        ToggleButton::command(CommandRef::new(id))
++                            .icon(crate::icons::spec(icon))
++                            .icon_only()
++                            .selected(on)
++                            .tooltip(tl!(tip).to_string())
++                            .show(ui);
++                    }
++                    if width >= 280.0 {
++                        Divider::vertical().show(ui);
++                        crate::colors::font_color_split(ui, app, tl!("Font Color"), Target::cmd("format.color").remember(Remember::FontColor));
++                        crate::colors::highlight_split(ui, app, tl!("Text Highlight Color").to_string());
++                    }
++                    Divider::vertical().show(ui);
++                    IconButton::command(IconId::new("wordcraft.link"), CommandRef::with_params("ui.dialog", json!({"name": "link"})))
++                        .label(tl!("Link").to_string())
++                        .tooltip(tl!("Link").to_string())
++                        .show(ui);
++                    if wide {
++                        IconButton::command(crate::icons::spec("clear"), CommandRef::new("format.clear"))
++                            .label(tl!("Clear All Formatting").to_string())
++                            .tooltip(tl!("Clear All Formatting").to_string())
++                            .show(ui);
++                    }
++                });
++            } else if !tabs.is_empty() {
++                if tabs.len() > 1 && width < 400.0 {
++                    menu_button(ui, Button::new(tl!("More tools").to_string()), tl!("More tools").to_string(), None, |ui, _| {
++                        for tab in &tabs {
++                            if MenuItem::new(tl!(*tab).to_string()).show(ui).ran {
++                                let _ = app.run("ui.tab", json!({"tab":tab}));
++                            }
++                        }
++                    });
++                } else {
++                    for tab in &tabs {
++                        if Button::new(tl!(*tab).to_string()).variant(Variant::GHOST).show(ui).clicked() {
++                            let _ = app.run("ui.tab", json!({"tab":tab}));
++                        }
++                    }
++                }
++            }
++        });
++        ui.add_space(6.0);
++        Divider::horizontal().show(ui);
++    });
++}
++
+ #[cfg(test)]
+ mod tests {
+     use crate::WordApp;
+diff --git a/crates/ui-egui/src/ribbon/review.rs b/crates/ui-egui/src/ribbon/review.rs
+index 7402e25..246ea5e 100644
+--- a/crates/ui-egui/src/ribbon/review.rs
++++ b/crates/ui-egui/src/ribbon/review.rs
+@@ -227,13 +227,16 @@ pub(super) fn developer(row: &mut RibbonRow<'_>, app: &mut WordApp) {
+ }
+ 
+ /// The Help tab.
+-pub(super) fn help(row: &mut RibbonRow<'_>, _app: &mut WordApp) {
++pub(super) fn help(row: &mut RibbonRow<'_>, app: &mut WordApp) {
+     row.group(RibbonGroup::new("help.help", tl!("Help").to_string(), crate::icons::spec("help")), |ui| {
+         Button::command(CommandRef::with_params("ui.dialog", json!({"name": "about"})))
+             .label(tl!("Help").to_string())
+             .icon(crate::icons::spec("help"))
+             .arrangement(Arrangement::Stacked)
+             .show(ui);
++        if app.embedded() {
++            return;
++        }
+         Button::command(CommandRef::new("ui.checkForUpdates"))
+             .label(tl!("Check for\nUpdates…").to_string())
+             .icon(IconId::new("update"))
+diff --git a/crates/ui-egui/src/ribbon/view.rs b/crates/ui-egui/src/ribbon/view.rs
+index 0b8808e..cc49811 100644
+--- a/crates/ui-egui/src/ribbon/view.rs
++++ b/crates/ui-egui/src/ribbon/view.rs
+@@ -133,6 +133,12 @@ pub(super) fn view(row: &mut RibbonRow<'_>, app: &mut WordApp) {
+         });
+     });
+     row.group(RibbonGroup::new("view.window", tl!("Window").to_string(), IconId::new("wordcraft.more").into()), |ui| {
++        if app.embedded() {
++            // Documents produced by merge or templates stay in this engine. Work System owns windows.
++            let face = Button::new(tl!("Documents").to_string()).icon(IconId::new("switchWindows")).arrangement(Arrangement::Stacked);
++            menu_button(ui, face, tl!("Documents").to_string(), None, |ui, _| crate::documents::switch_windows_menu(ui, app));
++            return;
++        }
+         Button::command(CommandRef::new("view.newWindow"))
+             .label(tl!("New\nWindow").to_string())
+             .icon(IconId::new("newWindow"))
+diff --git a/crates/ui-egui/src/widgets/font_box.rs b/crates/ui-egui/src/widgets/font_box.rs
+index 73f92d4..31886b1 100644
+--- a/crates/ui-egui/src/widgets/font_box.rs
++++ b/crates/ui-egui/src/widgets/font_box.rs
+@@ -9,6 +9,9 @@ use craft::ui::runtime::env::Label;
+ use egui::Ui;
+ use serde_json::json;
+ 
++#[cfg(any(target_arch = "wasm32", test))]
++pub(crate) mod web;
++
+ use crate::WordApp;
+ 
+ /// A catalog a dialog form holds; forms compare equal when they hold the same catalog.
+@@ -108,7 +111,14 @@ impl WordApp {
+         if let Some(catalog) = &self.font_catalog {
+             return Arc::clone(catalog);
+         }
+-        Arc::clone(Catalog::global())
++        #[cfg(target_arch = "wasm32")]
++        {
++            web::catalog()
++        }
++        #[cfg(not(target_arch = "wasm32"))]
++        {
++            Arc::clone(Catalog::global())
++        }
+     }
+ 
+     /// The font pickers' remembered state: stars and the one recent-fonts list.
+diff --git a/crates/ui-egui/src/widgets/font_box/web.rs b/crates/ui-egui/src/widgets/font_box/web.rs
+new file mode 100644
+index 0000000..df13740
+--- /dev/null
++++ b/crates/ui-egui/src/widgets/font_box/web.rs
+@@ -0,0 +1,120 @@
++//! In a browser the document database has the font files. There are no platform
++//! folders to enumerate, and FontPicker cannot start its native scan thread.
++use std::sync::Arc;
++
++use craft::font_manager::Catalog;
++use craft::font_manager::craft_font_catalog::{Limits, Source};
++use wordcraft_fonts::FontDb;
++
++struct WebFonts {
++    catalog: Arc<Catalog>,
++    generation: Option<u64>,
++    files: Vec<u32>,
++}
++
++impl WebFonts {
++    fn new() -> Self {
++        let catalog = Arc::new(Catalog::of_files(Vec::new()));
++        // Use the same static bytes as layout. No second copy in the module or heap.
++        for bytes in wordcraft_fonts::bundled().iter().copied().chain(wordcraft_fonts::CRAFT_FONTS.iter().map(|font| font.bytes)) {
++            if let Err(error) = catalog.add_static(bytes, Source::Bundled) {
++                log::warn!("Could not list a bundled font: {error:?}");
++            }
++        }
++        // add_static and add_bytes alone do not complete the first scan.
++        // Complete it synchronously before FontPicker::new checks is_ready.
++        catalog.rescan();
++        Self { catalog, generation: None, files: Vec::new() }
++    }
++
++    fn sync(&mut self, db: &FontDb) {
++        let generation = db.generation();
++        if self.generation == Some(generation) {
++            return;
++        }
++        let files = db.added_font_files();
++        let ids: Vec<_> = files.iter().map(|(face, _)| face.id()).collect();
++        // Keep the same Arc for open dialogs. Additions only import the new
++        // files. On removal rebuild the dynamic part, leaving bundled faces alone.
++        if !ids.starts_with(&self.files) {
++            self.catalog.remove_added(Source::User);
++            self.catalog.remove_added(Source::Document);
++            self.files.clear();
++        }
++        for (face, user) in files.into_iter().skip(self.files.len()) {
++            let source = if user { Source::User } else { Source::Document };
++            if let Err(error) = self.catalog.add_bytes(face.data().to_vec(), source, &Limits::default()) {
++                log::warn!("Could not list an added font: {error:?}");
++            }
++        }
++        self.files = ids;
++        self.generation = Some(generation);
++    }
++}
++
++#[cfg(target_arch = "wasm32")]
++static PICKER: std::sync::OnceLock<std::sync::Mutex<WebFonts>> = std::sync::OnceLock::new();
++
++#[cfg(target_arch = "wasm32")]
++pub(super) fn catalog() -> Arc<Catalog> {
++    let picker = PICKER.get_or_init(|| std::sync::Mutex::new(WebFonts::new()));
++    let mut fonts = picker.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
++    fonts.sync(FontDb::global());
++    Arc::clone(&fonts.catalog)
++}
++
++/// Dialogs keep their own Arc, so update those too. A preview never needs a picker.
++#[cfg(target_arch = "wasm32")]
++pub(crate) fn refresh(db: &FontDb) {
++    if let Some(picker) = PICKER.get() {
++        picker.lock().unwrap_or_else(std::sync::PoisonError::into_inner).sync(db);
++    }
++}
++
++/// Report only what an existing picker sees. Inspecting a hidden editor
++/// must not initialize a catalog or turn a stuck picker into a working one.
++#[cfg(target_arch = "wasm32")]
++pub(crate) fn snapshot() -> serde_json::Value {
++    let Some(picker) = PICKER.get() else { return serde_json::Value::Null };
++    let fonts = picker.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
++    if !fonts.catalog.is_ready() {
++        return serde_json::json!({"ready":false});
++    }
++    serde_json::json!({"ready":true,"families":fonts.catalog.listed_families().as_ref()})
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn first_frame_has_bundled_fonts_and_an_open_dialog_tracks_additions_and_removals() {
++        let db = FontDb::with_font_dirs(Vec::new());
++        let mut fonts = WebFonts::new();
++        fonts.sync(&db);
++        let open = Arc::clone(&fonts.catalog);
++        assert!(open.is_ready());
++        for family in ["Inter", "Source Sans 3", "Source Serif 4", "JetBrains Mono"] {
++            assert!(open.listed_families().iter().any(|name| name == family));
++        }
++
++        // A project font from a separate file, distinct from the bundled one.
++        let mut bytes = include_bytes!("../../../../../assets/fonts/SourceSans3-Regular.ttf").to_vec();
++        let utf16 = |s: &str| s.encode_utf16().flat_map(u16::to_be_bytes).collect::<Vec<_>>();
++        for (from, to) in [(utf16("Source Sans 3"), utf16("Project Serif")), (b"Source Sans 3".to_vec(), b"Project Serif".to_vec())] {
++            while let Some(offset) = bytes.windows(from.len()).position(|w| w == from) {
++                bytes[offset..offset + from.len()].copy_from_slice(&to);
++            }
++        }
++        db.install_font("Project.ttf", &bytes).unwrap();
++        fonts.sync(&db);
++        assert!(open.listed_families().iter().any(|name| name == "Project Serif"));
++        let generation = open.generation();
++        fonts.sync(&db);
++        assert_eq!(open.generation(), generation);
++        db.remove_user_font("Project Serif").unwrap();
++        fonts.sync(&db);
++        assert!(!open.listed_families().iter().any(|name| name == "Project Serif"));
++        assert!(open.listed_families().iter().any(|name| name == "Inter"));
++    }
++}

@@ -1,0 +1,121 @@
+{
+  "name": "gridcraft",
+  "version": "0.4.0",
+  "description": "Edit Excel workbooks and CSV files. Work with formulas, tables, charts and multiple sheets.",
+  "interface": {
+    "displayName": "Sheet",
+    "composerIcon": "./assets/icon.svg"
+  },
+  "extensions": {
+    "work-system": {
+      "fileTypes": [
+        {
+          "name": "Excel Workbook",
+          "kind": "file",
+          "extension": "xlsx",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "Excel Macro-Enabled Workbook",
+          "kind": "file",
+          "extension": "xlsm",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "Excel Template",
+          "kind": "file",
+          "extension": "xltx",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "Excel Macro-Enabled Template",
+          "kind": "file",
+          "extension": "xltm",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "CSV",
+          "kind": "file",
+          "extension": "csv",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "TSV",
+          "kind": "file",
+          "extension": "tsv",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "Excel 97-2003 Workbook",
+          "kind": "file",
+          "extension": "xls",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "Excel 97-2003 Template",
+          "kind": "file",
+          "extension": "xlt",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "Excel Binary Workbook",
+          "kind": "file",
+          "extension": "xlsb",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "OpenDocument Spreadsheet",
+          "kind": "file",
+          "extension": "ods",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "SYLK",
+          "kind": "file",
+          "extension": "slk",
+          "icon": "assets/icon.svg"
+        }
+      ],
+      "screens": [
+        {
+          "type": "file",
+          "extensions": [
+            "xlsx",
+            "xlsm",
+            "xltx",
+            "xltm",
+            "csv",
+            "tsv",
+            "xls",
+            "xlt",
+            "xlsb",
+            "ods",
+            "slk"
+          ],
+          "resource": "file.html"
+        },
+        {
+          "type": "preview",
+          "extensions": [
+            "xlsx",
+            "xlsm",
+            "xltx",
+            "xltm",
+            "csv",
+            "tsv",
+            "xls",
+            "xlt",
+            "xlsb",
+            "ods",
+            "slk"
+          ],
+          "resource": "file.html"
+        },
+        {
+          "type": "global",
+          "resource": "global.html"
+        }
+      ]
+    }
+  }
+}

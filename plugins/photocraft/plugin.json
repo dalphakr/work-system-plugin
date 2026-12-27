@@ -1,0 +1,513 @@
+{
+  "name": "photocraft",
+  "version": "0.4.0",
+  "description": "Edit layered images, retouch photos and place project images as Smart Objects.",
+  "interface": {
+    "displayName": "Photo",
+    "composerIcon": "./assets/icon.svg"
+  },
+  "extensions": {
+    "work-system": {
+      "fileTypes": [
+        {
+          "name": "Photo Document",
+          "kind": "file",
+          "extension": "pcraft",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "Photoshop Document",
+          "kind": "file",
+          "extension": "psd",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "Photoshop Large Document",
+          "kind": "file",
+          "extension": "psb",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "Photoshop Template",
+          "kind": "file",
+          "extension": "psdt",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "OpenRaster",
+          "kind": "file",
+          "extension": "ora",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "Paint.NET Image",
+          "kind": "file",
+          "extension": "pdn",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "Krita Document",
+          "kind": "file",
+          "extension": "kra",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "Krita Archive",
+          "kind": "file",
+          "extension": "krz",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "GIMP Image",
+          "kind": "file",
+          "extension": "xcf",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "Compressed GIMP Image",
+          "kind": "file",
+          "extension": "xcfgz",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "Affinity Document",
+          "kind": "file",
+          "extension": "af",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "Affinity Designer",
+          "kind": "file",
+          "extension": "afdesign",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "Affinity Photo",
+          "kind": "file",
+          "extension": "afphoto",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "Affinity Publisher",
+          "kind": "file",
+          "extension": "afpub",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "PNG",
+          "kind": "file",
+          "extension": "png",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "JPEG",
+          "kind": "file",
+          "extension": "jpg",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "JPEG",
+          "kind": "file",
+          "extension": "jpeg",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "TIFF",
+          "kind": "file",
+          "extension": "tif",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "TIFF",
+          "kind": "file",
+          "extension": "tiff",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "TIFF Texture",
+          "kind": "file",
+          "extension": "tx",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "WebP",
+          "kind": "file",
+          "extension": "webp",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "GIF",
+          "kind": "file",
+          "extension": "gif",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "Bitmap",
+          "kind": "file",
+          "extension": "bmp",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "Targa",
+          "kind": "file",
+          "extension": "tga",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "Icon",
+          "kind": "file",
+          "extension": "ico",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "QOI",
+          "kind": "file",
+          "extension": "qoi",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "OpenEXR",
+          "kind": "file",
+          "extension": "exr",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "Radiance HDR",
+          "kind": "file",
+          "extension": "hdr",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "Portable Anymap",
+          "kind": "file",
+          "extension": "pbm",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "Portable Anymap",
+          "kind": "file",
+          "extension": "pgm",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "Portable Anymap",
+          "kind": "file",
+          "extension": "ppm",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "Portable Anymap",
+          "kind": "file",
+          "extension": "pam",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "Portable Anymap",
+          "kind": "file",
+          "extension": "pfm",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "DirectDraw Surface",
+          "kind": "file",
+          "extension": "dds",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "FITS",
+          "kind": "file",
+          "extension": "fits",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "FITS",
+          "kind": "file",
+          "extension": "fit",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "FITS",
+          "kind": "file",
+          "extension": "fts",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "DPX",
+          "kind": "file",
+          "extension": "dpx",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "Cineon",
+          "kind": "file",
+          "extension": "cin",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "DICOM",
+          "kind": "file",
+          "extension": "dcm",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "DICOM",
+          "kind": "file",
+          "extension": "dicom",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "DICOM",
+          "kind": "file",
+          "extension": "dc3",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "Interchange File Format",
+          "kind": "file",
+          "extension": "iff",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "Interchange File Format",
+          "kind": "file",
+          "extension": "lbm",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "Interchange File Format",
+          "kind": "file",
+          "extension": "ilbm",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "HEIF",
+          "kind": "file",
+          "extension": "heic",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "HEIF",
+          "kind": "file",
+          "extension": "heif",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "HEIF",
+          "kind": "file",
+          "extension": "hif",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "Camera Raw",
+          "kind": "file",
+          "extension": "dng",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "Camera Raw",
+          "kind": "file",
+          "extension": "cr2",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "Camera Raw",
+          "kind": "file",
+          "extension": "cr3",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "Camera Raw",
+          "kind": "file",
+          "extension": "nef",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "Camera Raw",
+          "kind": "file",
+          "extension": "nrw",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "Camera Raw",
+          "kind": "file",
+          "extension": "arw",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "Camera Raw",
+          "kind": "file",
+          "extension": "pef",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "Camera Raw",
+          "kind": "file",
+          "extension": "orf",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "Camera Raw",
+          "kind": "file",
+          "extension": "rw2",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "Camera Raw",
+          "kind": "file",
+          "extension": "raf",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "Scalable Vector Graphics",
+          "kind": "file",
+          "extension": "svg",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "Scalable Vector Graphics",
+          "kind": "file",
+          "extension": "svgz",
+          "icon": "assets/icon.svg"
+        }
+      ],
+      "screens": [
+        {
+          "type": "file",
+          "extensions": [
+            "pcraft",
+            "psd",
+            "psb",
+            "psdt",
+            "ora",
+            "pdn",
+            "kra",
+            "krz",
+            "xcf",
+            "xcfgz",
+            "af",
+            "afdesign",
+            "afphoto",
+            "afpub",
+            "png",
+            "jpg",
+            "jpeg",
+            "tif",
+            "tiff",
+            "tx",
+            "webp",
+            "gif",
+            "bmp",
+            "tga",
+            "ico",
+            "qoi",
+            "exr",
+            "hdr",
+            "pbm",
+            "pgm",
+            "ppm",
+            "pam",
+            "pfm",
+            "dds",
+            "fits",
+            "fit",
+            "fts",
+            "dpx",
+            "cin",
+            "dcm",
+            "dicom",
+            "dc3",
+            "iff",
+            "lbm",
+            "ilbm",
+            "heic",
+            "heif",
+            "hif",
+            "dng",
+            "cr2",
+            "cr3",
+            "nef",
+            "nrw",
+            "arw",
+            "pef",
+            "orf",
+            "rw2",
+            "raf",
+            "svg",
+            "svgz"
+          ],
+          "resource": "file.html"
+        },
+        {
+          "type": "preview",
+          "extensions": [
+            "pcraft",
+            "psd",
+            "psb",
+            "psdt",
+            "ora",
+            "pdn",
+            "kra",
+            "krz",
+            "xcf",
+            "xcfgz",
+            "af",
+            "afdesign",
+            "afphoto",
+            "afpub",
+            "png",
+            "jpg",
+            "jpeg",
+            "tif",
+            "tiff",
+            "tx",
+            "webp",
+            "gif",
+            "bmp",
+            "tga",
+            "ico",
+            "qoi",
+            "exr",
+            "hdr",
+            "pbm",
+            "pgm",
+            "ppm",
+            "pam",
+            "pfm",
+            "dds",
+            "fits",
+            "fit",
+            "fts",
+            "dpx",
+            "cin",
+            "dcm",
+            "dicom",
+            "dc3",
+            "iff",
+            "lbm",
+            "ilbm",
+            "heic",
+            "heif",
+            "hif",
+            "dng",
+            "cr2",
+            "cr3",
+            "nef",
+            "nrw",
+            "arw",
+            "pef",
+            "orf",
+            "rw2",
+            "raf",
+            "svg",
+            "svgz"
+          ],
+          "resource": "file.html"
+        },
+        {
+          "type": "global",
+          "resource": "global.html"
+        }
+      ]
+    }
+  }
+}

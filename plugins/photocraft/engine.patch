@@ -1,0 +1,1304 @@
+diff --git a/apps/photocraft-web/src/web.rs b/apps/photocraft-web/src/web.rs
+index fe25657..f73db0f 100644
+--- a/apps/photocraft-web/src/web.rs
++++ b/apps/photocraft-web/src/web.rs
+@@ -9,10 +9,77 @@ use std::sync::{Arc, Mutex, PoisonError};
+ 
+ use photocraft_doc::Document;
+ use photocraft_ui_egui::i18n;
++use photocraft_ui_egui::panels::work_system;
+ use photocraft_ui_egui::served_fonts;
+ use photocraft_ui_egui::theme::AppTheme;
+ use photocraft_ui_egui::{FileDialogAnswer, FileDialogRequest, PhotocraftApp, Services};
+-use wasm_bindgen::JsCast as _;
++use wasm_bindgen::{JsCast as _, JsValue, prelude::wasm_bindgen};
++
++thread_local! {
++    static REPAINT: std::cell::RefCell<Option<egui::Context>> = const { std::cell::RefCell::new(None) };
++    static LISTENER: std::cell::RefCell<Option<js_sys::Function>> = const { std::cell::RefCell::new(None) };
++    static LAST_ENABLED: Cell<Option<u32>> = const { Cell::new(None) };
++    static THEME: Cell<Option<bool>> = const { Cell::new(None) };
++    static ACTIVE_SMART: Cell<Option<u64>> = const { Cell::new(None) };
++    static CHILD: Cell<bool> = const { Cell::new(false) };
++}
++
++fn wake() {
++    REPAINT.with_borrow(|ctx| {
++        if let Some(ctx) = ctx {
++            ctx.request_repaint();
++        }
++    });
++}
++
++fn notify(kind: &str, value: &str) {
++    let callback = LISTENER.with_borrow(Clone::clone);
++    if let Some(callback) = callback {
++        let _ = callback.call2(&JsValue::UNDEFINED, &JsValue::from_str(kind), &JsValue::from_str(value));
++    }
++}
++
++#[wasm_bindgen]
++pub fn photo_bind(listener: js_sys::Function) {
++    LISTENER.with_borrow_mut(|slot| *slot = Some(listener));
++    LAST_ENABLED.set(None);
++    wake();
++}
++
++#[wasm_bindgen]
++pub fn photo_theme(dark: bool) {
++    THEME.set(Some(dark));
++    wake();
++}
++
++#[wasm_bindgen]
++pub fn photo_access(editable: bool, sources: &str) {
++    work_system::access(editable, sources);
++    if !editable {
++        ACTIVE_SMART.set(None);
++    }
++    LAST_ENABLED.set(None);
++    wake();
++}
++
++#[wasm_bindgen]
++pub fn photo_replace(id: &str) {
++    work_system::confirm_replace(id);
++}
++
++#[wasm_bindgen]
++pub fn photo_selection() -> String {
++    ACTIVE_SMART.get().map(|id| id.to_string()).unwrap_or_default()
++}
++
++#[wasm_bindgen]
++pub fn photo_command(id: &str) -> bool {
++    if STOPPED.load(Ordering::Relaxed) || !work_system::submit(id) {
++        return false;
++    }
++    wake();
++    true
++}
+ 
+ use crate::preset_bridge::{ActionRecovery, SaveWarning};
+ 
+@@ -95,6 +162,7 @@ pub fn start() {
+                 canvas,
+                 options,
+                 Box::new(move |cc| {
++                    REPAINT.with_borrow_mut(|slot| *slot = Some(cc.egui_ctx.clone()));
+                     PhotocraftApp::setup_context(&cc.egui_ctx, AppTheme::pro());
+                     let inbox: Inbox = Arc::default();
+                     let place_inbox: PlaceInbox = Arc::default();
+@@ -119,6 +187,7 @@ pub fn start() {
+                     }
+                     listen_pen(&pen_target, app.stylus.feed.clone());
+                     app.set_theme(&cc.egui_ctx, AppTheme::pro());
++                    app.ui.tool_options.move_show_transform = true;
+                     if let Some(rs) = cc.wgpu_render_state.clone()
+                         && !force_cpu
+                     {
+@@ -505,7 +574,13 @@ impl eframe::App for WebShell {
+             });
+         }
+         self.serve_fonts(ctx);
++        if let Some(dark) = THEME.take() {
++            self.app.set_theme(ctx, if dark { AppTheme::pro() } else { AppTheme::pro_light() });
++        }
+         self.app.logic_frame(ctx, frame);
++        if work_system::consume(&mut self.app, ctx) {
++            notify("activity", "");
++        }
+         self.save_presets(ctx);
+     }
+ 
+@@ -553,6 +628,20 @@ impl eframe::App for WebShell {
+             });
+         }
+         self.app.ui_frame(ui, frame);
++        let child = self.app.session.is_enabled("layer.smartObjects.saveContents");
++        if CHILD.replace(child) != child {
++            notify("child", if child { "open" } else { "closed" });
++        }
++        ACTIVE_SMART.set(work_system::active_smart(&self.app));
++        if let Some(id) = work_system::take_replace()
++            && Some(id) == ACTIVE_SMART.get()
++        {
++            notify("replace", &id.to_string());
++        }
++        let mask = work_system::enabled(&mut self.app, ui.ctx());
++        if LAST_ENABLED.replace(Some(mask)) != Some(mask) {
++            notify("enabled", &work_system::enabled_ids(mask));
++        }
+         self.save_presets(ui.ctx());
+     }
+ }
+diff --git a/crates/engine-core/src/cmd/smart_cmds/contents.rs b/crates/engine-core/src/cmd/smart_cmds/contents.rs
+index 5b88773..3292832 100644
+--- a/crates/engine-core/src/cmd/smart_cmds/contents.rs
++++ b/crates/engine-core/src/cmd/smart_cmds/contents.rs
+@@ -111,7 +111,30 @@ pub fn replace_contents_from_bytes(s: &mut Session, p: &Value, file_name: &str,
+ /// Replace Contents from a file's name and bytes: what the desktop and web file pickers hand over.
+ pub fn replace_contents_bytes(s: &mut Session, id: LayerId, file_name: &str, bytes: Vec<u8>) -> Result<Value> {
+     decode_source(file_name, &bytes)?; // fail before touching the document
+-    set_shared_source(s, id, "Replace Contents", false, SmartSource::Embedded { file_name: file_name.to_string(), bytes: Arc::new(bytes) })
++    let source = SmartSource::Embedded { file_name: file_name.to_string(), bytes: Arc::new(bytes) };
++    #[cfg(target_arch = "wasm32")]
++    {
++        // A project picker replaces just the selected copy. Detach it inside
++        // the same history transaction so Undo restores the shared identity.
++        let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
++        let original = smart(doc, id)?.contents_id;
++        if instances(doc, original).len() > 1 {
++            let warnings = s.edit("Replace Contents", |doc, _| {
++                let object = smart_mut(doc, id)?;
++                object.contents_id = SmartContentsId::fresh();
++                object.source = source;
++                detach_psd(doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?);
++                let warnings: Vec<_> = unapplied_filters(smart(doc, id)?)
++                    .into_iter()
++                    .map(|name| format!("the {name} smart filter is not supported, so it was not applied"))
++                    .collect();
++                refresh_or_fail(doc, id)?;
++                Ok(warnings)
++            })?;
++            return Ok(json!({"layer": id.0, "instances": [id.0], "warnings": warnings}));
++        }
++    }
++    set_shared_source(s, id, "Replace Contents", false, source)
+ }
+ 
+ /// The file name and bytes of smart object `id`'s contents.
+diff --git a/crates/ui-egui/src/app/frame.rs b/crates/ui-egui/src/app/frame.rs
+index 6cb562b..1762128 100644
+--- a/crates/ui-egui/src/app/frame.rs
++++ b/crates/ui-egui/src/app/frame.rs
+@@ -238,7 +238,18 @@ impl PhotocraftApp {
+         if home || !options_bar {
+             self.ui.tool_preset_picker = false;
+         }
+-        let shell_status = status_bar && !home && panels::status_bar::uses_shell_slot(self);
++        // The host owns the only file header. A live transform, warp or other tool
++        // still exposes all of its original commit/cancel and tool-specific controls.
++        #[cfg(target_arch = "wasm32")]
++        let (menu_bar, options_bar) = (
++            false,
++            options_bar
++                && (self.ui.tool != crate::state::Tool::Move
++                    || self.ui.transform.is_some()
++                    || crate::symmetry_ui::is_open(self)
++                    || crate::distort_ui::modal_workspace(self).is_some()),
++        );
++        let shell_status = !cfg!(target_arch = "wasm32") && status_bar && !home && panels::status_bar::uses_shell_slot(self);
+         let window_title = panels::title_bar::window_title(self);
+         let auto_show_hidden_panels = self.session.prefs().workspace.auto_show_hidden_panels;
+         // The shell binds a copy of the mode, since `show` takes the app too; the copy goes back
+@@ -271,7 +282,10 @@ impl PhotocraftApp {
+                 } else {
+                     // Shift+Tab hides the panels and keeps the tools: the toolbar is a panel of the dock.
+                     let panels_hidden = cx.shell().is_some_and(|shell| shell.panels_hidden());
++                    #[cfg(not(target_arch = "wasm32"))]
+                     crate::panel_docking::show(app, ui, panels_hidden);
++                    #[cfg(target_arch = "wasm32")]
++                    panels::work_system::show(app, ui, panels_hidden);
+                 }
+                 notices::show(app, ui);
+                 smart_svg_ui::host(app, &ui.ctx().clone());
+diff --git a/crates/ui-egui/src/canvas/document_area.rs b/crates/ui-egui/src/canvas/document_area.rs
+index 2ef10be..e3fff34 100644
+--- a/crates/ui-egui/src/canvas/document_area.rs
++++ b/crates/ui-egui/src/canvas/document_area.rs
+@@ -27,6 +27,7 @@ use super::{sampling, tools};
+ /// dock's column around the area replays with that version too: the app work every pass needs ([`each_pass`]) runs
+ /// outside both, before the window's body.
+ pub fn document_area(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
++    #[cfg(not(target_arch = "wasm32"))]
+     crate::panels::status_bar::document_area_status(app, ui);
+     crate::transform_tool::poll_preview(app, ui.ctx());
+     // Files the OS drops on the main window outside the tab strip: the Home screen has no other target (#16588).
+@@ -216,7 +217,7 @@ fn documents(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+     let out = {
+         let shared = RefCell::new(&mut *app);
+         let mut panel = CanvasPanel::new().opening(opening);
+-        if has_tabs {
++        if has_tabs && !cfg!(target_arch = "wasm32") {
+             panel = panel.tabs(|ui, cx| tabs::strip(&mut shared.borrow_mut(), ui, cx));
+         }
+         panel.show(ui, |ui, cx| document(&mut shared.borrow_mut(), ui, cx.rect))
+diff --git a/crates/ui-egui/src/canvas/document_display.rs b/crates/ui-egui/src/canvas/document_display.rs
+index cdc80d3..b22a62c 100644
+--- a/crates/ui-egui/src/canvas/document_display.rs
++++ b/crates/ui-egui/src/canvas/document_display.rs
+@@ -196,7 +196,7 @@ const FIT_MARGIN_BITMAP_PX: f32 = 10.0;
+ /// How thick the scroll bars along the canvas's bottom and right edges are, in points; 0 when the screen mode hides
+ /// them. Document chrome draws them `size.icon.md` thick, with no margin.
+ pub(crate) fn scroll_bar_thickness(app: &PhotocraftApp, ui: &egui::Ui) -> f32 {
+-    if app.ui.view.hides_chrome() { 0.0 } else { craft::ui::runtime::env::Env::of(ui).tokens.tokens().size.icon.md }
++    if cfg!(target_arch = "wasm32") || app.ui.view.hides_chrome() { 0.0 } else { craft::ui::runtime::env::Env::of(ui).tokens.tokens().size.icon.md }
+ }
+ 
+ /// What the view commands fit and fill: the document, its artboard (the active board, else the last, production's
+@@ -207,6 +207,8 @@ pub(crate) fn view_target(app: &PhotocraftApp, idx: usize, pixels_per_point: f32
+     let doc = &app.session.documents()[idx].doc;
+     let margin_px = if doc.mode == photocraft_doc::ColorMode::Bitmap { FIT_MARGIN_BITMAP_PX } else { FIT_MARGIN_PX };
+     let pixels_per_point = if pixels_per_point.is_finite() && pixels_per_point > 0.0 { pixels_per_point } else { 1.0 };
++    #[cfg(target_arch = "wasm32")]
++    let margin_px = pixels_per_point * if app.ctx().content_rect().width() <= 560.0 { 16.0 } else { 32.0 };
+     let pages = super::artboard_ui::pages(app, idx);
+     let screen_ppi = app.session.prefs().units_and_rulers.screen_resolution;
+     // Print Size uses whole screen ppi. Keep sub-1 values from older settings usable.
+@@ -214,7 +216,7 @@ pub(crate) fn view_target(app: &PhotocraftApp, idx: usize, pixels_per_point: f32
+         .ppi(f64::from(doc.resolution_dpi))
+         .screen_ppi(if screen_ppi >= 1.0 { screen_ppi.floor() } else { screen_ppi })
+         .fit_margin(f64::from(margin_px / pixels_per_point))
+-        .covered(CoveredEdges::new(0.0, 0.0, bars, bars));
++        .covered(CoveredEdges::new(0.0, 0.0, bars, if cfg!(target_arch = "wasm32") && app.ui.panels.context_task_bar { 48.0 } else { bars }));
+     if let Some(page) = pages.iter().find(|p| p.active == Some(true)).or_else(|| pages.last()) {
+         target = target.artboard(page.rect);
+     }
+@@ -274,6 +276,7 @@ enum Prepared {
+ fn pasteboard_color(app: &PhotocraftApp) -> PasteboardColor {
+     match crate::prefs_ui::pasteboard_color(app) {
+         Some(color) => PasteboardColor::Custom(DataColor::new(color)),
++        None if cfg!(target_arch = "wasm32") => PasteboardColor::Custom(DataColor::new(app.ui.theme.tokens().canvas)),
+         None if app.ui.view.hides_chrome() => PasteboardColor::Black,
+         None => PasteboardColor::Default,
+     }
+@@ -716,7 +719,7 @@ fn canvas_controls(
+     // The task bars float above everything, so they stay inside the canvas short of the scroll bars: a bar that slides
+     // over a crop frame larger than the view would otherwise sit on the horizontal bar and take its presses (#16231).
+     let mut bar_area = rect;
+-    if !app.ui.view.hides_chrome() {
++    if !cfg!(target_arch = "wasm32") && !app.ui.view.hides_chrome() {
+         let thickness = scroll_bar_thickness(app, ui);
+         bar_area.max -= egui::vec2(thickness, thickness);
+         let size = app.session.documents()[host.idx].doc.size;
+diff --git a/crates/ui-egui/src/dialogs/palette.rs b/crates/ui-egui/src/dialogs/palette.rs
+index 573612e..cd7013c 100644
+--- a/crates/ui-egui/src/dialogs/palette.rs
++++ b/crates/ui-egui/src/dialogs/palette.rs
+@@ -25,6 +25,8 @@ pub struct PaletteState {
+ /// select command.
+ pub(crate) fn entries(app: &mut PhotocraftApp, ctx: &egui::Context) -> Vec<HelpEntry> {
+     let mut entries = crate::menus::help_entries(app, ctx);
++    #[cfg(target_arch = "wasm32")]
++    entries.retain(|entry| crate::panels::work_system::included(&entry.command().id));
+     entries.extend(
+         Tool::ALL.iter().map(|&tool| {
+             HelpEntry::new(CommandRef::new(crate::tool_shortcuts::id(tool)), tl!(tool.label())).with_english(tool.label()).with_path([tl!("Tool")])
+diff --git a/crates/ui-egui/src/input/shortcut_dispatch.rs b/crates/ui-egui/src/input/shortcut_dispatch.rs
+index c1cd3ed..0428467 100644
+--- a/crates/ui-egui/src/input/shortcut_dispatch.rs
++++ b/crates/ui-egui/src/input/shortcut_dispatch.rs
+@@ -1020,7 +1020,7 @@ pub fn dispatch(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str) {
+ 
+ /// [`dispatch`] of a fired command, its parameters included (an Appearance or Language row's choice); with `last`, an
+ /// adjustment dialog opens at its last confirmed settings and New Layer makes the layer without its dialog.
+-fn dispatch_as(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef, last: bool) {
++pub(crate) fn dispatch_as(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef, last: bool) {
+     let id = command.id.as_str();
+     let action = id.strip_prefix(crate::actions::SHORTCUT_PREFIX);
+     let command_id = if action.is_some() { "actions.play" } else { id };
+diff --git a/crates/ui-egui/src/menus/view_cmds/dialogs.rs b/crates/ui-egui/src/menus/view_cmds/dialogs.rs
+index 85720df..df74176 100644
+--- a/crates/ui-egui/src/menus/view_cmds/dialogs.rs
++++ b/crates/ui-egui/src/menus/view_cmds/dialogs.rs
+@@ -1687,6 +1687,12 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
+             }))
+         }
+         "layer.smartObjects.replaceContents" => {
++            #[cfg(target_arch = "wasm32")]
++            match crate::panels::work_system::replace_request(app) {
++                Ok(false) => return Some(Ok(Value::Null)),
++                Err(message) => return Some(Err(message)),
++                Ok(true) => {}
++            }
+             let st = app.session.active()?;
+             let (doc, layer) = (st.doc.id, st.active_layer?);
+             Some(app.pick_file_bytes(move |app, name, bytes| {
+diff --git a/crates/ui-egui/src/panels.rs b/crates/ui-egui/src/panels.rs
+index 1c18b12..b16f0de 100644
+--- a/crates/ui-egui/src/panels.rs
++++ b/crates/ui-egui/src/panels.rs
+@@ -50,6 +50,8 @@ pub(super) mod layer_reveal;
+ pub mod layer_row_ui;
+ pub(super) mod layer_transfer;
+ mod layers;
++#[cfg(target_arch = "wasm32")]
++pub mod work_system;
+ pub(crate) use layers::{HeldArrows as LayersHeldArrows, arrows_to_tool as layers_arrows_to_tool};
+ pub(crate) mod layers_events;
+ #[cfg(test)]
+diff --git a/crates/ui-egui/src/panels/layer_props_ui.rs b/crates/ui-egui/src/panels/layer_props_ui.rs
+index c31e217..aa8dbab 100644
+--- a/crates/ui-egui/src/panels/layer_props_ui.rs
++++ b/crates/ui-egui/src/panels/layer_props_ui.rs
+@@ -162,6 +162,8 @@ fn transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer,
+     let step = |extent: f64| (unit.to_px(0.05, dpi, extent, ppi) - unit.to_px(0.0, dpi, extent, ppi)).abs();
+     let tol = (edit_tolerance(layer, step(dw)), edit_tolerance(layer, step(dh)));
+     let mut key = MemoKey::new();
++    #[cfg(target_arch = "wasm32")]
++    key.feed_hash(&ui.available_width().to_bits());
+     key.feed_hash(&(layer.id, bb.map(f64::to_bits), format!("{unit:?}"), [dpi, ppi, dw, dh].map(f64::to_bits), tol.0.to_bits(), tol.1.to_bits()));
+     key.feed_hash(&(app.ui.properties_linked, app.session.prefs.settings_rev(), crate::i18n::current().code()));
+     let body = TransformBody { key: key.finish(), app, layer, bb, unit: (unit, dpi, ppi), doc: (dw, dh), tol };
+@@ -199,6 +201,11 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) {
+     let corners = [Point::new(bb[0], bb[1]), Point::new(bb[2], bb[1]), Point::new(bb[2], bb[3]), Point::new(bb[0], bb[3])];
+     let row = TransformRow::new(BoxState::new(corners, corners[0]), 0.0);
+     let shown = Section::new(tl!("Transform")).show(ui, |ui, _| {
++        #[cfg(target_arch = "wasm32")]
++        {
++            ui.add_space(8.0);
++            ui.spacing_mut().item_spacing.y = 8.0;
++        }
+         TransformFields::new(tl!("Transform"), Bind::given(row), rect, Bind::bound(&mut app.ui.properties_linked))
+             .groups(groups)
+             .document(Size::new(dw, dh))
+@@ -283,6 +290,11 @@ fn components_transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, bb:
+     // and not committed is dropped when it changes, not applied to the new components.
+     let target = (app.session.active().map(|s| s.doc.id), crate::path_components::selected(app).map(|(r, _, heads)| (r, heads)));
+     let shown = Section::new(tl!("Transform")).show(ui, |ui, _| {
++        #[cfg(target_arch = "wasm32")]
++        {
++            ui.add_space(8.0);
++            ui.spacing_mut().item_spacing.y = 8.0;
++        }
+         TransformFields::new(tl!("Transform"), Bind::given(row), rect, Bind::bound(&mut app.ui.properties_linked))
+             .groups(groups)
+             .document(Size::new(dw, dh))
+@@ -334,6 +346,10 @@ fn components_transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, bb:
+ /// The Align and Distribute section: the framework's align bar. The align commands are app commands
+ /// that `crate::align_bar` states and runs, so the section only shows the bar.
+ fn align_and_distribute(app: &PhotocraftApp, ui: &mut egui::Ui) {
++    #[cfg(target_arch = "wasm32")]
++    if super::options_bar::move_settings_visible(app) {
++        return;
++    }
+     Section::new(tl!("Align and Distribute")).show(ui, |ui, _| {
+         crate::align_bar::bar(app, ui);
+     });
+diff --git a/crates/ui-egui/src/panels/options_bar.rs b/crates/ui-egui/src/panels/options_bar.rs
+index 2aa37dd..8952bcf 100644
+--- a/crates/ui-egui/src/panels/options_bar.rs
++++ b/crates/ui-egui/src/panels/options_bar.rs
+@@ -23,6 +23,20 @@ use paint::PaintMode;
+ 
+ pub(crate) mod fill;
+ mod navigate;
++
++#[cfg(target_arch = "wasm32")]
++pub(super) fn move_settings_visible(app: &PhotocraftApp) -> bool {
++    app.ui.tool == Tool::Move && app.ui.transform.is_none() && app.ui.panels.options_bar
++}
++
++#[cfg(target_arch = "wasm32")]
++pub(super) fn move_settings(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
++    ui.horizontal(|ui| {
++        ui.label(egui::RichText::new(tl!("Move tool")).size(14.0).strong());
++        lead(app, ui);
++    });
++    navigate::move_settings(app, ui);
++}
+ mod paint;
+ pub(crate) mod selection;
+ mod tool_preset_picker;
+@@ -116,12 +130,14 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+     // Systems where Share can't work don't get the button.
+     let share_enabled = app.session.active().is_some();
+     let mut share_clicked = false;
+-    bar = bar.trailing(|ui, _| {
+-        if crate::export_dialog::share_supported() {
+-            share_button(ui, share_enabled, &mut share_clicked);
+-        }
+-        right_end(ui, searching, &workspaces, &mut ends);
+-    });
++    if !cfg!(target_arch = "wasm32") {
++        bar = bar.trailing(|ui, _| {
++            if crate::export_dialog::share_supported() {
++                share_button(ui, share_enabled, &mut share_clicked);
++            }
++            right_end(ui, searching, &workspaces, &mut ends);
++        });
++    }
+     // The bar's dropdowns take the wheel without a click; its number fields only once clicked into, and then over the
+     // bar's body (not its leading or trailing group, which lie outside the scope's area) but not over the canvas
+     // (#19747).
+@@ -340,9 +356,11 @@ fn lead(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+ /// line, so without the row they would stand at the top of the view, the small arrow above the icon's middle (#17946).
+ fn lead_view(props: &mut LeadProps<'_>, ui: &mut egui::Ui) {
+     let _ = Row::new().gap(Gap::Item).show(ui, |ui, _| {
+-        let home = BarHome::new(tl!("Home").to_owned(), Bind::given(props.home_on)).enabled(props.home_enabled).show(ui);
+-        if home.events.value().is_some() {
+-            props.out.send(LeadEvent::Home);
++        if !cfg!(target_arch = "wasm32") {
++            let home = BarHome::new(tl!("Home").to_owned(), Bind::given(props.home_on)).enabled(props.home_enabled).show(ui);
++            if home.events.value().is_some() {
++                props.out.send(LeadEvent::Home);
++            }
+         }
+         let tool = BarTool::new(icons::tool_icon(props.tool), tl!(props.tool.label()).to_owned()).enabled(!props.warping).show(ui);
+         // Photoshop: right-click the tool icon for Reset Tool / Reset All Tools.
+diff --git a/crates/ui-egui/src/panels/options_bar/navigate.rs b/crates/ui-egui/src/panels/options_bar/navigate.rs
+index e12018e..cd821e9 100644
+--- a/crates/ui-egui/src/panels/options_bar/navigate.rs
++++ b/crates/ui-egui/src/panels/options_bar/navigate.rs
+@@ -31,6 +31,27 @@ fn move_members(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+     crate::align_bar::show(app, ui);
+ }
+ 
++#[cfg(target_arch = "wasm32")]
++pub(super) fn move_settings(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
++    use craft::ui::contract::{Gap, Props as _, ShowContainer as _, Sizing};
++    use craft::ui::layout_components::Row;
++
++    let targets = [Entry::new("group".to_owned(), tl!("Group").to_owned()), Entry::new("layer".to_owned(), tl!("Layer").to_owned())];
++    Row::new().fill_width().gap(Gap::Stack).show(ui, |ui, _| {
++        let (auto_select, target) = bind_tracked!(app.ui.tool_options => move_auto_select, move_target);
++        check(ui, tl!("Auto-select"), auto_select);
++        // Use a number cell as the minimum instead of the full form-field
++        // length. The row gives the selector the space left by the checkbox.
++        Select::new(tl!("Auto-select").to_owned(), target, &targets).number_cell().sizing(Sizing::FillWidth).show(ui);
++    });
++    check(ui, tl!("Show transform controls"), bind_tracked!(app.ui.tool_options => move_show_transform));
++    // A finite row lets AlignBar move surplus groups into its own More menu
++    // while the Move gear keeps a separate, reachable slot.
++    Row::new().fill_width().gap(Gap::Item).show(ui, |ui, _| {
++        crate::align_bar::show(app, ui);
++    });
++}
++
+ /// The navigation choices the bar edits: the preferences and the tools' own options, as the framework's
+ /// [`NavigationOptions`].
+ fn navigation_options(app: &PhotocraftApp) -> NavigationOptions {
+diff --git a/crates/ui-egui/src/panels/panel_docking.rs b/crates/ui-egui/src/panels/panel_docking.rs
+index dd0e14d..b5d903d 100644
+--- a/crates/ui-egui/src/panels/panel_docking.rs
++++ b/crates/ui-egui/src/panels/panel_docking.rs
+@@ -40,12 +40,20 @@ fn permissions(panel: &str) -> Permissions {
+ 
+ /// Whether `panel` is in the workspace, docked or floating.
+ pub(crate) fn is_shown(app: &PhotocraftApp, id: &str) -> bool {
++    #[cfg(target_arch = "wasm32")]
++    if registry::entry(id).is_some() {
++        return super::work_system::front(id);
++    }
+     app.ui.docking.layout().contains(&id.to_owned())
+ }
+ 
+ /// Whether `panel` is open: it is in the layout, or, in a column collapsed to icons, its flyout is open. The Window
+ /// menu ticks by [`window_menu_checked`].
+ pub(crate) fn is_checked(app: &PhotocraftApp, id: &str) -> bool {
++    #[cfg(target_arch = "wasm32")]
++    if registry::entry(id).is_some() {
++        return super::work_system::front(id);
++    }
+     let panel = id.to_owned();
+     if app.ui.docking.layout().opens_in_flyout(&panel) { app.ui.flyout.as_ref() == Some(&panel) } else { is_shown(app, id) }
+ }
+@@ -55,6 +63,10 @@ pub(crate) fn is_checked(app: &PhotocraftApp, id: &str) -> bool {
+ /// tab. Not measured, so as [`is_checked`] has it: a column collapsed to icons ticks the panel whose flyout is open, and
+ /// a panel in a stack of entries (no tabs) is ticked while it is in the layout.
+ pub(crate) fn window_menu_checked(app: &PhotocraftApp, id: &str) -> bool {
++    #[cfg(target_arch = "wasm32")]
++    if registry::entry(id).is_some() {
++        return super::work_system::front(id);
++    }
+     let panel = id.to_owned();
+     let layout = app.ui.docking.layout();
+     if layout.opens_in_flyout(&panel) {
+@@ -70,6 +82,10 @@ pub(crate) fn window_menu_checked(app: &PhotocraftApp, id: &str) -> bool {
+ /// Whether `panel` shows: the active tab of its group in an expanded column, neither the group minimized nor its column
+ /// collapsed, or the panel open in a collapsed column's flyout.
+ pub(crate) fn is_front(app: &PhotocraftApp, id: &str) -> bool {
++    #[cfg(target_arch = "wasm32")]
++    if registry::entry(id).is_some() {
++        return super::work_system::front(id);
++    }
+     let panel = id.to_owned();
+     let layout = app.ui.docking.layout();
+     layout.panel_state(&panel) == PanelState::Front || (layout.opens_in_flyout(&panel) && app.ui.flyout.as_ref() == Some(&panel))
+@@ -84,6 +100,11 @@ const TRANSIENT_PANEL: &str = "brushSettings";
+ /// closes its flyout instead, and stays in the layout. Returns whether the panel shows.
+ pub(crate) fn show_panel(app: &mut PhotocraftApp, id: &str, show: Option<bool>) -> Result<bool, String> {
+     let panel = registry::normalize(id).ok_or_else(|| format!("`{id}` is not a registered panel"))?;
++    #[cfg(target_arch = "wasm32")]
++    if registry::entry(panel).is_some() {
++        app.ctx().request_repaint();
++        return Ok(super::work_system::toggle(panel, show));
++    }
+     let owned = panel.to_owned();
+     // Brush Settings is a transient window (#17659): it shares the Brushes tab group, which is an icon, so a toggle
+     // (F5) that finds it in front closes it as it did when it floated, and does not only close the flyout. A locked
+diff --git a/crates/ui-egui/src/panels/properties.rs b/crates/ui-egui/src/panels/properties.rs
+index d631e62..dc3dd24 100644
+--- a/crates/ui-egui/src/panels/properties.rs
++++ b/crates/ui-egui/src/panels/properties.rs
+@@ -91,7 +91,7 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
+         _ => Body::Layer,
+     };
+     let adjustment = shown == Body::Layer && layer.is_some_and(|l| matches!(l.content, LayerContent::Adjustment(_)));
+-    let mut inspector = inspector.target(target);
++    let mut inspector = inspector.target(target.clone());
+     // The Document properties are headed by the document, as production's panel is.
+     inspector = match layer {
+         Some(l) if shown != Body::Document => {
+@@ -99,7 +99,7 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
+         }
+         _ => inspector.header(tl!("Document")).icon(IconSpec::svg(IconId::new("file"))),
+     };
+-    inspector.show(ui, |ui, _| {
++    let content = |app: &mut PhotocraftApp, ui: &mut egui::Ui| {
+         if selected > 1 && matches!(shown, Body::Document | Body::Layer) {
+             crate::layer_props_ui::combine_shapes(app, ui);
+         }
+@@ -119,7 +119,41 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
+             Body::Document => document_body(app, ui, selected),
+             Body::Layer => layer_body(app, ui, layer, components),
+         }
+-    });
++    };
++    #[cfg(not(target_arch = "wasm32"))]
++    inspector.show(ui, |ui, _| content(app, ui));
++    #[cfg(target_arch = "wasm32")]
++    {
++        // Keep the complete inspector scrollable, including the tool group on short panes.
++        let _ = inspector;
++        egui::ScrollArea::vertical().id_salt(("photo-properties", target)).auto_shrink([false, false]).show(ui, |ui| {
++            // Freeze the offered width before any field or toolbar measures itself.
++            // A long title or a popup trigger must not widen the next section.
++            let width = ui.available_width().min(ui.clip_rect().width());
++            ui.spacing_mut().item_spacing.y = 8.0;
++            if super::options_bar::move_settings_visible(app) {
++                ui.scope(|ui| {
++                    ui.set_width(width);
++                    super::options_bar::move_settings(app, ui);
++                });
++                ui.separator();
++            }
++            ui.scope(|ui| {
++                ui.set_width(width);
++                if let Some(layer) = layer.filter(|_| shown != Body::Document) {
++                    let kind = if matches!(layer.content, LayerContent::Smart(_)) { tl!("Smart Object").to_string() } else { kind_label(layer) };
++                    super::work_system::info_row(ui, &layer.name, &kind, true);
++                    super::work_system::smart_source(app, ui);
++                } else {
++                    ui.strong(tl!("Document"));
++                }
++            });
++            ui.scope(|ui| {
++                ui.set_width(width);
++                content(app, ui);
++            });
++        });
++    }
+     adjustment
+ }
+ 
+diff --git a/crates/ui-egui/src/panels/toolbar.rs b/crates/ui-egui/src/panels/toolbar.rs
+index d3d4fcb..ab1fb26 100644
+--- a/crates/ui-egui/src/panels/toolbar.rs
++++ b/crates/ui-egui/src/panels/toolbar.rs
+@@ -94,7 +94,24 @@ pub(crate) fn tool_layout(custom: &ToolbarCustomization) -> (Vec<Vec<Tool>>, Vec
+     let tools = |groups: Vec<Vec<String>>| -> Vec<Vec<Tool>> {
+         groups.iter().map(|g| g.iter().filter_map(|n| Tool::from_name(n)).collect::<Vec<Tool>>()).filter(|g| !g.is_empty()).collect()
+     };
+-    (tools(layout.toolbar), tools(layout.extras))
++    let mut slots = tools(layout.toolbar);
++    if cfg!(target_arch = "wasm32") && custom.toolbar.is_none() && custom.hidden.is_empty() {
++        // Nineteen default cells. Keep displaced tools on their related flyouts.
++        for (from, to) in [(Tool::Frame, Tool::Crop), (Tool::HistoryBrush, Tool::Brush), (Tool::AdjustmentBrush, Tool::Brush)] {
++            if let Some(index) = slots.iter().position(|group| group.first() == Some(&from))
++                && let Some(target) = slots.iter().position(|group| group.first() == Some(&to))
++            {
++                let group = slots.remove(index);
++                slots[target].extend(group);
++            }
++        }
++        for group in &mut slots {
++            if matches!(group.first(), Some(Tool::SelectionBrush | Tool::Gradient)) && group.len() > 1 {
++                group.swap(0, 1);
++            }
++        }
++    }
++    (slots, tools(layout.extras))
+ }
+ 
+ /// Edit › Toolbar's extra tools, as the toolbar's resolved layout has them ([`tool_layout`]), in order. Only the
+@@ -177,7 +194,8 @@ pub(crate) fn cells(app: &PhotocraftApp) -> usize {
+ /// button and Screen Mode button.
+ fn shown(app: &PhotocraftApp) -> (bool, bool, bool, bool) {
+     let toolbar = &app.session.prefs().toolbar;
+-    (toolbar.show_more, toolbar.show_colors, toolbar.show_quick_mask, toolbar.show_screen_mode)
++    let more = toolbar.show_more && (!cfg!(target_arch = "wasm32") || !extra_tools(toolbar).is_empty());
++    (more, toolbar.show_colors, toolbar.show_quick_mask, toolbar.show_screen_mode)
+ }
+ 
+ /// The Edit in Quick Mask Mode command, which the rail's footer shows as a rail button.
+@@ -352,6 +370,10 @@ fn footer_now(app: &mut PhotocraftApp, ui: &mut egui::Ui, columns: usize, measur
+     if show_colors {
+         color_chips(app, ui);
+     }
++    // Host placement and selection menus own these commands.
++    if cfg!(target_arch = "wasm32") {
++        return;
++    }
+     let modes = |ui: &mut egui::Ui, app: &mut PhotocraftApp| {
+         if show_quick_mask {
+             quick_mask_button(app, ui);
+diff --git a/crates/ui-egui/src/panels/work_system.rs b/crates/ui-egui/src/panels/work_system.rs
+new file mode 100644
+index 0000000..010dc68
+--- /dev/null
++++ b/crates/ui-egui/src/panels/work_system.rs
+@@ -0,0 +1,574 @@
++//! One Work System guest owns one canvas. Keep document commands inside this instance:
++//! only the header's fixed command ids cross the wasm boundary, never command parameters.
++use super::{PhotocraftApp, registry, toolbar};
++use crate::{menus, theme::Tokens};
++use craft::behavior::IconId;
++use craft::keymap::CommandRef;
++use craft::ui::buttons::IconButton;
++use craft::ui::contract::{PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
++use craft::ui::menu::{Menu, PanelMenu};
++use egui::{Align, Button, Context, Id, Layout, Rect, RichText, Ui, UiBuilder, pos2, vec2};
++use std::cell::RefCell;
++
++const UPPER: [&str; 3] = ["properties", "adjustments", "history"];
++const LOWER: [&str; 3] = ["layers", "channels", "paths"];
++const COLORS: [&str; 4] = ["color", "swatches", "gradients", "patterns"];
++const COMMANDS: &[&str] = &[
++    "edit.undo",
++    "edit.redo",
++    "image.imageSize",
++    "image.canvasSize",
++    "image.rotation.arbitrary",
++    "image.imageRotation.flipCanvasHorizontal",
++    "select.all",
++    "select.deselect",
++    "select.inverse",
++    "select.colorRange",
++    "select.selectAndMask",
++    "select.editInQuickMaskMode",
++    "filter.blur.gaussianBlur",
++    "filter.sharpen.smartSharpen",
++    "filter.noise.addNoise",
++    "filter.distort.ripple",
++    "view.rulers",
++    "view.show.guides",
++    "view.snap",
++    "view.show.pixelGrid",
++    "layer.flattenImage",
++    "window.panel.actions",
++    "edit.keyboardShortcuts",
++];
++
++#[derive(Default)]
++struct Guest {
++    editable: bool,
++    pending: Option<&'static str>,
++    replace: Option<u64>,
++    confirmed: Option<u64>,
++    sources: Vec<(u64, String, bool)>,
++    upper: usize,
++    lower: usize,
++    drawer: bool,
++    narrow: bool,
++    auxiliary: Option<&'static str>,
++    commands: bool,
++    search: String,
++    hide_tools: bool,
++}
++
++thread_local! {
++    static GUEST: RefCell<Guest> = RefCell::default();
++}
++
++/// Called on open, access changes and when the project's current references change.
++pub fn access(editable: bool, sources: &str) {
++    GUEST.with_borrow_mut(|guest| {
++        if !editable {
++            *guest = Guest::default();
++            return;
++        }
++        guest.editable = true;
++        guest.sources = serde_json::from_str(sources).unwrap_or_default();
++    });
++}
++
++pub fn submit(id: &str) -> bool {
++    let Some(id) = COMMANDS.iter().copied().chain(["more"]).find(|&c| c == id) else { return false };
++    GUEST.with_borrow_mut(|guest| {
++        if !guest.editable || guest.pending.is_some() {
++            return false;
++        }
++        guest.pending = Some(id);
++        true
++    })
++}
++
++fn permitted(app: &PhotocraftApp, id: &str) -> bool {
++    app.session.active().is_some() && menus::is_live(id) && menus::is_enabled(app, id) && menus::allows(app, &CommandRef::new(id))
++}
++
++/// Run on a fresh frame, with no held GUI borrow. Recheck the engine's modal and selection rules.
++pub fn consume(app: &mut PhotocraftApp, ctx: &Context) -> bool {
++    let Some(id) = GUEST.with_borrow_mut(|guest| guest.pending.take()) else { return false };
++    if id == "more" {
++        if !app.dialog_open() {
++            GUEST.with_borrow_mut(|guest| {
++                guest.commands = true;
++                guest.search.clear();
++            });
++        }
++    } else if permitted(app, id) {
++        crate::shortcut_dispatch::dispatch(app, ctx, id);
++    } else {
++        crate::notices::error(app, tl!("This command is unavailable.").to_string());
++    }
++    true
++}
++
++pub fn enabled(app: &mut PhotocraftApp, ctx: &Context) -> u32 {
++    if !GUEST.with_borrow(|guest| guest.editable) || app.dialog_open() {
++        return 0;
++    }
++    let rows = menus::model(app, ctx).rows();
++    let mut mask = 1 << COMMANDS.len();
++    for (index, id) in COMMANDS.iter().enumerate() {
++        if menus::row(rows, id).is_some_and(|row| row.enabled) {
++            mask |= 1 << index;
++        }
++    }
++    mask
++}
++
++pub fn enabled_ids(mask: u32) -> String {
++    COMMANDS.iter().copied().chain(["more"]).enumerate().filter_map(|(i, id)| (mask & (1 << i) != 0).then_some(id)).collect::<Vec<_>>().join(" ")
++}
++
++/// JS arms one Shift+Alt+F10 only after the host has authorized the selected file.
++/// A native context-menu invocation without that approval opens the project chooser.
++pub fn confirm_replace(id: &str) {
++    GUEST.with_borrow_mut(|g| g.confirmed = id.parse().ok());
++}
++
++pub(crate) fn replace_request(app: &PhotocraftApp) -> Result<bool, String> {
++    let id = active_smart(app);
++    GUEST.with_borrow_mut(|g| {
++        let confirmed = g.confirmed.take();
++        if let Some(id) = id
++            && g.editable
++        {
++            if confirmed == Some(id) {
++                return Ok(true);
++            }
++            if confirmed.is_none() {
++                g.replace = Some(id);
++                return Ok(false);
++            }
++        }
++        Err(tl!("Select one embedded Smart Object to replace.").to_string())
++    })
++}
++
++pub fn take_replace() -> Option<u64> {
++    GUEST.with_borrow_mut(|guest| guest.replace.take())
++}
++
++pub fn active_smart(app: &PhotocraftApp) -> Option<u64> {
++    let st = app.session.active()?;
++    let layer = st.doc.layer(st.active_layer?)?;
++    let photocraft_doc::LayerContent::Smart(object) = &layer.content else { return None };
++    (app.session.documents().len() == 1 && st.selected_layers().len() == 1 && matches!(object.source, photocraft_doc::SmartSource::Embedded { .. }))
++        .then_some(layer.id.0)
++}
++
++pub(super) fn smart_source(app: &PhotocraftApp, ui: &mut Ui) {
++    let Some(id) = active_smart(app) else { return };
++    let (editable, source) = GUEST.with_borrow(|guest| (guest.editable, guest.sources.iter().find(|row| row.0 == id).cloned()));
++    if !editable {
++        return;
++    }
++    if let Some((_, path, updated)) = source {
++        info_row(ui, &path, if updated { tl!("Updated") } else { "" }, false);
++    }
++    if ui.add(Button::new(tl!("Replace embedded copy…")).frame_when_inactive(false).min_size(vec2(0.0, 28.0))).clicked() {
++        GUEST.with_borrow_mut(|guest| guest.replace = Some(id));
++    }
++}
++
++/// Keep the name anchored to the leading edge and reserve the kind/status
++/// before truncating a long layer name or project path.
++pub(super) fn info_row(ui: &mut Ui, name: &str, detail: &str, heading: bool) {
++    let width = ui.available_width().min(ui.clip_rect().width());
++    let font = egui::FontId::proportional(12.0);
++    let muted = Tokens::get(ui.ctx()).text_dim;
++    let end = ui.painter().layout_no_wrap(detail.to_owned(), font, muted);
++    let reserved = if detail.is_empty() { 0.0 } else { end.size().x.ceil() + 12.0 };
++    let stacked = width - reserved < 64.0 && !detail.is_empty();
++    let (row, _) = ui.allocate_exact_size(vec2(width, if stacked { 42.0 } else { 22.0 }), egui::Sense::hover());
++    let mut start = row;
++    start.max.y = row.top() + 22.0;
++    if !stacked {
++        start.max.x -= reserved;
++    }
++    let text = if heading { RichText::new(name).size(14.0).strong() } else { RichText::new(name).size(13.0).color(muted) };
++    let mut title = region(ui, if heading { "layer-name" } else { "source-path" }, start);
++    title.horizontal_centered(|ui| {
++        ui.add(egui::Label::new(text).truncate()).on_hover_text(name);
++    });
++    if !detail.is_empty() {
++        let mut tail = row;
++        if stacked {
++            tail.min.y = start.bottom();
++        } else {
++            tail.min.x = start.right() + 8.0;
++        }
++        let mut meta = region(ui, if heading { "layer-kind" } else { "source-state" }, tail);
++        meta.with_layout(Layout::right_to_left(Align::Center), |ui| {
++            ui.add(egui::Label::new(RichText::new(detail).size(12.0).color(muted)).truncate()).on_hover_text(detail);
++        });
++    }
++}
++
++pub(super) fn front(id: &str) -> bool {
++    GUEST.with_borrow(|g| match id {
++        "toolbar" => !g.hide_tools,
++        _ if UPPER.contains(&id) => (!g.narrow || g.drawer) && UPPER[g.upper] == id,
++        _ if LOWER.contains(&id) => (!g.narrow || g.drawer) && LOWER[g.lower] == id,
++        _ => g.auxiliary == Some(id),
++    })
++}
++
++pub(super) fn toggle(panel: &'static str, show: Option<bool>) -> bool {
++    let show = show.unwrap_or(!front(panel));
++    GUEST.with_borrow_mut(|g| {
++        if panel == "toolbar" {
++            g.hide_tools = !show;
++        } else if UPPER.contains(&panel) || LOWER.contains(&panel) {
++            if let Some(index) = UPPER.iter().position(|&id| id == panel) {
++                g.upper = index;
++            } else if let Some(index) = LOWER.iter().position(|&id| id == panel) {
++                g.lower = index;
++            }
++            g.drawer = show;
++        } else if show {
++            g.auxiliary = Some(panel);
++        } else if g.auxiliary == Some(panel) {
++            g.auxiliary = None;
++        }
++    });
++    front(panel)
++}
++
++/// Only document operations belong in this command picker. The original shortcuts
++/// for host-directed open, snapshot and reload still travel through the runtime.
++pub(crate) fn included(id: &str) -> bool {
++    if id.starts_with("file.") {
++        return id == "file.fileInfo"
++            || id.starts_with("file.automate.")
++            || id.starts_with("file.import.")
++            || id.starts_with("file.scripts.")
++            || (id.starts_with("file.export.") && !matches!(id, "file.export.shareJpg" | "file.export.quickExportAsPng"));
++    }
++    if id.starts_with("help.") {
++        return matches!(id, "help.systemInfo" | "help.about");
++    }
++    !id.starts_with("window.arrange.")
++        && !id.starts_with("window.document.")
++        && !id.starts_with("workspace.")
++        && !id.starts_with("window.workspace.")
++        && !id.starts_with("view.screenMode.")
++        && !matches!(
++            id,
++            "window.home"
++                | "window.newWindowForDocument"
++                | "window.nextDocument"
++                | "window.previousDocument"
++                | "image.duplicate"
++                | "file.newFromClipboard"
++                | "edit.search"
++        )
++}
++
++fn picker(app: &mut PhotocraftApp, ui: &Ui) {
++    if !GUEST.with_borrow(|g| g.commands) {
++        return;
++    }
++    let ctx = ui.ctx();
++    let mut open = true;
++    let mut query = GUEST.with_borrow_mut(|g| std::mem::take(&mut g.search));
++    let mut chosen = None;
++    let room = ui.max_rect();
++    egui::Window::new(tl!("More commands"))
++        .id(Id::unique("photo-commands"))
++        .open(&mut open)
++        .collapsible(false)
++        .default_width(360.0_f32.min(room.width() - 40.0))
++        .constrain_to(room)
++        .show(ctx, |ui| {
++            ui.add(egui::TextEdit::singleline(&mut query).hint_text(tl!("Search commands")).desired_width(f32::INFINITY));
++            let filter = query.trim().to_lowercase();
++            let rows = menus::model(app, ctx).rows();
++            egui::ScrollArea::vertical().id_salt("commands").max_height((room.height() - 140.0).clamp(80.0, 480.0)).show(ui, |ui| {
++                let mut last = String::new();
++                let mut found = false;
++                for row in rows {
++                    let id = row.command.id.as_str();
++                    if row.path.is_empty() || row.label == "---" || COMMANDS.contains(&id) || !included(id) || !menus::is_live(id) {
++                        continue;
++                    }
++                    let path = row.path.join(" › ");
++                    if !filter.is_empty() && !format!("{path} {}", row.label).to_lowercase().contains(&filter) {
++                        continue;
++                    }
++                    if path != last {
++                        ui.add_space(6.0);
++                        ui.weak(&path);
++                        last = path;
++                    }
++                    found = true;
++                    let label = if row.kind.checked() == Some(true) { format!("✓ {}", row.label) } else { row.label.clone() };
++                    if ui.add_enabled(row.enabled, Button::new(label).frame_when_inactive(false).min_size(vec2(0.0, 26.0))).clicked() {
++                        chosen = Some(row.command.clone());
++                    }
++                }
++                if !found {
++                    ui.weak(tl!("No matching commands"));
++                }
++            });
++        });
++    if let Some(command) = chosen {
++        open = false;
++        if permitted(app, &command.id) {
++            crate::shortcut_dispatch::dispatch_as(app, ctx, &command, ui.input(|i| i.modifiers.alt));
++        }
++    }
++    GUEST.with_borrow_mut(|g| {
++        g.commands = open;
++        g.search = query;
++    });
++}
++
++fn region(parent: &mut Ui, id: &str, rect: Rect) -> Ui {
++    let mut child = parent.new_child(UiBuilder::new().id_salt(id).max_rect(rect).layout(Layout::top_down(Align::Min)));
++    child.shrink_clip_rect(rect);
++    child
++}
++
++fn panel_menu(app: &PhotocraftApp, ui: &mut Ui, id: &str) {
++    let Some(panel) = registry::entry(id) else { return };
++    let rows = (panel.rows)(app);
++    if rows.is_empty() {
++        return;
++    }
++    let name = (panel.label)();
++    let more = IconButton::new(IconId::new("menu")).label(name.clone()).popup(PopupKind::Menu).show(ui);
++    let _ = Menu::new(name).opened_by(&more, Trigger::Click).show(ui, |ui, _| {
++        PanelMenu::new(rows.clone(), Vec::new()).show(ui);
++    });
++}
++
++fn tabs(app: &mut PhotocraftApp, ui: &mut Ui, ids: &[&'static str], mut selected: usize) -> usize {
++    let t = Tokens::get(ui.ctx());
++    let mut body = ui.max_rect();
++    let mut header = body;
++    header.max.y = (header.top() + 44.0).min(body.bottom());
++    body.min.y = header.bottom();
++    ui.painter().hline(header.x_range(), header.bottom() - 0.5, (1.0, t.separator));
++    let compact = header.width() < 300.0;
++    let inset = if compact { 12.0 } else { 16.0 };
++    let half_gap = if compact { 7.0 } else { 8.0 };
++    // Keep a fixed menu slot even on tabs with no menu. Frameless buttons
++    // ignore egui's normal padding, so include both half-gaps in the hit box.
++    let mut menu = header;
++    menu.max.x -= inset - 4.0;
++    menu.min.x = menu.right() - 28.0;
++    let mut band = header;
++    band.min.x += inset - half_gap;
++    band.max.x = (menu.left() - 2.0).max(band.left() + 1.0);
++    let mut strip = region(ui, "tabs", band);
++    strip.spacing_mut().item_spacing.x = 0.0;
++    let font = egui::FontId::proportional(13.0);
++    egui::ScrollArea::horizontal().id_salt("labels").auto_shrink([false, false]).show(&mut strip, |ui| {
++        ui.horizontal_centered(|ui| {
++            let mut labels = Vec::with_capacity(ids.len());
++            for (index, id) in ids.iter().enumerate() {
++                let Some(panel) = registry::entry(id) else { continue };
++                let label = (panel.label)();
++                let width = ui.painter().layout_no_wrap(label.clone(), font.clone(), t.text).size().x.ceil();
++                let (hit, response) = ui.allocate_exact_size(vec2(width + 2.0 * half_gap, 40.0), egui::Sense::click());
++                if response.clicked() {
++                    selected = index;
++                }
++                if response.gained_focus() {
++                    response.scroll_to_me(None);
++                }
++                labels.push((index, label, hit, response));
++            }
++            // Resolve the click before painting so only one tab is underlined
++            // even on the frame that switches to a later tab.
++            for (index, label, hit, response) in labels {
++                let active = index == selected;
++                response.widget_info(|| egui::WidgetInfo::selected(egui::accesskit::Role::Tab, ui.is_enabled(), active, &label));
++                let ink = if active || response.hovered() || response.has_focus() { t.text } else { t.text_dim };
++                ui.painter().text(hit.center(), egui::Align2::CENTER_CENTER, &label, font.clone(), ink);
++                if active {
++                    ui.painter().hline(hit.shrink2(vec2(half_gap, 0.0)).x_range(), header.bottom() - 1.0, (2.0, t.text));
++                }
++                if response.has_focus() {
++                    ui.painter().rect_stroke(hit.shrink(2.0), 4.0, (1.0, t.text), egui::StrokeKind::Inside);
++                }
++            }
++        });
++    });
++    let mut actions = region(ui, "panel-actions", menu);
++    actions.with_layout(Layout::right_to_left(Align::Center), |ui| panel_menu(app, ui, ids[selected]));
++    if body.is_positive() {
++        let id = ids[selected];
++        let inner = body.shrink2(vec2(inset, 12.0));
++        if inner.is_positive() {
++            let mut panel = region(ui, id, inner);
++            super::panel_docking::body(app, &mut panel, id);
++        }
++    }
++    selected
++}
++
++fn inspector(app: &mut PhotocraftApp, ui: &mut Ui) {
++    let t = Tokens::get(ui.ctx());
++    let rect = ui.max_rect();
++    ui.painter().rect_filled(rect, 0.0, t.card);
++    ui.painter().vline(rect.left(), rect.y_range(), (1.0, t.separator));
++    let split = rect.top() + (rect.height() - 361.0).clamp(rect.height() * 0.4, (rect.height() * 0.56).max(1.0)).min(454.0);
++    let (upper, lower) = GUEST.with_borrow(|g| (g.upper, g.lower));
++    let upper = tabs(app, &mut region(ui, "upper", Rect::from_min_max(rect.min, pos2(rect.right(), split))), &UPPER, upper);
++    ui.painter().hline(rect.x_range(), split, (1.0, t.separator));
++    let lower = tabs(app, &mut region(ui, "lower", Rect::from_min_max(pos2(rect.left(), split + 1.0), rect.max)), &LOWER, lower);
++    GUEST.with_borrow_mut(|g| {
++        g.upper = upper;
++        g.lower = lower;
++    });
++}
++
++fn auxiliary(app: &mut PhotocraftApp, ui: &Ui) {
++    let Some(id) = GUEST.with_borrow(|g| g.auxiliary) else { return };
++    let Some(panel) = registry::entry(id) else { return };
++    let mut open = true;
++    let colors = COLORS.iter().position(|&name| name == id);
++    let label = if colors.is_some() { tl!("Color").to_string() } else { (panel.label)() };
++    let mut size = panel.float_size.unwrap_or(if id == "timeline" { [660.0, 260.0] } else { [340.0, 400.0] });
++    if colors.is_some() {
++        size[0] = 370.0;
++    }
++    let room = ui.max_rect();
++    let size = vec2(size[0].min(room.width() - 32.0), size[1].min(room.height() - 64.0)).max(vec2(100.0, 60.0));
++    egui::Window::new(label)
++        .id(Id::unique(("photo-panel", if colors.is_some() { "color" } else { id })))
++        .open(&mut open)
++        .collapsible(false)
++        .constrain_to(room)
++        .default_size(size)
++        .show(ui.ctx(), |ui| {
++            if let Some(current) = colors {
++                let picked = tabs(app, ui, &COLORS, current);
++                if picked != current {
++                    toggle(COLORS[picked], Some(true));
++                }
++            } else {
++                ui.horizontal(|ui| panel_menu(app, ui, id));
++                let room = ui.available_rect_before_wrap();
++                let mut content = region(ui, id, room);
++                (panel.body)(app, &mut content);
++            }
++        });
++    if !open {
++        toggle(id, Some(false));
++    }
++}
++
++// A Smart Object's editable contents are an internal child of this image.
++// Keep an explicit route back without a second document strip. Save only
++// to the native parent here. The host will then snapshot the linked root.
++fn finish_contents(app: &mut PhotocraftApp, ctx: &Context) -> Result<(), String> {
++    let child = app.session.active().ok_or("No active document")?.doc.id;
++    let parent = app.session.smart_links.iter().find(|link| link.child == child).ok_or("No parent document")?.parent;
++    if app.session.active().is_some_and(|st| st.is_dirty()) {
++        app.run("layer.smartObjects.saveContents", serde_json::json!({}))?;
++    }
++    if app.session.active().is_none_or(|st| st.doc.id != child) {
++        return Err("The active document changed.".into());
++    }
++    app.run("file.close", serde_json::json!({"save":"ask"}))?;
++    if let Some(index) = app.session.documents().iter().position(|doc| doc.doc.id == parent) {
++        app.session.set_active(index);
++    }
++    ctx.request_repaint();
++    Ok(())
++}
++
++fn status(app: &mut PhotocraftApp, ui: &mut Ui, narrow: bool) {
++    let t = Tokens::get(ui.ctx());
++    let rect = ui.max_rect();
++    ui.painter().hline(rect.x_range(), rect.top(), (1.0, t.separator));
++    let mut row = region(ui, "document-status", rect.shrink2(vec2(8.0, 0.0)));
++    row.with_layout(Layout::right_to_left(Align::Center), |ui| {
++        if narrow && IconButton::new(IconId::new("panel_right")).label(tl!("Show inspector")).tooltip(tl!("Show inspector")).show(ui).clicked() {
++            GUEST.with_borrow_mut(|g| g.drawer = !g.drawer);
++        }
++        if app.session.is_enabled("layer.smartObjects.saveContents") {
++            let text = if app.session.active().is_some_and(|st| st.is_dirty()) { tl!("Apply and return") } else { tl!("Return to image") };
++            if ui.button(text).clicked()
++                && let Err(error) = finish_contents(app, ui.ctx())
++            {
++                crate::notices::error(app, error);
++            }
++            ui.weak(tl!("Smart Object"));
++            return;
++        }
++        ui.menu_button(tl!("Fit"), |ui| {
++            for (name, id) in [(tl!("Fit on screen"), "view.fitOnScreen"), ("100%", "view.actualPixels"), (tl!("Navigator"), "window.panel.navigator")] {
++                if ui.button(name).clicked() {
++                    crate::shortcut_dispatch::dispatch(app, ui.ctx(), id);
++                    ui.close();
++                }
++            }
++        });
++        let available = ui.available_rect_before_wrap();
++        if available.width() > 60.0 {
++            let mut info = region(ui, "readout", available);
++            super::status_bar(app, &mut info);
++        }
++    });
++}
++
++pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut Ui, panels_hidden: bool) {
++    let mut room = ui.max_rect();
++    if room.width() < 2.0 || room.height() < 2.0 {
++        return;
++    }
++    let t = Tokens::get(ui.ctx());
++    let narrow = room.width() <= 560.0;
++    // Keep 256/272 points for native controls after the panel insets.
++    let width = if room.width() <= 820.0 { 280.0 } else { 304.0 };
++    let rail = if narrow { 40.0 } else { 44.0 };
++    let (drawer, tools) = GUEST.with_borrow_mut(|g| {
++        g.narrow = narrow;
++        (g.drawer, !g.hide_tools)
++    });
++    ui.painter().rect_filled(room, 0.0, t.card);
++    if tools && room.width() > rail + 48.0 {
++        let slot = Rect::from_min_size(room.min, vec2(rail, room.height()));
++        let mut strip = region(ui, "tools", slot);
++        egui::ScrollArea::vertical().id_salt("tool-scroll").auto_shrink([false, false]).show(&mut strip, |ui| {
++            let height = toolbar::measure(app, ui, rail);
++            ui.set_height(height.max(slot.height()));
++            toolbar::toolbar(app, ui);
++        });
++        room.min.x += rail;
++        ui.painter().vline(room.left() - 0.5, room.y_range(), (1.0, t.separator));
++    }
++    if !narrow && !panels_hidden {
++        let side = Rect::from_min_max(pos2(room.right() - width, room.top()), room.max);
++        inspector(app, &mut region(ui, "inspector", side));
++        room.max.x = side.left();
++    }
++    if room.height() > 72.0 && app.ui.panels.status_bar {
++        let bottom = Rect::from_min_max(pos2(room.left(), room.bottom() - 32.0), room.max);
++        status(app, &mut region(ui, "status", bottom), narrow);
++        room.max.y = bottom.top();
++    }
++    crate::canvas::document_area(app, &mut region(ui, "document", room));
++    if narrow && drawer {
++        let mut open = true;
++        egui::Window::new(tl!("Inspector"))
++            .id(Id::unique("photo-inspector"))
++            .open(&mut open)
++            .fixed_pos(pos2((room.right() - 304.0).max(room.left()), room.top()))
++            .fixed_size(vec2((room.width() - 16.0).clamp(120.0, 288.0), (room.height() - 48.0).max(80.0)))
++            .collapsible(false)
++            .show(ui.ctx(), |ui| inspector(app, ui));
++        if !open {
++            GUEST.with_borrow_mut(|g| g.drawer = false);
++        }
++    }
++    auxiliary(app, ui);
++    picker(app, ui);
++}
+diff --git a/crates/ui-egui/src/theme.rs b/crates/ui-egui/src/theme.rs
+index 62d3e8b..21237ce 100644
+--- a/crates/ui-egui/src/theme.rs
++++ b/crates/ui-egui/src/theme.rs
+@@ -231,6 +231,28 @@ impl AppTheme {
+     }
+ 
+     pub fn tokens(&self) -> Tokens {
++        #[cfg(target_arch = "wasm32")]
++        {
++            let mut t = self.tokens;
++            let tone = |light, dark| Color32::from_gray(if t.dark { dark } else { light });
++            t.chrome = tone(255, 10);
++            t.card = t.chrome;
++            t.dock = t.chrome;
++            t.canvas = tone(245, 23);
++            t.card_border = tone(229, 43);
++            t.separator = t.card_border;
++            t.field = tone(255, 28);
++            t.field_border = tone(222, 53);
++            t.text = tone(10, 250);
++            t.text_dim = tone(106, 171);
++            t.icon = t.text_dim;
++            t.hover = t.canvas;
++            t.row_selected = tone(245, 38);
++            t.radius_sm = 6.0;
++            t.radius = 8.0;
++            return t;
++        }
++        #[cfg(not(target_arch = "wasm32"))]
+         self.tokens
+     }
+ 
+diff --git a/crates/ui-egui/src/tools/place_action_bar.rs b/crates/ui-egui/src/tools/place_action_bar.rs
+index 027b7ed..613a582 100644
+--- a/crates/ui-egui/src/tools/place_action_bar.rs
++++ b/crates/ui-egui/src/tools/place_action_bar.rs
+@@ -154,6 +154,7 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>,
+     let target_layer = app.session.active().and_then(|s| s.active_layer);
+     let layer_param = if let Some(id) = target_layer { json!({"layer": id.0}) } else { json!({}) };
+ 
++    #[cfg(not(target_arch = "wasm32"))]
+     let set_active = |app: &mut PhotocraftApp| {
+         if let Some(id) = target_layer {
+             app.session.set_active_layer(Some(id));
+@@ -167,6 +168,32 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>,
+     let is_empty_pixel =
+         matches!(layer.content, photocraft_doc::LayerContent::Raster(_)) && !st.doc.is_background(active_id) && bounds(&st.doc, layer).is_empty();
+ 
++    #[cfg(target_arch = "wasm32")]
++    {
++        let available = st.doc.mode != photocraft_doc::ColorMode::Indexed && !is_empty_pixel;
++        let can_transform = available && !st.doc.is_background(active_id);
++        let can_remove = available && can_remove_background(app);
++        let compact = ctx.content_rect().width() <= 820.0;
++        let clicked = |ui: &mut egui::Ui, label: &str, icon: &'static str, enabled: bool| {
++            if compact {
++                IconButton::new(IconId::new(icon)).label(label.to_owned()).tooltip(label.to_owned()).enabled(enabled).show(ui).clicked()
++            } else {
++                Button::new(label.to_owned()).icon(IconSpec::svg(IconId::new(icon))).enabled(enabled).show(ui).clicked()
++            }
++        };
++        if clicked(ui, tl!("Select subject"), "quick_selection", available) {
++            crate::shortcut_dispatch::dispatch(app, ctx, "select.subject");
++        }
++        if clicked(ui, tl!("Remove background"), "scissors", can_remove) {
++            if let Err(error) = app.run("layer.removeBackground", layer_param) {
++                crate::notices::error(app, error);
++            }
++        }
++        if IconButton::new(IconId::new("vector-shape")).label(tl!("Free transform")).tooltip(tl!("Free transform")).enabled(can_transform).show(ui).clicked() {
++            crate::shortcut_dispatch::dispatch(app, ctx, "edit.freeTransform");
++        }
++    }
++    #[cfg(not(target_arch = "wasm32"))]
+     if is_empty_pixel {
+         // Variant: For an empty pixel layer, Add from device should show as a text button.
+         if Button::new(tl!("Add from device")).icon(IconSpec::svg(IconId::new("image"))).show(ui).clicked() {
