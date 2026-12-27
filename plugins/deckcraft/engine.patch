@@ -97,6 +97,51 @@ index cdf1acf..5ada3b4 100644
      let st = s.doc()?;
      let scale = finite_scale(f64_or(p, "scale", 2.0));
      let transparent = bool_or(p, "transparentBackground", false);
+diff --git a/crates/engine/src/cmd/format.rs b/crates/engine/src/cmd/format.rs
+index f4c280d..ac93cae 100644
+--- a/crates/engine/src/cmd/format.rs
++++ b/crates/engine/src/cmd/format.rs
+@@ -270,6 +270,22 @@ fn on_param(p: &Value, current: Option<bool>) -> bool {
+     bool_param(p, "on").unwrap_or(!current.unwrap_or(false))
+ }
+ 
++/// Shape-level formatting on a table applies to its cells. Read the first
++/// targeted cell, including table-style inheritance, instead of a phantom
++/// text box on the graphic frame.
++fn first_paragraph(st: &crate::DocState, sh: &Shape) -> deckcraft_model::Paragraph {
++    if let ShapeKind::Table(t) = &sh.kind {
++        let (r, c) = super::table::selected_range(st.selection.cells, sh.id, t).map(|x| x.0).unwrap_or_default();
++        if let Some(cell) = t.cell(r, c) {
++            if let Some(ctx) = super::text::ctx_for(&st.doc, &st.selection) {
++                return deckcraft_render::table_cell_body(&ctx, t, r, c, cell).paragraphs.into_iter().next().unwrap_or_default();
++            }
++            return cell.text.paragraphs.first().cloned().unwrap_or_default();
++        }
++    }
++    sh.text.as_ref().and_then(|t| t.paragraphs.first()).cloned().unwrap_or_default()
++}
++
+ /// The effective run props at the selection (first selected run).
+ fn current_run(s: &Session) -> RunProps {
+     let Ok(st) = s.doc() else { return RunProps::default() };
+@@ -284,7 +300,7 @@ fn current_run(s: &Session) -> RunProps {
+         }
+         None => {
+             let Some(sh) = st.selected_shapes().first().map(|x| (*x).clone()) else { return RunProps::default() };
+-            let para = sh.text.as_ref().and_then(|t| t.paragraphs.first().cloned()).unwrap_or_default();
++            let para = first_paragraph(st, &sh);
+             let rp = para.runs.first().map(|r| r.props.clone()).unwrap_or_default();
+             (sh, para, rp)
+         }
+@@ -305,7 +321,7 @@ fn current_para(s: &Session) -> ParaProps {
+         }
+         None => {
+             let Some(sh) = st.selected_shapes().first().map(|x| (*x).clone()) else { return ParaProps::default() };
+-            let para = sh.text.as_ref().and_then(|t| t.paragraphs.first().cloned()).unwrap_or_default();
++            let para = first_paragraph(st, &sh);
+             (sh, para)
+         }
+     };
 diff --git a/crates/engine/src/cmd/format/painter.rs b/crates/engine/src/cmd/format/painter.rs
 index 1d32481..7396cb8 100644
 --- a/crates/engine/src/cmd/format/painter.rs
@@ -109,6 +154,297 @@ index 1d32481..7396cb8 100644
          "size": r.size,
          "bold": r.bold.unwrap_or(false),
          "italic": r.italic.unwrap_or(false),
+diff --git a/crates/engine/src/cmd/shape.rs b/crates/engine/src/cmd/shape.rs
+index b7b3d3f..357ac62 100644
+--- a/crates/engine/src/cmd/shape.rs
++++ b/crates/engine/src/cmd/shape.rs
+@@ -210,6 +210,20 @@ fn move_by(s: &mut Session, p: &Value) -> Result<Value> {
+ fn resize(s: &mut Session, p: &Value) -> Result<Value> {
+     let (w, h) = (f64_param(p, "w").map(|v| v.max(0.0)), f64_param(p, "h").map(|v| v.max(0.0)));
+     let lock = bool_or(p, "lockAspect", false);
++    // The table renderer consumes the grid dimensions, not just the
++    // graphic frame. Match the handle drag for numeric size edits.
++    let heights = if h.is_some() || lock {
++        let st = s.doc()?;
++        targets(s, p)?
++            .into_iter()
++            .filter_map(|id| {
++                let deckcraft_model::ShapeKind::Table(t) = &st.shape(id)?.kind else { return None };
++                (!t.over_cap()).then(|| (id, super::table_drawn_heights(&st.doc, &st.selection, t)))
++            })
++            .collect::<HashMap<_, _>>()
++    } else {
++        HashMap::new()
++    };
+     edit_geometry(s, p, "shape.resize", |sh| {
+         if let Some(x) = sh.xfrm.as_mut() {
+             let ar = if x.h > 0.0 { x.w / x.h } else { 1.0 };
+@@ -230,6 +244,27 @@ fn resize(s: &mut Session, p: &Value) -> Result<Value> {
+             }
+             x.w = clamp_side(x.w);
+             x.h = clamp_side(x.h);
++            if let deckcraft_model::ShapeKind::Table(table) = &mut sh.kind {
++                if table.over_cap() {
++                    return Err(bad("shape.resize", "This table is too large to edit."));
++                }
++                if w.is_some() || lock {
++                    let total = table.width();
++                    if total > 0. {
++                        for width in &mut table.cols {
++                            *width *= x.w / total;
++                        }
++                    }
++                }
++                if let Some(drawn) = heights.get(&sh.id) {
++                    let total = drawn.iter().sum::<f64>();
++                    if total > 0. {
++                        for (row, height) in table.rows.iter_mut().zip(drawn) {
++                            row.height = height * x.h / total;
++                        }
++                    }
++                }
++            }
+             // Rotated shapes resize about their centre; others keep the top-left.
+             if x.rot != 0.0 {
+                 x.x = clamp_pos(cx - x.w / 2.0);
+@@ -317,25 +352,31 @@ fn apply_fill(
+     transparency: Option<f64>,
+     inherited: &HashMap<ShapeId, Option<Fill>>,
+ ) -> Result<()> {
++    // Table shading belongs to a:tblPr. A cell override must survive a
++    // change to the background, including picture and transparency edits.
++    let fill = match &mut sh.kind {
++        deckcraft_model::ShapeKind::Table(t) => &mut t.background,
++        _ => &mut sh.fill,
++    };
+     if let Some(f) = new_fill {
+-        sh.fill.clone_from(f);
++        fill.clone_from(f);
+     }
+-    if let (Some(pp), Some(Fill::Picture(pf))) = (pic_props, sh.fill.as_mut()) {
++    if let (Some(pp), Some(Fill::Picture(pf))) = (pic_props, fill.as_mut()) {
+         picture_props(pf, pp);
+     }
+-    if let (Some(t), Some(Fill::Picture(pf))) = (transparency, sh.fill.as_mut()) {
++    if let (Some(t), Some(Fill::Picture(pf))) = (transparency, fill.as_mut()) {
+         let a = 1.0 - t.clamp(0.0, 1.0);
+         pf.alpha = (a < 1.0).then_some(a);
+         return Ok(());
+     }
+     if let Some(t) = transparency {
+-        let base = sh.fill.clone().or_else(|| inherited.get(&sh.id).cloned().flatten());
++        let base = fill.clone().or_else(|| inherited.get(&sh.id).cloned().flatten());
+         if let Some(Fill::Solid { mut color }) = base {
+             color.mods.retain(|m| !matches!(m, ColorTransform::Alpha(_)));
+             if t > 0.0 {
+                 color.mods.push(ColorTransform::Alpha(((1.0 - t.clamp(0.0, 1.0)) * 100_000.0).round() as i32));
+             }
+-            sh.fill = Some(Fill::Solid { color });
++            *fill = Some(Fill::Solid { color });
+         }
+     }
+     Ok(())
+diff --git a/crates/engine/src/cmd/shape/appearance.rs b/crates/engine/src/cmd/shape/appearance.rs
+index c9a318a..d24ece5 100644
+--- a/crates/engine/src/cmd/shape/appearance.rs
++++ b/crates/engine/src/cmd/shape/appearance.rs
+@@ -264,56 +264,80 @@ pub(super) fn line(s: &mut Session, p: &Value) -> Result<Value> {
+         _ => deckcraft_model::style::LineJoin::Round,
+     });
+     edit_group_appearance(s, p, "shape.line", |sh| {
+-        if reset {
+-            sh.line = None;
+-            return Ok(());
+-        }
+-        let l = sh.line.get_or_insert_with(Line::default);
+-        if none {
+-            l.fill = Some(Fill::None);
+-        }
+-        if let Some(c) = &color {
+-            l.fill = Some(Fill::solid(c.clone()));
+-        }
+-        if width.is_some() {
+-            l.width = width;
+-            if l.fill.is_none() || matches!(l.fill, Some(Fill::None)) && !none {
+-                l.fill = Some(Fill::solid(ColorRef::scheme(SchemeSlot::Tx1)));
++        let apply = |edge: &mut Option<Line>| -> Result<()> {
++            if reset {
++                *edge = None;
++                return Ok(());
+             }
+-        }
+-        if dash.is_some() {
+-            l.dash.clone_from(&dash);
+-        }
+-        let keep_size = |old: &Option<LineEnd>, new: &Option<LineEnd>| {
+-            new.clone().map(|mut n| {
+-                if let Some(o) = old {
+-                    n.w.clone_from(&o.w);
+-                    n.len.clone_from(&o.len);
++            let l = edge.get_or_insert_with(Line::default);
++            if none {
++                l.fill = Some(Fill::None);
++            }
++            if let Some(c) = &color {
++                l.fill = Some(Fill::solid(c.clone()));
++            }
++            if width.is_some() {
++                l.width = width;
++                if l.fill.is_none() || matches!(l.fill, Some(Fill::None)) && !none {
++                    l.fill = Some(Fill::solid(ColorRef::scheme(SchemeSlot::Tx1)));
+                 }
+-                n
+-            })
++            }
++            if dash.is_some() {
++                l.dash.clone_from(&dash);
++            }
++            let keep_size = |old: &Option<LineEnd>, new: &Option<LineEnd>| {
++                new.clone().map(|mut n| {
++                    if let Some(o) = old {
++                        n.w.clone_from(&o.w);
++                        n.len.clone_from(&o.len);
++                    }
++                    n
++                })
++            };
++            if let Some(h) = &head {
++                l.head = keep_size(&l.head, h);
++            }
++            if let Some(t) = &tail {
++                l.tail = keep_size(&l.tail, t);
++            }
++            if cap.is_some() {
++                l.cap = cap;
++            }
++            if join.is_some() {
++                l.join = join;
++            }
++            if compound.is_some() {
++                l.compound = compound;
++            }
++            // Arrowhead size (width and length together), kept when the kind changes.
++            for (end, size) in [(&mut l.head, &head_size), (&mut l.tail, &tail_size)] {
++                if let (Some(e), Some(sz)) = (end.as_mut(), size) {
++                    e.w.clone_from(sz);
++                    e.len.clone_from(sz);
++                }
++            }
++            Ok(())
+         };
+-        if let Some(h) = &head {
+-            l.head = keep_size(&l.head, h);
+-        }
+-        if let Some(t) = &tail {
+-            l.tail = keep_size(&l.tail, t);
+-        }
+-        if cap.is_some() {
+-            l.cap = cap;
+-        }
+-        if join.is_some() {
+-            l.join = join;
+-        }
+-        if compound.is_some() {
+-            l.compound = compound;
+-        }
+-        // Arrowhead size (width and length together), kept when the kind changes.
+-        for (end, size) in [(&mut l.head, &head_size), (&mut l.tail, &tail_size)] {
+-            if let (Some(e), Some(sz)) = (end.as_mut(), size) {
+-                e.w.clone_from(sz);
+-                e.len.clone_from(sz);
++        // A graphic frame has no OOXML shape outline. Apply the same
++        // changes to the perimeter only, retaining each side's other properties.
++        if let deckcraft_model::ShapeKind::Table(table) = &mut sh.kind {
++            let (nr, nc) = (table.n_rows(), table.n_cols());
++            for (r, row) in table.rows.iter_mut().enumerate() {
++                for (c, cell) in row.cells.iter_mut().enumerate() {
++                    if cell.is_covered() {
++                        continue;
++                    }
++                    let right = c.saturating_add(cell.grid_span.max(1) as usize) >= nc;
++                    let bottom = r.saturating_add(cell.row_span.max(1) as usize) >= nr;
++                    for (index, outer) in [c == 0, right, r == 0, bottom].into_iter().enumerate() {
++                        if outer {
++                            apply(&mut cell.borders[index])?;
++                        }
++                    }
++                }
+             }
++        } else {
++            apply(&mut sh.line)?;
+         }
+         Ok(())
+     })
+diff --git a/crates/engine/src/cmd/table.rs b/crates/engine/src/cmd/table.rs
+index 0034645..a6b33f7 100644
+--- a/crates/engine/src/cmd/table.rs
++++ b/crates/engine/src/cmd/table.rs
+@@ -72,7 +72,7 @@ pub fn specs() -> Vec<CommandSpec> {
+             "Table Style Options",
+             ["Table Design", "Table Style Options"],
+             None,
+-            "{headerRow?: bool, totalRow?: bool, bandedRows?: bool, firstColumn?: bool, lastColumn?: bool, bandedColumns?: bool, id?}",
++            "{headerRow?: bool, totalRow?: bool, bandedRows?: bool, firstColumn?: bool, lastColumn?: bool, bandedColumns?: bool, rowCount?: integer, columnCount?: integer, id?}",
+             has_selection,
+             options
+         ),
+@@ -316,6 +316,14 @@ fn with_table(s: &mut Session, p: &Value, cmd: &str, f: impl Fn(&mut Table) -> R
+             t.anchor = (0, 0);
+             t.caret = (0, 0);
+         }
++        if let (Some((table, a, b)), Some((nr, nc))) = (sel.cells.as_mut(), dims)
++            && *table == id
++        {
++            for cell in [a, b] {
++                cell.0 = cell.0.min(nr.saturating_sub(1));
++                cell.1 = cell.1.min(nc.saturating_sub(1));
++            }
++        }
+     })?;
+     Ok(r)
+ }
+@@ -379,8 +387,41 @@ fn style(s: &mut Session, p: &Value) -> Result<Value> {
+     })
+ }
+ 
++/// The inspector edits the counts at the trailing edge in one undo transaction.
++/// Never discard content, styling or part of a merge through a numeric edit.
++/// The explicit Delete Rows / Delete Columns commands remain available.
++fn resize_grid(t: &mut Table, rows: usize, cols: usize) -> Result<()> {
++    let err = |reason: &str| bad("table.options", reason);
++    if rows == 0 || cols == 0 || rows.saturating_mul(cols) > deckcraft_model::table::MAX_CELLS {
++        return Err(err("Invalid table dimensions"));
++    }
++    let blank = deckcraft_model::Cell::new("");
++    for (r, row) in t.rows.iter().enumerate() {
++        for (c, cell) in row.cells.iter().enumerate() {
++            if (r >= rows || c >= cols) && cell != &blank {
++                return Err(err("To remove populated, formatted or merged cells, use Delete Rows or Delete Columns."));
++            }
++        }
++    }
++    // Trim both dimensions first. Even a change from tall to wide stays
++    // within the cell limit throughout the edit.
++    t.rows.truncate(rows);
++    t.cols.resize(cols, t.cols.last().copied().unwrap_or(80.));
++    for row in &mut t.rows {
++        row.cells.resize(cols, blank.clone());
++    }
++    let height = t.rows.last().map(|row| row.height).unwrap_or(30.);
++    t.rows.resize_with(rows, || deckcraft_model::table::Row { height, cells: vec![blank.clone(); cols] });
++    Ok(())
++}
++
+ fn options(s: &mut Session, p: &Value) -> Result<Value> {
++    let rows = opt_usize_param(p, "rowCount", "table.options")?;
++    let cols = opt_usize_param(p, "columnCount", "table.options")?;
+     with_table(s, p, "table.options", |t| {
++        if rows.is_some() || cols.is_some() {
++            resize_grid(t, rows.unwrap_or_else(|| t.n_rows()), cols.unwrap_or_else(|| t.n_cols()))?;
++        }
+         if let Some(v) = bool_param(p, "headerRow") {
+             t.first_row = v;
+         }
 diff --git a/crates/engine/src/cmd/text.rs b/crates/engine/src/cmd/text.rs
 index bc79dcc..ebab08a 100644
 --- a/crates/engine/src/cmd/text.rs
@@ -168,7 +504,7 @@ index 2b7f78d..8a1fdda 100644
  }
  
 diff --git a/crates/engine/src/tools/pointer.rs b/crates/engine/src/tools/pointer.rs
-index bf195b9..0225eda 100644
+index bf195b9..eb204de 100644
 --- a/crates/engine/src/tools/pointer.rs
 +++ b/crates/engine/src/tools/pointer.rs
 @@ -1,7 +1,7 @@
@@ -180,15 +516,29 @@ index bf195b9..0225eda 100644
  };
  
  impl Session {
-@@ -61,7 +61,7 @@ impl Session {
+@@ -61,8 +61,8 @@ impl Session {
                          return Some(Hit::Warp { id: *id, index: hd.index });
                      }
                  }
 -                let (pts, rot) = box_handles(&x);
+-                if (rot - p).hypot() <= tol * 1.8 && st.selection.text.is_none() {
 +                let (pts, rot) = pointer_handles(&x, tol);
-                 if (rot - p).hypot() <= tol * 1.8 && st.selection.text.is_none() {
++                if (rot - p).hypot() <= tol * 1.8 && (st.selection.text.is_none() || cfg!(target_arch = "wasm32")) {
                      return Some(Hit::Rotate { id: *id });
                  }
+                 for (i, q) in pts.iter().enumerate() {
+diff --git a/crates/render/src/lib.rs b/crates/render/src/lib.rs
+index ad2baa3..b81a839 100644
+--- a/crates/render/src/lib.rs
++++ b/crates/render/src/lib.rs
+@@ -57,6 +57,7 @@ pub use pattern::{is_fg as pattern_is_fg, presets as pattern_presets, tile as pa
+ pub use placed::{Placed, PlacedLink, PlacedShape, PlacedText, place_master_texts, place_slide, place_slide_with, text_outline};
+ pub use table::cell_body as table_cell_body;
+ pub use table::cell_rects as table_cell_rects;
++pub use table::look as table_cell_look;
+ pub use table::row_heights as table_row_heights;
+ pub use transition::{SlideParts, composite_transition, render_transition};
+ 
 diff --git a/crates/ui-egui/build.rs b/crates/ui-egui/build.rs
 index a862e0e..6f7734b 100644
 --- a/crates/ui-egui/build.rs
@@ -1110,7 +1460,7 @@ index 532521d..029454e 100644
      ui.menu_button("Layout", |ui| {
          let layouts: Vec<(String, u32)> = app
 diff --git a/crates/ui-egui/src/canvas/overlays.rs b/crates/ui-egui/src/canvas/overlays.rs
-index ff59a8e..3306e14 100644
+index ff59a8e..e41d42b 100644
 --- a/crates/ui-egui/src/canvas/overlays.rs
 +++ b/crates/ui-egui/src/canvas/overlays.rs
 @@ -7,7 +7,11 @@ fn poly(p: &egui::Painter, pts: [Pos2; 4], stroke: Stroke) {
@@ -1157,7 +1507,8 @@ index ff59a8e..3306e14 100644
 -            let (hs, rot) = box_handles(&x);
 +            let (hs, rot) = deckcraft_engine::tools::pointer_handles(&x, (4.0 / xf.scale) as f64);
              let rot_s = xf.to_screen(rot);
-             if !editing_this && sh.ph.as_ref().is_none_or(|_| true) {
+-            if !editing_this && sh.ph.as_ref().is_none_or(|_| true) {
++            if !editing_this || (cfg!(target_arch = "wasm32") && !sh.locked) {
                  let top_mid = xf.to_screen(hs[1]);
 -                painter.line_segment([top_mid, rot_s], sel_stroke);
 +                let stem = if cfg!(target_arch = "wasm32") { Stroke::new(1.0, Color32::from_gray(115)) } else { sel_stroke };
@@ -1191,6 +1542,15 @@ index ff59a8e..3306e14 100644
  }
  
  fn text_overlays(st: &DocState, ui: &Ui, painter: &egui::Painter, xf: Xf, t: &Tokens) {
+@@ -116,7 +133,7 @@ fn text_overlays(st: &DocState, ui: &Ui, painter: &egui::Painter, xf: Xf, t: &To
+             if blink && let Some((top, bot)) = deckcraft_engine::cmd::text::caret_line(st, ts) {
+                 // In the colour of the text being typed: a black caret is lost on a dark slide.
+                 let color = deckcraft_engine::cmd::text::caret_color(st, ts).map_or(t.caret, theme::to_color32);
+-                painter.line_segment([xf.to_screen(top), xf.to_screen(bot)], Stroke::new(1.5, color));
++                painter.line_segment([xf.to_screen(top), xf.to_screen(bot)], Stroke::new(if cfg!(target_arch = "wasm32") { 1. } else { 1.5 }, color));
+             }
+         }
+     }
 @@ -146,7 +163,7 @@ fn text_overlays(st: &DocState, ui: &Ui, painter: &egui::Painter, xf: Xf, t: &To
      }
  }
@@ -1713,20 +2073,183 @@ index d2dfbc9..37b0296 100644
              app.ui.format_tab = "picture".into();
          }
      });
+diff --git a/crates/ui-egui/src/panels/thumbs.rs b/crates/ui-egui/src/panels/thumbs.rs
+index 6d7e0d2..4bc1491 100644
+--- a/crates/ui-egui/src/panels/thumbs.rs
++++ b/crates/ui-egui/src/panels/thumbs.rs
+@@ -87,19 +87,38 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
+     if app.session.active().is_some_and(|d| d.selection.target.is_page_master()) {
+         return;
+     }
+-    let panel = egui::Panel::left("thumbs")
++    // Independent panel identities preserve a manual resize in either layout
++    // without carrying a wide rail across a compact viewport transition.
++    let web = cfg!(target_arch = "wasm32") && !in_master;
++    let compact = web && ui.ctx().content_rect().width() < 940.0;
++    let initial = if compact {
++        152.
++    } else if web {
++        184.
++    } else {
++        app.ui.thumbs_width
++    };
++    let limit = if web { (ui.available_width() - 32.).clamp(150., 420.) } else { 420. };
++    let panel = egui::Panel::left(if compact { "thumbs_compact" } else { "thumbs" })
+         .resizable(true)
+-        .default_size(app.ui.thumbs_width)
+-        .size_range(150.0..=420.0)
++        .default_size(initial)
++        .size_range(150.0..=limit)
++        .show_separator_line(!web)
+         .frame(egui::Frame::NONE.fill(t.chrome))
+         .show(ui, |ui| {
+             app.ui.thumbs_width = ui.available_width();
++            if web {
++                let bounds = ui.max_rect();
++                ui.painter().rect_filled(bounds.with_min_x(bounds.right() - 1.), 0., t.separator);
++                ui.spacing_mut().scroll = egui::style::ScrollStyle::thin();
++                ui.spacing_mut().item_spacing.y = 0.;
++            }
+             if in_master {
+                 master_list(app, ui);
+                 return;
+             }
+             let out = egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+-                ui.add_space(8.0);
++                ui.add_space(if web { 10.0 } else { 8.0 });
+                 list(app, ui);
+                 ui.add_space(20.0);
+             });
+@@ -135,7 +154,15 @@ fn list(app: &mut SlideApp, ui: &mut Ui) {
+     let cur = st.selection.slide;
+     let multi = st.selection.slides.clone();
+     let width = ui.available_width();
+-    let tw = (width - 40.0).max(60.0);
++    let web = cfg!(target_arch = "wasm32");
++    let gutter = if web {
++        let digits = doc.slides.len().to_string();
++        let number_width = ui.fonts_mut(|f| f.layout_no_wrap(digits, theme::bold(12.), t.text).size().x);
++        20. + number_width.ceil().max(12.)
++    } else {
++        30.
++    };
++    let tw = (width - gutter - if web { 13. } else { 10. }).max(60.);
+     let th = tw * (doc.slide_size.height / doc.slide_size.width.max(1.0)) as f32;
+     // Scroll the current slide into view when it changes, so arrow-key navigation follows
+     // along in the pane (#917). The scroll itself is minimal, only when the thumbnail leaves
+@@ -192,20 +219,21 @@ fn list(app: &mut SlideApp, ui: &mut Ui) {
+                 }
+             });
+         }
+-        let (row, resp) = ui.allocate_exact_size(vec2(width, th + 16.0), Sense::click_and_drag());
++        let (row, resp) = ui.allocate_exact_size(vec2(width, th + if web { 12. } else { 16. }), Sense::click_and_drag());
+         let label = format!("Slide {}", i + 1);
+         resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
+-        let img = crate::textures::device_pixel_rect(Rect::from_min_size(pos2(row.min.x + 30.0, row.min.y + 6.0), vec2(tw, th)), ppp);
++        let img = crate::textures::device_pixel_rect(Rect::from_min_size(pos2(row.min.x + gutter, row.min.y + 6.0), vec2(tw, th)), ppp);
+         rects.push((i, row));
+         let p = ui.painter();
+         let id = doc.slides.get(i).map(|s| s.id);
+         let selected = i == cur || id.is_some_and(|id| multi.contains(&id));
+         let hidden = doc.slides.get(i).is_some_and(|s| s.hidden);
++        let number = if web { pos2(img.left() - 8., img.top() + 8.) } else { pos2(row.min.x + 14., img.top() + 2.) };
+         p.text(
+-            pos2(row.min.x + 14.0, img.min.y + 2.0),
+-            Align2::CENTER_TOP,
++            number,
++            if web { Align2::RIGHT_CENTER } else { Align2::CENTER_TOP },
+             format!("{}", i + 1),
+-            theme::font(12.0),
++            if web && selected { theme::bold(12.) } else { theme::font(12.) },
+             if selected { t.text } else { t.text_dim },
+         );
+         if hidden {
+@@ -220,28 +248,32 @@ fn list(app: &mut SlideApp, ui: &mut Ui) {
+         // deck bigger than the thumbnail cache evicts its own thumbnails and never settles (#969).
+         let near = ui.clip_rect().expand2(vec2(0.0, 2.0 * row.height())).intersects(row);
+         let tex = if near { app.textures.thumb(ui.ctx(), &doc, i, wpx, app.ui.grayscale, &mut budget) } else { None };
++        let radius = if web { 4 } else { 0 };
+         match tex {
+             Some(tex) => {
+-                p.image(
+-                    tex.id(),
+-                    img,
+-                    Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+-                    if hidden { Color32::from_white_alpha(140) } else { Color32::WHITE },
+-                );
++                egui::Image::from_texture((tex.id(), img.size()))
++                    .corner_radius(radius)
++                    .tint(if hidden { Color32::from_white_alpha(140) } else { Color32::WHITE })
++                    .paint_at(ui, img);
+             }
+             None => {
+-                p.rect_filled(img, CornerRadius::ZERO, Color32::WHITE);
++                p.rect_filled(img, CornerRadius::same(radius), Color32::WHITE);
+                 need_more |= near;
+             }
+         }
+         if selected {
+-            p.rect_stroke(img.expand(2.0), CornerRadius::same(4), Stroke::new(3.0, t.accent), egui::StrokeKind::Outside);
++            p.rect_stroke(
++                img.expand(2.0),
++                CornerRadius::same(if web { 6 } else { 4 }),
++                Stroke::new(if web { 2. } else { 3. }, t.accent),
++                egui::StrokeKind::Outside,
++            );
+         } else {
+             p.rect_stroke(
+                 img,
+-                CornerRadius::ZERO,
++                CornerRadius::same(radius),
+                 Stroke::new(if resp.hovered() { 2.0 } else { 1.0 }, if resp.hovered() { t.text_faint } else { t.border }),
+-                egui::StrokeKind::Outside,
++                if web { egui::StrokeKind::Inside } else { egui::StrokeKind::Outside },
+             );
+         }
+         if resp.clicked() {
 diff --git a/crates/ui-egui/src/ribbon.rs b/crates/ui-egui/src/ribbon.rs
-index 90a3869..5932e2b 100644
+index 90a3869..d416da0 100644
 --- a/crates/ui-egui/src/ribbon.rs
 +++ b/crates/ui-egui/src/ribbon.rs
-@@ -41,7 +41,7 @@ use chart::chart_design;
+@@ -8,9 +8,7 @@ use serde_json::{Value, json};
+ use crate::SlideApp;
+ use crate::icons::{self, Icon};
+ use crate::theme::{self, Tokens};
+-use crate::widgets::{
+-    self, RIBBON_H, big_button, big_button_ex, color_split, dropdown, group, icon_toggle, rows, small_button, small_button_ex, small_button_named,
+-};
++use crate::widgets::{self, RIBBON_H, big_button, big_button_ex, color_split, dropdown, group, icon_toggle, rows, small_button, small_button_ex};
+ 
+ mod animations;
+ mod arrange;
+@@ -41,18 +39,25 @@ use chart::chart_design;
  use design::design;
  pub use design::paint_theme_tile;
  use draw::draw;
 -pub use galleries::{cref_param, effects_menu, outline_menu, paint_preset, shapes_gallery};
 +pub use galleries::{cref_param, effects_menu, outline_menu, outline_options, paint_preset, shapes_gallery};
  pub use home::font_families;
++#[cfg(not(target_arch = "wasm32"))]
  use home::home;
++#[cfg(target_arch = "wasm32")]
++use home::workspace_home as home;
  use insert::insert;
-@@ -193,93 +193,155 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
+ pub use insert::table_grid_picker;
+ use masters::{handout_master, notes_master, slide_master};
++#[cfg(target_arch = "wasm32")]
++pub(crate) use picture_format::crop_menu;
+ use picture_format::picture_format;
+ use playback::playback;
+ use review::review;
+ use shape_format::shape_format;
+ use slide_show::{record, slide_show};
+ use smartart::smartart_design;
++#[cfg(target_arch = "wasm32")]
++pub(crate) use table::border_menu;
+ pub use table::paint_table_style;
+ use table::{table_design, table_layout};
+ pub use title_bar::{MAC_CONTENT_LEFT, MAC_TITLE_BAR, TITLE_H, title_bar};
+@@ -193,93 +198,187 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
          let card = Rect::from_min_max(pos2(rect.min.x + 8.0, rect.min.y + 30.0), pos2(rect.max.x - 8.0, rect.min.y + 30.0 + RIBBON_H + 10.0));
          ui.painter().rect_filled(card.translate(vec2(0.0, 1.0)), CornerRadius::same(10), t.card_border);
          ui.painter().rect_filled(card, CornerRadius::same(10), t.card);
@@ -1778,7 +2301,6 @@ index 90a3869..5932e2b 100644
 -                        "Handout Master" => handout_master(app, ui),
 -                        "Notes Master" => notes_master(app, ui),
 -                        _ => {}
--                    }
 +        tool_card(app, ui, card, t);
 +    });
 +}
@@ -1800,33 +2322,42 @@ index 90a3869..5932e2b 100644
 +    }
 +    let layouts = app.ui.tab == "Slide layout";
 +    let width = (available.width() - 40.0).clamp(128.0, if layouts { 440.0 } else { 1040.0 });
-+    let height = if layouts { (available.height() - 104.0).clamp(100.0, 392.0) } else { RIBBON_H + 52.0 };
++    use crate::workspace::{
++        self,
++        menu::{self, Mark},
++    };
++    let height = if layouts { (available.height() - 104.).clamp(100., 392.) } else { 126. };
 +    let t = Tokens::get(ctx);
 +    let mut close = false;
 +    let popup_was_open = ctx.any_popup_open() || egui::Popup::is_any_open(ctx);
 +    let response = egui::Window::new("Presentation tools")
 +        .title_bar(false)
 +        .resizable(false)
-+        .anchor(Align2::CENTER_TOP, vec2(0.0, 8.0))
++        .anchor(Align2::CENTER_TOP, vec2(0.0, 7.0))
++        .frame(menu::frame(ctx).inner_margin(0))
 +        .fixed_size(vec2(width, height))
 +        .show(ctx, |ui| {
 +            ui.set_width(width);
-+            ui.horizontal(|ui| {
-+                let label = tab_label(&app.ui.tab).to_owned();
-+                ui.menu_button(egui::RichText::new(label).font(theme::bold(14.0)), |ui| {
-+                    egui::ScrollArea::vertical().max_height((available.height() - 92.0).max(80.0)).show(ui, |ui| {
-+                        for &tab in TABS.iter().chain(contextual.iter()) {
-+                            if ui.button(tab_label(tab)).clicked() {
-+                                app.ui.tab = tab.into();
-+                                ui.close();
-+                            }
-+                        }
-+                    });
-+                });
-+                qat::favorites(app, ui);
-+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-+                    close = icon_toggle(ui, Icon::Close, "Close tools", true, false).clicked();
-                 });
++            ui.spacing_mut().item_spacing = vec2(0., 0.);
++            let (row, _) = ui.allocate_exact_size(vec2(width, 40.), Sense::hover());
++            ui.painter().rect_filled(row.with_min_y(row.bottom() - 1.), 0., t.separator);
++            let mut head = ui.new_child(
++                egui::UiBuilder::new()
++                    .max_rect(Rect::from_min_max(row.min + vec2(16., 6.), row.max - vec2(8., 6.)))
++                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
++            );
++            head.spacing_mut().item_spacing.x = 8.;
++            let label = tab_label(&app.ui.tab).to_owned();
++            let small = width < 338.;
++            let picker = (width - if small { 96. } else { 174. }).clamp(40., 168.);
++            workspace::dropdown(&mut head, true, "Editing tools", &label, picker, true, |ui| {
++                for &tab in TABS.iter().chain(contextual.iter()) {
++                    if menu::choice(ui, tab_label(tab), app.ui.tab == tab) {
++                        app.ui.tab = tab.into();
++                        ui.close();
+                     }
+-                });
++                }
              });
 -        let r = scroll.inner_rect;
 -        // A gallery sized from this reads it on the next frame, so a change (a resize, a tab
@@ -1851,18 +2382,33 @@ index 90a3869..5932e2b 100644
 -            let left = Rect::from_min_max(pos2((r.left() - edge).max(inner.left()), r.top()), pos2(r.left(), r.bottom()));
 -            if edge_cue(&mut cui, left, "‹", "Scroll ribbon left", &t) {
 -                next = Some(offset - step);
-+            ui.separator();
-+            if app.ui.tab == "Slide layout" {
-+                egui::ScrollArea::both().max_height(height - 40.0).show(ui, |ui| home::layout_menu(app, ui, "slide.layout"));
++            let favorites = if small {
++                workspace::mark_button(&mut head, Mark::Star, "Favorites", true, false)
 +            } else {
-+                let (card, _) = ui.allocate_exact_size(vec2(width, RIBBON_H + 10.0), Sense::hover());
++                let (r, b) = head.allocate_exact_size(vec2(112., 28.), Sense::click());
++                if b.hovered() || b.has_focus() {
++                    head.painter().rect_filled(r, 8., t.hover);
++                }
++                Mark::Star.paint(head.painter(), r.left_center() + vec2(14., 0.), t.text);
++                head.painter().text(r.left_center() + vec2(28., 0.), Align2::LEFT_CENTER, "Favorites", theme::font(14.), t.text);
++                Mark::ChevronDown.paint_sized(head.painter(), r.right_center() - vec2(13., 0.), t.text_dim, 12.);
++                b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Favorites"));
++                b
++            };
++            egui::Popup::menu(&favorites).frame(menu::frame(ctx)).show(|ui| {
++                egui::ScrollArea::vertical().max_height((available.height() - 80.).max(60.)).show(ui, |ui| qat::favorites(app, ui));
++            });
++            head.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
++                close = workspace::mark_button(ui, Mark::X, "Close tools", true, false).clicked();
++            });
++            if app.ui.tab == "Slide layout" {
++                egui::Frame::NONE.inner_margin(6).show(ui, |ui| {
++                    egui::ScrollArea::both().max_height(height - 52.).show(ui, |ui| home::layout_menu(app, ui, "slide.layout"));
++                });
++            } else {
++                let (card, _) = ui.allocate_exact_size(vec2(width, 86.), Sense::hover());
 +                tool_card(app, ui, card, t);
              }
--        }
--        if overflow - offset > 1.0 {
--            let right = Rect::from_min_max(pos2(r.right(), r.top()), pos2((r.right() + edge).min(inner.right()), r.bottom()));
--            if edge_cue(&mut cui, right, "›", "Scroll ribbon right", &t) {
--                next = Some(offset + step);
 +        });
 +    if close || !popup_was_open && response.is_some_and(|r| r.response.clicked_elsewhere() && !ctx.any_popup_open() && !egui::Popup::is_any_open(ctx))
 +    {
@@ -1871,13 +2417,14 @@ index 90a3869..5932e2b 100644
 +}
 +
 +fn tool_card(app: &mut SlideApp, ui: &mut Ui, card: Rect, t: Tokens) {
-+    let inner = Rect::from_min_size(pos2(card.min.x + 10.0, card.min.y + 5.0), vec2(card.width() - 20.0, RIBBON_H));
++    let web = cfg!(target_arch = "wasm32");
++    let inner = if web { card } else { Rect::from_min_size(pos2(card.min.x + 10.0, card.min.y + 5.0), vec2(card.width() - 20.0, RIBBON_H)) };
 +    let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(inner));
 +    cui.set_clip_rect(inner.expand2(vec2(0.0, 3.0)));
 +    // Reserve a gutter on both sides for the overflow chevrons. They are painted and
 +    // interacted in that gutter, never on top of the first/last visible button: the bar they
 +    // reveal must not steal the click they were meant to make reachable.
-+    let edge = 18.0_f32.min(inner.width() * 0.25);
++    let edge = if web { 24.0_f32 } else { 18.0_f32 }.min(inner.width() * 0.25);
 +    let scroll_rect = inner.shrink2(vec2(edge, 0.0));
 +    let mut sui = ui.new_child(egui::UiBuilder::new().max_rect(scroll_rect));
 +    sui.set_clip_rect(scroll_rect.expand2(vec2(0.0, 3.0)));
@@ -1894,8 +2441,15 @@ index 90a3869..5932e2b 100644
 +    }
 +    let scroll = area.scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).auto_shrink([false, false]).show(&mut sui, |ui| {
 +        ui.set_min_height(RIBBON_H);
++        if web {
++            ui.add_space(if tab == "Home" { 6. } else { 10. });
+         }
+-        if overflow - offset > 1.0 {
+-            let right = Rect::from_min_max(pos2(r.right(), r.top()), pos2((r.right() + edge).min(inner.right()), r.bottom()));
+-            if edge_cue(&mut cui, right, "›", "Scroll ribbon right", &t) {
+-                next = Some(offset + step);
 +        ui.horizontal_top(|ui| {
-+            ui.spacing_mut().item_spacing.x = 1.0;
++            ui.spacing_mut().item_spacing.x = if web && tab == "Home" { 0. } else { 1. };
 +            match tab.as_str() {
 +                "Home" => home(app, ui),
 +                "Insert" => insert(app, ui),
@@ -1940,18 +2494,18 @@ index 90a3869..5932e2b 100644
 +    app.ribbon_scroll.insert(tab.clone(), offset.to_bits());
 +    let step = 160.0;
 +    let mut next = None;
-+    if offset > 1.0 {
++    if web || offset > 1.0 {
 +        let left = Rect::from_min_max(pos2((r.left() - edge).max(inner.left()), r.top()), pos2(r.left(), r.bottom()));
-+        if edge_cue(&mut cui, left, "‹", "Scroll ribbon left", &t) {
++        if edge_cue(&mut cui, left, "‹", "Scroll ribbon left", &t, offset > 1.) {
 +            next = Some(offset - step);
          }
 -        if let Some(x) = next {
 -            ui.ctx().data_mut(|d| d.insert_temp(request_id, x.clamp(0.0, overflow)));
 -            ui.ctx().request_repaint();
 +    }
-+    if overflow - offset > 1.0 {
++    if web || overflow - offset > 1.0 {
 +        let right = Rect::from_min_max(pos2(r.right(), r.top()), pos2((r.right() + edge).min(inner.right()), r.bottom()));
-+        if edge_cue(&mut cui, right, "›", "Scroll ribbon right", &t) {
++        if edge_cue(&mut cui, right, "›", "Scroll ribbon right", &t, overflow - offset > 1.) {
 +            next = Some(offset + step);
          }
 -    });
@@ -1963,6 +2517,83 @@ index 90a3869..5932e2b 100644
  }
  
  fn spare_room_id(tab: &str) -> egui::Id {
+@@ -294,11 +393,18 @@ pub(super) fn spare_room(ctx: &egui::Context, tab: &str) -> Option<f32> {
+ }
+ 
+ /// A chevron over a ribbon edge that scrolls it; `true` on the frame it is clicked.
+-fn edge_cue(ui: &mut Ui, rect: Rect, glyph: &str, hint: &str, t: &Tokens) -> bool {
+-    let resp = ui.interact(rect, ui.scope_id().with(glyph), Sense::click()).on_hover_text(hint);
+-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, hint));
++fn edge_cue(ui: &mut Ui, rect: Rect, glyph: &str, hint: &str, t: &Tokens, enabled: bool) -> bool {
++    let resp = ui.interact(rect, ui.scope_id().with(glyph), if enabled { Sense::click() } else { Sense::hover() }).on_hover_text(hint);
++    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, hint));
+     let ink = if resp.hovered() { t.text } else { t.text_dim };
+     ui.painter().rect_filled(rect, CornerRadius::ZERO, t.card);
++    #[cfg(target_arch = "wasm32")]
++    {
++        use crate::workspace::menu::Mark;
++        let mark = if glyph == "‹" { Mark::ChevronLeft } else { Mark::ChevronRight };
++        mark.paint(ui.painter(), rect.center(), if enabled { ink } else { ink.gamma_multiply(0.45) });
++    }
++    #[cfg(not(target_arch = "wasm32"))]
+     ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, egui::FontId::proportional(18.0), ink);
+     resp.clicked()
+ }
+@@ -360,7 +466,53 @@ pub fn fmt_state(app: &mut SlideApp) -> Value {
+     if app.session.active().is_none_or(|d| d.selection.shapes.is_empty() && d.selection.text.is_none()) {
+         return json!({});
+     }
+-    app.session.execute("format.state", &json!({})).unwrap_or_default()
++    let state = app.session.execute("format.state", &json!({})).unwrap_or_default();
++    #[cfg(target_arch = "wasm32")]
++    let state = selection_values(app, state);
++    state
++}
++
++#[cfg(target_arch = "wasm32")]
++pub(crate) fn size_label(st: &Value) -> String {
++    st["size"].as_f64().map(|n| widgets::fmt_num(n, "")).unwrap_or_else(|| st["size"].as_str().unwrap_or_default().to_owned())
++}
++
++// Do not display the first object's style as a common value. Keep
++// format.state unchanged for commands, which use the first run for toggles.
++#[cfg(target_arch = "wasm32")]
++fn selection_values(app: &SlideApp, mut state: Value) -> Value {
++    use deckcraft_model::resolve;
++    let Some(st) = app.session.active() else { return state };
++    if st.selection.shapes.len() < 2 || st.selection.text.is_some() {
++        return state;
++    }
++    let Some(ctx) = deckcraft_engine::cmd::text::ctx_for(&st.doc, &st.selection) else { return state };
++    for shape in st.selected_shapes().into_iter().skip(1) {
++        let para = shape.text.as_ref().and_then(|b| b.paragraphs.first()).cloned().unwrap_or_default();
++        let run = resolve::run(&ctx, shape, &para, &para.runs.first().map(|r| r.props.clone()).unwrap_or_default());
++        let props = resolve::para(&ctx, shape, &para);
++        if state["font"] != resolve::font_family(&ctx, &run) {
++            state["font"] = json!("Mixed");
++        }
++        if state["size"].as_f64() != run.size {
++            state["size"] = json!("Mixed");
++        }
++        if state["align"].as_str() != props.align.map(|a| a.xml()) {
++            state["align"] = Value::Null;
++        }
++        for (key, val) in [
++            ("bold", run.bold.unwrap_or(false)),
++            ("italic", run.italic.unwrap_or(false)),
++            ("underline", run.underline.as_deref().is_some_and(|s| s != "none")),
++            ("bullets", matches!(props.bullet, Some(deckcraft_model::text::Bullet::Char { .. }))),
++            ("numbering", matches!(props.bullet, Some(deckcraft_model::text::Bullet::AutoNum { .. }))),
++        ] {
++            if state[key] != val {
++                state[key] = Value::Null;
++            }
++        }
++    }
++    state
+ }
+ 
+ pub fn menu_item(app: &mut SlideApp, ui: &mut Ui, icon: Icon, label: &str, id: &str, p: Value) {
 diff --git a/crates/ui-egui/src/ribbon/arrange.rs b/crates/ui-egui/src/ribbon/arrange.rs
 index 0d340df..574ca0c 100644
 --- a/crates/ui-egui/src/ribbon/arrange.rs
@@ -2061,10 +2692,52 @@ index 4129106..0dd3270 100644
          for w in [0.25, 0.5, 0.75, 1.0, 1.5, 2.25, 3.0, 4.5, 6.0] {
              if ui.button(format!("{w} pt")).clicked() {
 diff --git a/crates/ui-egui/src/ribbon/home.rs b/crates/ui-egui/src/ribbon/home.rs
-index 73a9175..fbe39cc 100644
+index 73a9175..19da722 100644
 --- a/crates/ui-egui/src/ribbon/home.rs
 +++ b/crates/ui-egui/src/ribbon/home.rs
-@@ -87,6 +87,9 @@ pub(super) fn layout_menu(app: &mut SlideApp, ui: &mut Ui, cmd: &str) {
+@@ -1,12 +1,17 @@
+ use super::arrange::arrange_menu;
+ use super::galleries::{cref_param, effects_menu, outline_menu, quick_styles, shapes_gallery, smartart_gallery};
+ use super::{
+-    Color32, CornerRadius, Icon, Rect, Sense, SlideApp, Stroke, Tokens, Ui, Value, big, big_button, big_button_ex, color_split, dropdown, enabled,
+-    fmt_state, group, icon_toggle, json, pos2, rows, run, scheme, small, small_button, small_button_ex, small_button_named, toggle, vec2, widgets,
++    Color32, CornerRadius, Icon, Rect, Sense, SlideApp, Stroke, Tokens, Ui, Value, enabled, fmt_state, json, pos2, run, scheme, vec2, widgets,
+ };
++#[cfg(not(target_arch = "wasm32"))]
++use super::{big, big_button, big_button_ex, color_split, dropdown, group, icon_toggle, rows, small, small_button, small_button_ex, toggle};
++
++#[cfg(not(target_arch = "wasm32"))]
++use crate::widgets::small_button_named;
+ 
+ // ---------- Home ----------
+ 
++#[cfg(not(target_arch = "wasm32"))]
+ fn clipboard_group(app: &mut SlideApp, ui: &mut Ui) {
+     group(ui, |ui| {
+         let (main, arrow) = big_button_ex(ui, Icon::Paste, "Paste", enabled(app, "edit.paste"), true, false);
+@@ -14,20 +19,7 @@ fn clipboard_group(app: &mut SlideApp, ui: &mut Ui) {
+             run(app, "edit.paste", json!({}));
+         }
+         if let Some(a) = arrow {
+-            egui::Popup::menu(&a).show(|ui| {
+-                if ui.button("Paste").clicked() {
+-                    run(app, "edit.paste", json!({}));
+-                }
+-                if ui.button("Paste and Match Formatting").clicked() {
+-                    run(app, "edit.pasteText", json!({}));
+-                }
+-                if ui.button("Paste Special…").clicked() {
+-                    run(app, "app.pasteSpecial", json!({}));
+-                }
+-                if ui.button("Paste Formatting").clicked() {
+-                    run(app, "format.painterApply", json!({}));
+-                }
+-            });
++            egui::Popup::menu(&a).show(|ui| paste_menu(app, ui));
+         }
+         rows(ui, |ui| {
+             small(app, ui, Icon::Cut, "Cut", "edit.cut", json!({}));
+@@ -87,6 +79,9 @@ pub(super) fn layout_menu(app: &mut SlideApp, ui: &mut Ui, cmd: &str) {
              });
              if resp.inner.clicked() {
                  run(app, cmd, json!({"layout": id.0}));
@@ -2074,6 +2747,726 @@ index 73a9175..fbe39cc 100644
                  ui.close();
              }
              if k % 4 == 3 {
+@@ -97,6 +92,7 @@ pub(super) fn layout_menu(app: &mut SlideApp, ui: &mut Ui, cmd: &str) {
+ }
+ 
+ /// Render the Home Slides group: New Slide, Layout, Reset, and Section controls.
++#[cfg(not(target_arch = "wasm32"))]
+ fn slides_group(app: &mut SlideApp, ui: &mut Ui) {
+     group(ui, |ui| {
+         let (main, arrow) = big_button_ex(ui, Icon::NewSlide, "New\nSlide", enabled(app, "slide.new"), true, false);
+@@ -161,6 +157,7 @@ pub fn font_families(app: &SlideApp) -> Vec<String> {
+     v
+ }
+ 
++#[cfg(not(target_arch = "wasm32"))]
+ fn font_group(app: &mut SlideApp, ui: &mut Ui, st: &Value) {
+     let en = enabled(app, "format.bold");
+     group(ui, |ui| {
+@@ -219,27 +216,9 @@ fn font_group(app: &mut SlideApp, ui: &mut Ui, st: &Value) {
+                 toggle(app, ui, Icon::Superscript, "Superscript", "format.superscript", b("superscript"));
+                 toggle(app, ui, Icon::Subscript, "Subscript", "format.subscript", b("subscript"));
+                 let r = icon_toggle(ui, Icon::CharSpacing, "Character Spacing", en, false);
+-                egui::Popup::menu(&r).show(|ui| {
+-                    for (label, pt) in [("Very Tight", -3.0), ("Tight", -1.5), ("Normal", 0.0), ("Loose", 3.0), ("Very Loose", 6.0)] {
+-                        if ui.button(label).clicked() {
+-                            run(app, "format.spacing", json!({"pt": pt}));
+-                        }
+-                    }
+-                });
++                egui::Popup::menu(&r).show(|ui| spacing_menu(app, ui));
+                 let r = icon_toggle(ui, Icon::ChangeCase, "Change Case", en, false);
+-                egui::Popup::menu(&r).show(|ui| {
+-                    for (label, mode) in [
+-                        ("Sentence case.", "sentence"),
+-                        ("lowercase", "lower"),
+-                        ("UPPERCASE", "upper"),
+-                        ("Capitalize Each Word", "title"),
+-                        ("tOGGLE cASE", "toggle"),
+-                    ] {
+-                        if ui.button(label).clicked() {
+-                            run(app, "format.case", json!({"mode": mode}));
+-                        }
+-                    }
+-                });
++                egui::Popup::menu(&r).show(|ui| case_menu(app, ui));
+                 let sc = scheme(app);
+                 let (m, a) = color_split(ui, Icon::Highlight, "Text Highlight Color", Color32::from_rgb(255, 230, 0), en);
+                 if m.clicked() {
+@@ -268,6 +247,7 @@ fn font_group(app: &mut SlideApp, ui: &mut Ui, st: &Value) {
+ }
+ 
+ /// Render paragraph formatting controls using the current paragraph state.
++#[cfg(not(target_arch = "wasm32"))]
+ fn paragraph_group(app: &mut SlideApp, ui: &mut Ui, st: &Value) {
+     let en = enabled(app, "format.bullets");
+     group(ui, |ui| {
+@@ -280,80 +260,21 @@ fn paragraph_group(app: &mut SlideApp, ui: &mut Ui, st: &Value) {
+                     run(app, "format.bullets", json!({}));
+                 }
+                 if let Some(a) = a {
+-                    egui::Popup::menu(&a).show(|ui| {
+-                        if ui.button("None").clicked() {
+-                            run(app, "format.bullets", json!({"on": false}));
+-                        }
+-                        for ch in ["•", "○", "■", "□", "◆", "➢", "✓", "–", "★"] {
+-                            if ui.button(egui::RichText::new(format!("{ch}  Bullet")).size(14.0)).clicked() {
+-                                run(app, "format.bullets", json!({"on": true, "char": ch}));
+-                            }
+-                        }
+-                        ui.separator();
+-                        if ui.button("Bullets and Numbering…").clicked() {
+-                            let mut dlg = crate::dialogs::Dialog::new("bullets");
+-                            dlg.fields.insert("tab".into(), "bulleted".into());
+-                            app.dialog = Some(dlg);
+-                        }
+-                    });
++                    egui::Popup::menu(&a).show(|ui| bullets_menu(app, ui));
+                 }
+                 let (m, a) = small_button_named(ui, Icon::Numbering, "", "Numbering", en, b("numbering"), true);
+                 if m.on_hover_text("Numbering").clicked() {
+                     run(app, "format.numbering", json!({}));
+                 }
+                 if let Some(a) = a {
+-                    egui::Popup::menu(&a).show(|ui| {
+-                        if ui.button("None").clicked() {
+-                            run(app, "format.numbering", json!({"on": false}));
+-                        }
+-                        for (label, sch) in [
+-                            ("1. 2. 3.", "arabicPeriod"),
+-                            ("1) 2) 3)", "arabicParenR"),
+-                            ("I. II. III.", "romanUcPeriod"),
+-                            ("i. ii. iii.", "romanLcPeriod"),
+-                            ("A. B. C.", "alphaUcPeriod"),
+-                            ("a) b) c)", "alphaLcParenR"),
+-                            ("a. b. c.", "alphaLcPeriod"),
+-                        ] {
+-                            if ui.button(label).clicked() {
+-                                run(app, "format.numbering", json!({"on": true, "scheme": sch}));
+-                            }
+-                        }
+-                        ui.separator();
+-                        if ui.button("Bullets and Numbering…").clicked() {
+-                            let mut dlg = crate::dialogs::Dialog::new("bullets");
+-                            dlg.fields.insert("tab".into(), "numbered".into());
+-                            app.dialog = Some(dlg);
+-                        }
+-                    });
++                    egui::Popup::menu(&a).show(|ui| numbering_menu(app, ui));
+                 }
+                 toggle(app, ui, Icon::DecreaseIndent, "Decrease List Level", "format.outdent", false);
+                 toggle(app, ui, Icon::IncreaseIndent, "Increase List Level", "format.indent", false);
+                 let r = icon_toggle(ui, Icon::LineSpacing, "Line Spacing", en, false);
+-                egui::Popup::menu(&r).show(|ui| {
+-                    for v in [1.0, 1.5, 2.0, 2.5, 3.0] {
+-                        if ui.button(format!("{v:.1}")).clicked() {
+-                            run(app, "format.lineSpacing", json!({"lines": v}));
+-                        }
+-                    }
+-                    if ui.button("Line Spacing Options…").clicked() {
+-                        run(app, "format.paragraphDialog", json!({}));
+-                    }
+-                    if ui.button("Tabs…").clicked() {
+-                        app.dialog = Some(crate::dialogs::Dialog::new("tabs"));
+-                    }
+-                });
++                egui::Popup::menu(&r).show(|ui| line_spacing_menu(app, ui));
+                 let r = icon_toggle(ui, Icon::Columns, "Columns", en, false);
+-                egui::Popup::menu(&r).show(|ui| {
+-                    for n in 1..=3 {
+-                        if ui.button(format!("{n} Column{}", if n > 1 { "s" } else { "" })).clicked() {
+-                            run(app, "format.columns", json!({"count": n, "spacing": 18}));
+-                        }
+-                    }
+-                    if ui.button("More Columns…").clicked() {
+-                        run(app, "format.columns", json!({}));
+-                    }
+-                });
++                egui::Popup::menu(&r).show(|ui| columns_menu(app, ui));
+             });
+             ui.add_space(3.0);
+             ui.horizontal(|ui| {
+@@ -364,26 +285,9 @@ fn paragraph_group(app: &mut SlideApp, ui: &mut Ui, st: &Value) {
+                 toggle(app, ui, Icon::AlignRight, "Align Right", "format.alignRight", al == "r");
+                 toggle(app, ui, Icon::Justify, "Justify", "format.justify", al == "just");
+                 let r = icon_toggle(ui, Icon::TextDirection, "Text Direction", en, false);
+-                egui::Popup::menu(&r).show(|ui| {
+-                    for (l, d) in [
+-                        ("Horizontal", "horizontal"),
+-                        ("Rotate all text 90°", "rotate90"),
+-                        ("Rotate all text 270°", "rotate270"),
+-                        ("Stacked", "stacked"),
+-                    ] {
+-                        if ui.button(l).clicked() {
+-                            run(app, "format.direction", json!({"dir": d}));
+-                        }
+-                    }
+-                });
++                egui::Popup::menu(&r).show(|ui| direction_menu(app, ui));
+                 let r = icon_toggle(ui, Icon::AlignText, "Align Text", en, false);
+-                egui::Popup::menu(&r).show(|ui| {
+-                    for (l, a) in [("Top", "top"), ("Middle", "middle"), ("Bottom", "bottom")] {
+-                        if ui.button(l).clicked() {
+-                            run(app, "format.anchor", json!({"anchor": a}));
+-                        }
+-                    }
+-                });
++                egui::Popup::menu(&r).show(|ui| anchor_menu(app, ui));
+                 let r = icon_toggle(ui, Icon::SmartArt, "Convert to Diagram", enabled(app, "smartArt.fromText"), false);
+                 egui::Popup::menu(&r).show(|ui| smartart_gallery(app, ui, "smartArt.fromText", json!({}), "", ("", ""), None));
+                 if ui.add_enabled(en, egui::Button::new("Paragraph…").min_size(vec2(88.0, 22.0))).on_hover_text("Paragraph").clicked() {
+@@ -395,6 +299,7 @@ fn paragraph_group(app: &mut SlideApp, ui: &mut Ui, st: &Value) {
+ }
+ 
+ /// Render drawing controls for shapes, text, arrange, quick styles, fill, and outline.
++#[cfg(not(target_arch = "wasm32"))]
+ fn drawing_group(app: &mut SlideApp, ui: &mut Ui) {
+     group(ui, |ui| {
+         let en = enabled(app, "shape.insert");
+@@ -446,12 +351,14 @@ fn drawing_group(app: &mut SlideApp, ui: &mut Ui) {
+     });
+ }
+ 
++#[cfg(not(target_arch = "wasm32"))]
+ pub(super) fn home(app: &mut SlideApp, ui: &mut Ui) {
+     let st = fmt_state(app);
+     clipboard_group(app, ui);
+     slides_group(app, ui);
+     font_group(app, ui, &st);
+     paragraph_group(app, ui, &st);
++
+     group(ui, |ui| {
+         big(app, ui, Icon::Picture, "Picture", "app.insertPictureDialog", json!({}));
+     });
+@@ -472,3 +379,485 @@ pub(super) fn home(app: &mut SlideApp, ui: &mut Ui) {
+         big(app, ui, Icon::DesignIdeas, "Design\nIdeas", "view.pane", json!({"pane": "designer"}));
+     });
+ }
++
++fn paste_menu(app: &mut SlideApp, ui: &mut Ui) {
++    if ui.button("Paste").clicked() {
++        run(app, "edit.paste", json!({}));
++    }
++    if ui.button("Paste and Match Formatting").clicked() {
++        run(app, "edit.pasteText", json!({}));
++    }
++    if ui.button("Paste Special…").clicked() {
++        run(app, "app.pasteSpecial", json!({}));
++    }
++    if ui.button("Paste Formatting").clicked() {
++        run(app, "format.painterApply", json!({}));
++    }
++}
++
++fn spacing_menu(app: &mut SlideApp, ui: &mut Ui) {
++    for (label, pt) in [("Very Tight", -3.0), ("Tight", -1.5), ("Normal", 0.0), ("Loose", 3.0), ("Very Loose", 6.0)] {
++        if ui.button(label).clicked() {
++            run(app, "format.spacing", json!({"pt": pt}));
++        }
++    }
++}
++
++fn case_menu(app: &mut SlideApp, ui: &mut Ui) {
++    for (label, mode) in
++        [("Sentence case.", "sentence"), ("lowercase", "lower"), ("UPPERCASE", "upper"), ("Capitalize Each Word", "title"), ("tOGGLE cASE", "toggle")]
++    {
++        if ui.button(label).clicked() {
++            run(app, "format.case", json!({"mode": mode}));
++        }
++    }
++}
++
++fn bullets_menu(app: &mut SlideApp, ui: &mut Ui) {
++    if ui.button("None").clicked() {
++        run(app, "format.bullets", json!({"on": false}));
++    }
++    for ch in ["•", "○", "■", "□", "◆", "➢", "✓", "–", "★"] {
++        if ui.button(egui::RichText::new(format!("{ch}  Bullet")).size(14.0)).clicked() {
++            run(app, "format.bullets", json!({"on": true, "char": ch}));
++        }
++    }
++    ui.separator();
++    if ui.button("Bullets and Numbering…").clicked() {
++        let mut dlg = crate::dialogs::Dialog::new("bullets");
++        dlg.fields.insert("tab".into(), "bulleted".into());
++        app.dialog = Some(dlg);
++    }
++}
++
++fn numbering_menu(app: &mut SlideApp, ui: &mut Ui) {
++    if ui.button("None").clicked() {
++        run(app, "format.numbering", json!({"on": false}));
++    }
++    for (label, sch) in [
++        ("1. 2. 3.", "arabicPeriod"),
++        ("1) 2) 3)", "arabicParenR"),
++        ("I. II. III.", "romanUcPeriod"),
++        ("i. ii. iii.", "romanLcPeriod"),
++        ("A. B. C.", "alphaUcPeriod"),
++        ("a) b) c)", "alphaLcParenR"),
++        ("a. b. c.", "alphaLcPeriod"),
++    ] {
++        if ui.button(label).clicked() {
++            run(app, "format.numbering", json!({"on": true, "scheme": sch}));
++        }
++    }
++    ui.separator();
++    if ui.button("Bullets and Numbering…").clicked() {
++        let mut dlg = crate::dialogs::Dialog::new("bullets");
++        dlg.fields.insert("tab".into(), "numbered".into());
++        app.dialog = Some(dlg);
++    }
++}
++
++fn line_spacing_menu(app: &mut SlideApp, ui: &mut Ui) {
++    for v in [1.0, 1.5, 2.0, 2.5, 3.0] {
++        if ui.button(format!("{v:.1}")).clicked() {
++            run(app, "format.lineSpacing", json!({"lines": v}));
++        }
++    }
++    if ui.button("Line Spacing Options…").clicked() {
++        run(app, "format.paragraphDialog", json!({}));
++    }
++    if ui.button("Tabs…").clicked() {
++        app.dialog = Some(crate::dialogs::Dialog::new("tabs"));
++    }
++}
++
++fn columns_menu(app: &mut SlideApp, ui: &mut Ui) {
++    for n in 1..=3 {
++        if ui.button(format!("{n} Column{}", if n > 1 { "s" } else { "" })).clicked() {
++            run(app, "format.columns", json!({"count": n, "spacing": 18}));
++        }
++    }
++    if ui.button("More Columns…").clicked() {
++        run(app, "format.columns", json!({}));
++    }
++}
++
++fn direction_menu(app: &mut SlideApp, ui: &mut Ui) {
++    for (l, d) in [("Horizontal", "horizontal"), ("Rotate all text 90°", "rotate90"), ("Rotate all text 270°", "rotate270"), ("Stacked", "stacked")]
++    {
++        if ui.button(l).clicked() {
++            run(app, "format.direction", json!({"dir": d}));
++        }
++    }
++}
++
++fn anchor_menu(app: &mut SlideApp, ui: &mut Ui) {
++    for (l, a) in [("Top", "top"), ("Middle", "middle"), ("Bottom", "bottom")] {
++        if ui.button(l).clicked() {
++            run(app, "format.anchor", json!({"anchor": a}));
++        }
++    }
++}
++
++// Work System Home uses the native commands, galleries and context actions.
++// Each group occupies one scrollable logical rectangle. Both hit testing and
++// painting use the scrolled coordinates and stop at the two arrow gutters.
++#[cfg(target_arch = "wasm32")]
++pub(super) use card::workspace_home;
++#[cfg(target_arch = "wasm32")]
++mod card {
++    use super::*;
++    use crate::{
++        theme,
++        workspace::{
++            self,
++            menu::{self, Mark},
++        },
++    };
++    use egui::{Align2, Response};
++
++    fn block(ui: &mut Ui, title: &str, width: f32, body: impl FnOnce(&mut Ui)) {
++        let t = Tokens::get(ui.ctx());
++        let (rect, _) = ui.allocate_exact_size(vec2(width, 76.), Sense::hover());
++        if !ui.is_rect_visible(rect) {
++            return;
++        }
++        if title != "Clipboard" {
++            ui.painter().rect_filled(rect.with_max_x(rect.left() + 1.), 0., t.separator);
++        }
++        let mut group = ui.new_child(egui::UiBuilder::new().id_salt(title).max_rect(rect.with_max_y(rect.top() + 58.)));
++        group.set_clip_rect(ui.clip_rect().intersect(rect));
++        body(&mut group);
++        ui.painter().text(rect.center_bottom() - vec2(0., 8.), Align2::CENTER_CENTER, title, theme::font(12.), t.text_dim);
++    }
++
++    fn lane(ui: &mut Ui, left: f32, top: f32, width: f32, height: f32, body: impl FnOnce(&mut Ui)) {
++        let rect = Rect::from_min_size(ui.max_rect().min + vec2(left, top), vec2(width, height));
++        let mut row = ui.new_child(
++            egui::UiBuilder::new().id_salt((left.to_bits(), top.to_bits())).max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)),
++        );
++        row.spacing_mut().item_spacing = vec2(0., 0.);
++        row.set_clip_rect(ui.clip_rect().intersect(rect));
++        body(&mut row);
++    }
++
++    fn button(ui: &mut Ui, label: &str, size: egui::Vec2, en: bool, on: bool) -> Response {
++        let (rect, b) = ui.allocate_exact_size(size, if en { Sense::click() } else { Sense::hover() });
++        if on || en && (b.hovered() || b.has_focus() || egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&b))) {
++            ui.painter().rect_filled(rect, 8., Tokens::get(ui.ctx()).hover);
++        }
++        b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, en, label));
++        b.on_hover_text(label)
++    }
++
++    fn caption(app: &mut SlideApp, ui: &mut Ui, label: &str, cmd: &str, width: f32) {
++        let t = Tokens::get(ui.ctx());
++        let en = enabled(app, cmd);
++        let b = button(ui, label, vec2(width, 28.), en, false);
++        ui.painter().text(b.rect.center(), Align2::CENTER_CENTER, label, theme::bold(12.5), if en { t.text } else { t.text_faint });
++        if b.clicked() {
++            run(app, cmd, json!({}));
++        }
++    }
++
++    fn compact(app: &mut SlideApp, ui: &mut Ui, icon: Icon, mark: Mark, label: &str, cmd: &str, on: bool) {
++        let b = workspace::mark_button(ui, mark, &super::super::tip(cmd, label), enabled(app, cmd), on);
++        if b.clicked() {
++            run(app, cmd, json!({}));
++        }
++        crate::qat::ribbon_menu(app, &b, icon, label, cmd, &json!({}));
++    }
++
++    fn split(ui: &mut Ui, mark: Mark, label: &str, en: bool, on: bool) -> (Response, Response) {
++        let t = Tokens::get(ui.ctx());
++        let main = button(ui, label, vec2(22., 28.), en, on);
++        mark.paint(ui.painter(), main.rect.center() + vec2(1., 0.), if en { t.text } else { t.text_faint });
++        let arrow = button(ui, &format!("{label} options"), vec2(14., 28.), en, false);
++        Mark::ChevronDown.paint_sized(ui.painter(), arrow.rect.center() - vec2(1., 0.), if en { t.text_dim } else { t.text_faint }, 12.);
++        (main, arrow)
++    }
++
++    fn popup(app: &mut SlideApp, ui: &mut Ui, mark: Mark, label: &str, cmd: &str, body: fn(&mut SlideApp, &mut Ui)) {
++        let (a, b) = split(ui, mark, label, enabled(app, cmd), false);
++        widgets::split_popup(&a, &b).frame(menu::frame(ui.ctx())).show(|ui| body(app, ui));
++    }
++
++    fn large(ui: &mut Ui, mark: Mark, label: &str, width: f32, en: bool, arrow: bool, split: bool) -> (Response, Option<Response>) {
++        let t = Tokens::get(ui.ctx());
++        let ink = if en { t.text } else { t.text_faint };
++        let name = label.replace('\n', " ");
++        let multi = label.contains('\n');
++        let (rect, _) = ui.allocate_exact_size(vec2(width, 58.), Sense::hover());
++        let sense = if en { Sense::click() } else { Sense::hover() };
++        let main = ui.interact(
++            if split { rect.with_max_y(rect.top() + if multi { 26. } else { 34. }) } else { rect },
++            ui.scope_id().with((label, "main")),
++            sense,
++        );
++        let tail = split.then(|| ui.interact(rect.with_min_y(main.rect.bottom()), ui.scope_id().with((label, "options")), sense));
++        for b in std::iter::once(&main).chain(tail.iter()) {
++            if en && (b.hovered() || b.has_focus() || egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(b))) {
++                ui.painter().rect_filled(b.rect, 8., t.hover);
++            }
++        }
++        main.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, en, &name));
++        if let Some(b) = &tail {
++            b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, en, format!("{name} options")));
++        }
++        mark.paint_sized(ui.painter(), rect.center_top() + vec2(0., if multi { 10. } else { 18. }), ink, 20.);
++        let center = rect.center_top() + vec2(0., 42.);
++        for (i, line) in label.lines().enumerate() {
++            let dy = if multi { i as f32 * 16. - 8. } else { 0. };
++            ui.painter().text(center + vec2(if arrow { -7. } else { 0. }, dy), Align2::CENTER_CENTER, line, theme::font(12.), ink);
++        }
++        if arrow {
++            Mark::ChevronDown.paint_sized(ui.painter(), center + vec2(width * 0.5 - 9., 0.), t.text_dim, 12.);
++        }
++        (main.on_hover_text(name), tail)
++    }
++
++    fn named_menu(ui: &mut Ui, icon: Mark, label: &str, width: f32, en: bool, body: impl FnOnce(&mut Ui)) {
++        let t = Tokens::get(ui.ctx());
++        let b = button(ui, label, vec2(width, 28.), en, false);
++        let ink = if en { t.text } else { t.text_faint };
++        icon.paint(ui.painter(), b.rect.left_center() + vec2(12., 0.), ink);
++        ui.painter().text(b.rect.left_center() + vec2(26., 0.), Align2::LEFT_CENTER, label, theme::font(14.), ink);
++        Mark::ChevronDown.paint_sized(ui.painter(), b.rect.right_center() - vec2(10., 0.), t.text_dim, 12.);
++        if en {
++            egui::Popup::menu(&b).frame(menu::frame(ui.ctx())).show(ui_for(body));
++        }
++    }
++
++    fn ui_for(body: impl FnOnce(&mut Ui)) -> impl FnOnce(&mut Ui) {
++        |ui| {
++            egui::ScrollArea::both().max_height((ui.ctx().content_rect().height() - 125.).max(64.)).show(ui, body);
++        }
++    }
++
++    fn start(app: &mut SlideApp, ui: &mut Ui) {
++        block(ui, "Clipboard", 128., |ui| {
++            lane(ui, 6., 0., 56., 58., |ui| {
++                let (main, arrow) = large(ui, Mark::ClipboardPaste, "Paste", 56., enabled(app, "edit.paste"), true, true);
++                if main.clicked() {
++                    run(app, "edit.paste", json!({}));
++                }
++                if let Some(a) = arrow {
++                    egui::Popup::menu(&a).frame(menu::frame(ui.ctx())).show(|ui| paste_menu(app, ui));
++                }
++            });
++            lane(ui, 64., 0., 56., 28., |ui| {
++                compact(app, ui, Icon::Cut, Mark::Scissors, "Cut", "edit.cut", false);
++                compact(app, ui, Icon::Copy, Mark::Copy, "Copy", "edit.copy", false);
++            });
++            lane(ui, 64., 30., 28., 28., |ui| {
++                let on = app.session.painter.is_some();
++                let b =
++                    workspace::mark_button(ui, Mark::Paintbrush, "Format Painter (double-click to keep it on)", enabled(app, "format.painter"), on);
++                if b.double_clicked() {
++                    run(app, "format.painter", json!({"sticky":true}));
++                } else if b.clicked() {
++                    if on {
++                        app.session.painter = None;
++                    } else {
++                        run(app, "format.painter", json!({}));
++                    }
++                }
++            });
++        });
++        block(ui, "Slides", 190., |ui| {
++            lane(ui, 5., 0., 54., 58., |ui| {
++                let (main, arrow) = large(ui, Mark::SquarePlus, "New\nSlide", 54., enabled(app, "slide.new"), true, true);
++                if main.clicked() {
++                    run(app, "slide.new", json!({}));
++                }
++                if let Some(a) = arrow {
++                    egui::Popup::menu(&a).width(420.).frame(menu::frame(ui.ctx())).show(ui_for(|ui| new_slide_menu(app, ui)));
++                }
++            });
++            lane(ui, 61., 0., 124., 28., |ui| {
++                named_menu(ui, Mark::LayoutTemplate, "Layout", 92., enabled(app, "slide.layout"), |ui| layout_menu(app, ui, "slide.layout"));
++                compact(app, ui, Icon::ResetSlide, Mark::RotateCcw, "Reset", "slide.reset", false);
++            });
++            lane(ui, 61., 30., 114., 28., |ui| {
++                named_menu(ui, Mark::ListPlus, "Section", 96., enabled(app, "section.add"), |ui| section_menu(app, ui));
++            });
++        });
++    }
++
++    fn fonts(app: &mut SlideApp, ui: &mut Ui, st: &Value) {
++        let en = enabled(app, "format.bold");
++        block(ui, "Font", 350., |ui| {
++            lane(ui, 17., 0., 326., 28., |ui| {
++                let family = st["font"].as_str().unwrap_or("");
++                let size = super::super::size_label(st);
++                workspace::dropdown(ui, true, "Font", family, 112., en, |ui| {
++                    menu::fonts(app, ui, family);
++                    menu::rule(ui);
++                    menu::command(app, ui, Mark::RotateCw, "Rescan Installed Fonts", "font.rescan", json!({}));
++                });
++                ui.add_space(4.);
++                workspace::dropdown(ui, true, "Font size", &size, 64., en, |ui| {
++                    for &v in deckcraft_engine::cmd::format::SIZES.iter() {
++                        if menu::choice(ui, &widgets::fmt_num(v, ""), st["size"].as_f64() == Some(v)) {
++                            run(app, "format.size", json!({"size":v}));
++                            ui.close();
++                        }
++                    }
++                });
++                ui.add_space(4.);
++                compact(app, ui, Icon::FontGrow, Mark::AArrowUp, "Increase Font Size", "format.grow", false);
++                compact(app, ui, Icon::FontShrink, Mark::AArrowDown, "Decrease Font Size", "format.shrink", false);
++                compact(app, ui, Icon::ClearFormatting, Mark::RemoveFormatting, "Clear All Formatting", "format.clear", false);
++                caption(app, ui, "Font…", "format.fontDialog", 52.);
++            });
++            lane(ui, 17., 30., 316., 28., |ui| {
++                for (key, id, mark, icon, label) in [
++                    ("bold", "format.bold", Mark::Bold, Icon::Bold, "Bold"),
++                    ("italic", "format.italic", Mark::Italic, Icon::Italic, "Italic"),
++                    ("underline", "format.underline", Mark::Underline, Icon::Underline, "Underline"),
++                    ("strike", "format.strikethrough", Mark::Strikethrough, Icon::Strikethrough, "Strikethrough"),
++                    ("superscript", "format.superscript", Mark::Superscript, Icon::Superscript, "Superscript"),
++                    ("subscript", "format.subscript", Mark::Subscript, Icon::Subscript, "Subscript"),
++                ] {
++                    compact(app, ui, icon, mark, label, id, st[key] == true);
++                }
++                popup(app, ui, Mark::LetterSpacing, "Character Spacing", "format.spacing", spacing_menu);
++                popup(app, ui, Mark::CaseSensitive, "Change Case", "format.case", case_menu);
++                let sc = scheme(app);
++                for (mark, label, id, default, none) in [
++                    (Mark::Highlighter, "Text Highlight Color", "format.highlight", "#FFFF00", Some("No Color")),
++                    (Mark::Baseline, "Font Color", "format.color", "#C00000", None),
++                ] {
++                    let (m, a) = split(ui, mark, label, en, false);
++                    if m.clicked() {
++                        run(app, id, json!({"color":default}));
++                    }
++                    widgets::color_popup(&a).frame(menu::frame(ui.ctx())).show(|ui| {
++                        if let Some(c) = widgets::color_grid(ui, &sc, none) {
++                            run(app, id, json!({"color":c.as_ref().map(cref_param)}));
++                        }
++                    });
++                }
++            });
++        });
++    }
++
++    fn paragraphs(app: &mut SlideApp, ui: &mut Ui, st: &Value) {
++        block(ui, "Paragraph", 324., |ui| {
++            lane(ui, 19., 0., 301., 28., |ui| {
++                for (mark, label, id, key, options) in [
++                    (Mark::List, "Bullets", "format.bullets", "bullets", bullets_menu as fn(&mut SlideApp, &mut Ui)),
++                    (Mark::ListOrdered, "Numbering", "format.numbering", "numbering", numbering_menu),
++                ] {
++                    let (m, a) = split(ui, mark, label, enabled(app, id), st[key] == true);
++                    if m.clicked() {
++                        run(app, id, json!({}));
++                    }
++                    egui::Popup::menu(&a).frame(menu::frame(ui.ctx())).show(|ui| options(app, ui));
++                }
++                compact(app, ui, Icon::DecreaseIndent, Mark::ListIndentDecrease, "Decrease List Level", "format.outdent", false);
++                compact(app, ui, Icon::IncreaseIndent, Mark::ListIndentIncrease, "Increase List Level", "format.indent", false);
++                popup(app, ui, Mark::MoveVertical, "Line Spacing", "format.lineSpacing", line_spacing_menu);
++                popup(app, ui, Mark::Columns3, "Columns", "format.columns", columns_menu);
++                caption(app, ui, "Paragraph…", "format.paragraphDialog", 85.);
++            });
++            lane(ui, 19., 30., 276., 28., |ui| {
++                for (key, mark, icon, label, id) in [
++                    ("l", Mark::TextAlignStart, Icon::AlignLeft, "Align Left", "format.alignLeft"),
++                    ("ctr", Mark::TextAlignCenter, Icon::AlignCenter, "Center", "format.alignCenter"),
++                    ("r", Mark::TextAlignEnd, Icon::AlignRight, "Align Right", "format.alignRight"),
++                    ("just", Mark::TextAlignJustify, Icon::Justify, "Justify", "format.justify"),
++                ] {
++                    compact(app, ui, icon, mark, label, id, st["align"] == key);
++                }
++                let (sep, _) = ui.allocate_exact_size(vec2(9., 16.), Sense::hover());
++                ui.painter().rect_filled(Rect::from_center_size(sep.center(), vec2(1., 16.)), 0., Tokens::get(ui.ctx()).separator);
++                popup(app, ui, Mark::PilcrowRight, "Text Direction", "format.direction", direction_menu);
++                popup(app, ui, Mark::AlignVerticalJustifyCenter, "Align Text", "format.anchor", anchor_menu);
++                popup(app, ui, Mark::Workflow, "Convert to Diagram", "smartArt.fromText", |app, ui| {
++                    smartart_gallery(app, ui, "smartArt.fromText", json!({}), "", ("", ""), None)
++                });
++            });
++        });
++    }
++
++    fn command(app: &mut SlideApp, ui: &mut Ui, mark: Mark, icon: Icon, label: &str, id: &str, params: Value, width: f32) {
++        let (button, _) = large(ui, mark, label, width, enabled(app, id), false, false);
++        if button.clicked() {
++            run(app, id, params.clone());
++        }
++        crate::qat::ribbon_menu(app, &button, icon, label, id, &params);
++    }
++
++    fn finish(app: &mut SlideApp, ui: &mut Ui) {
++        block(ui, "Picture", 72., |ui| {
++            lane(ui, 5., 0., 62., 58., |ui| command(app, ui, Mark::ImagePlus, Icon::Picture, "Picture", "app.insertPictureDialog", json!({}), 62.));
++        });
++        block(ui, "Drawing", 350., |ui| {
++            let sel = enabled(app, "shape.fill");
++            lane(ui, 13., 0., 248., 58., |ui| {
++                let (shapes, _) = large(ui, Mark::Shapes, "Shapes", 66., enabled(app, "shape.insert"), true, false);
++                egui::Popup::menu(&shapes).frame(menu::frame(ui.ctx())).show(|ui| {
++                    if let Some(p) = shapes_gallery(ui) {
++                        app.session.set_tool(deckcraft_engine::ToolKind::Shape { preset: p.to_string() });
++                    }
++                });
++                command(app, ui, Mark::TextCursorInput, Icon::TextBox, "Text Box", "insert.textBox", json!({}), 56.);
++                let (arrange, _) = large(ui, Mark::BringToFront, "Arrange", 68., sel, true, false);
++                egui::Popup::menu(&arrange).frame(menu::frame(ui.ctx())).show(|ui| arrange_menu(app, ui));
++                let (styles, _) = large(ui, Mark::SwatchBook, "Quick\nStyles", 58., sel, true, false);
++                egui::Popup::menu(&styles).width(330.).frame(menu::frame(ui.ctx())).show(|ui| quick_styles(app, ui));
++            });
++            lane(ui, 262., 0., 76., 28., |ui| {
++                let sc = scheme(app);
++                let (m, a) = split(ui, Mark::PaintBucket, "Shape Fill", sel, false);
++                if m.clicked() {
++                    run(app, "shape.fill", json!({"color":app.last_fill.clone()}));
++                }
++                widgets::color_popup(&a).frame(menu::frame(ui.ctx())).show(|ui| {
++                    if let Some(c) = widgets::color_grid(ui, &sc, Some("No Fill")) {
++                        if let Some(c) = c {
++                            app.last_fill = cref_param(&c);
++                            run(app, "shape.fill", json!({"color":cref_param(&c)}));
++                        } else {
++                            run(app, "shape.fill", json!({"none":true}));
++                        }
++                    }
++                });
++                let (m, a) = split(ui, Mark::Square, "Shape Outline", sel, false);
++                if m.clicked() {
++                    run(app, "shape.line", json!({"color":app.last_outline.clone()}));
++                }
++                widgets::color_popup(&a).frame(menu::frame(ui.ctx())).show(|ui| outline_menu(app, ui, &sc));
++            });
++            lane(ui, 262., 30., 36., 28., |ui| {
++                popup(app, ui, Mark::Sparkles, "Shape Effects", "shape.fill", effects_menu);
++            });
++        });
++        block(ui, "Editing", 156., |ui| {
++            lane(ui, 19., 0., 56., 28., |ui| {
++                compact(app, ui, Icon::Search, Mark::Search, "Find", "app.find", false);
++                compact(app, ui, Icon::Spelling, Mark::Replace, "Replace", "app.replace", false);
++            });
++            lane(ui, 19., 30., 28., 28., |ui| {
++                if workspace::mark_button(ui, Mark::Type, "Replace Fonts…", enabled(app, "font.replace"), false).clicked() {
++                    app.dialog = Some(crate::dialogs::Dialog::new("replaceFonts"));
++                }
++            });
++            lane(ui, 76., 0., 64., 58., |ui| {
++                command(app, ui, Mark::Layers, Icon::SelectionPane, "Selection\nPane", "view.pane", json!({"pane":"selection"}), 64.)
++            });
++        });
++        block(ui, "Design Ideas", 90., |ui| {
++            lane(ui, 15., 0., 60., 58., |ui| {
++                command(app, ui, Mark::Lightbulb, Icon::DesignIdeas, "Design\nIdeas", "view.pane", json!({"pane":"designer"}), 60.)
++            });
++        });
++    }
++
++    pub(crate) fn workspace_home(app: &mut SlideApp, ui: &mut Ui) {
++        let st = fmt_state(app);
++        start(app, ui);
++        fonts(app, ui, &st);
++        paragraphs(app, ui, &st);
++        finish(app, ui);
++    }
++}
+diff --git a/crates/ui-egui/src/ribbon/picture_format.rs b/crates/ui-egui/src/ribbon/picture_format.rs
+index 5581496..c7a4b84 100644
+--- a/crates/ui-egui/src/ribbon/picture_format.rs
++++ b/crates/ui-egui/src/ribbon/picture_format.rs
+@@ -172,22 +172,26 @@ pub(super) fn picture_format(app: &mut SlideApp, ui: &mut Ui) {
+     arrange_group(app, ui);
+     group(ui, |ui| {
+         let r = big_button(ui, Icon::Crop, "Crop", true);
+-        egui::Popup::menu(&r).show(|ui| {
+-            ui.label("Crop to Shape");
+-            if let Some(p) = shapes_gallery(ui) {
+-                run(app, "shape.change", json!({"preset": p}));
+-            }
+-            ui.separator();
+-            for (l, v) in [("Crop 10% each side", 0.1), ("Crop 20% each side", 0.2), ("Reset Crop", 0.0)] {
+-                if ui.button(l).clicked() {
+-                    run(app, "picture.crop", json!({"left": v, "top": v, "right": v, "bottom": v}));
+-                }
+-            }
+-        });
++        egui::Popup::menu(&r).show(|ui| crop_menu(app, ui));
+     });
+     size_group(app, ui);
+ }
+ 
++/// Shared by the picture inspector and the full Picture Format ribbon.
++pub fn crop_menu(app: &mut SlideApp, ui: &mut Ui) {
++    ui.label("Crop to Shape");
++    if let Some(p) = shapes_gallery(ui) {
++        run(app, "shape.change", json!({"preset": p}));
++    }
++    ui.separator();
++    for (l, v) in [("Crop 10% each side", 0.1), ("Crop 20% each side", 0.2), ("Reset Crop", 0.0)] {
++        if ui.button(l).clicked() {
++            run(app, "picture.crop", json!({"left": v, "top": v, "right": v, "bottom": v}));
++            ui.close();
++        }
++    }
++}
++
+ const STYLE_TILE: egui::Vec2 = vec2(56.0, 44.0);
+ /// Styles in the ribbon row before the tab has been measured once.
+ const DEFAULT_INLINE_STYLES: usize = 6;
 diff --git a/crates/ui-egui/src/ribbon/playback.rs b/crates/ui-egui/src/ribbon/playback.rs
 index 1b76f13..ec90ad5 100644
 --- a/crates/ui-egui/src/ribbon/playback.rs
@@ -2089,7 +3482,7 @@ index 1b76f13..ec90ad5 100644
      group(ui, |ui| {
          rows(ui, |ui| {
 diff --git a/crates/ui-egui/src/ribbon/qat.rs b/crates/ui-egui/src/ribbon/qat.rs
-index 7edde77..dfd82d0 100644
+index 7edde77..4bdb4dd 100644
 --- a/crates/ui-egui/src/ribbon/qat.rs
 +++ b/crates/ui-egui/src/ribbon/qat.rs
 @@ -59,10 +59,12 @@ pub fn common() -> Vec<QatItem> {
@@ -2123,7 +3516,7 @@ index 7edde77..dfd82d0 100644
          if ui.button(text).clicked() {
              let label = label.replace('\n', " ");
              let key = if has { "remove" } else { "add" };
-@@ -192,3 +199,25 @@ pub fn ribbon_menu(app: &mut SlideApp, r: &egui::Response, icon: Icon, label: &s
+@@ -192,3 +199,23 @@ pub fn ribbon_menu(app: &mut SlideApp, r: &egui::Response, icon: Icon, label: &s
          }
      });
  }
@@ -2131,23 +3524,21 @@ index 7edde77..dfd82d0 100644
 +/// Quick access stays inside the native tool window, without a second toolbar.
 +#[cfg(target_arch = "wasm32")]
 +pub(super) fn favorites(app: &mut SlideApp, ui: &mut egui::Ui) {
-+    ui.menu_button("Favorites", |ui| {
-+        for q in app.ui.qat.clone() {
-+            ui.horizontal(|ui| {
-+                if ui.add_enabled(is_enabled(app, &q.id), egui::Button::new(q.label.as_str())).clicked() {
-+                    run(app, &q);
-+                    ui.close();
-+                }
-+                if crate::widgets::icon_toggle(ui, Icon::Close, "Remove from favorites", true, false).clicked() {
-+                    let _ = command(app, &json!({"remove": q.id, "params": q.params}));
-+                }
-+            });
-+        }
-+        ui.separator();
-+        if ui.button("Reset favorites").clicked() {
-+            let _ = command(app, &json!({"reset": true}));
-+        }
-+    });
++    for q in app.ui.qat.clone() {
++        ui.horizontal(|ui| {
++            if ui.add_enabled(is_enabled(app, &q.id), egui::Button::new(q.label.as_str())).clicked() {
++                run(app, &q);
++                ui.close();
++            }
++            if crate::widgets::icon_toggle(ui, Icon::Close, "Remove from favorites", true, false).clicked() {
++                let _ = command(app, &json!({"remove": q.id, "params": q.params}));
++            }
++        });
++    }
++    ui.separator();
++    if ui.button("Reset favorites").clicked() {
++        let _ = command(app, &json!({"reset": true}));
++    }
 +}
 diff --git a/crates/ui-egui/src/ribbon/slide_show.rs b/crates/ui-egui/src/ribbon/slide_show.rs
 index 89c78c1..4b1eb2f 100644
@@ -2191,6 +3582,109 @@ index 89c78c1..4b1eb2f 100644
      group(ui, |ui| {
          if big_button(ui, Icon::Help, "Learn\nMore", true).clicked() {
              app.open_url(deckcraft_engine::links::APP_PAGE);
+diff --git a/crates/ui-egui/src/ribbon/table.rs b/crates/ui-egui/src/ribbon/table.rs
+index 8c49c35..b07f904 100644
+--- a/crates/ui-egui/src/ribbon/table.rs
++++ b/crates/ui-egui/src/ribbon/table.rs
+@@ -98,48 +98,7 @@ pub(super) fn table_design(app: &mut SlideApp, ui: &mut Ui) {
+     group(ui, |ui| {
+         let r = big_button(ui, Icon::Borders, "Borders", true);
+         egui::Popup::menu(&r).show(|ui| {
+-            let pen = app.table_pen.clone();
+-            for (label, which) in [
+-                ("No Border", "none"),
+-                ("All Borders", "all"),
+-                ("Outside Borders", "outside"),
+-                ("Inside Borders", "inside"),
+-                ("Top Border", "top"),
+-                ("Bottom Border", "bottom"),
+-                ("Left Border", "left"),
+-                ("Right Border", "right"),
+-                ("Inside Horizontal Border", "insideH"),
+-                ("Inside Vertical Border", "insideV"),
+-                ("Diagonal Down Border", "diagDown"),
+-                ("Diagonal Up Border", "diagUp"),
+-            ] {
+-                let mut p = pen.clone();
+-                p["which"] = json!(which);
+-                menu_item(app, ui, Icon::Borders, label, "table.borders", p);
+-            }
+-            ui.separator();
+-            ui.menu_button("Pen Weight", |ui| {
+-                for w in [0.25, 0.5, 0.75, 1.0, 1.5, 2.25, 3.0, 4.5, 6.0] {
+-                    let cur = app.table_pen.get("width").and_then(Value::as_f64) == Some(w);
+-                    if ui.radio(cur, format!("{w} pt")).clicked() {
+-                        app.table_pen["width"] = json!(w);
+-                    }
+-                }
+-            });
+-            ui.menu_button("Pen Style", |ui| {
+-                for (l, d) in [("Solid", "solid"), ("Dash", "dash"), ("Dot", "sysDot"), ("Dash Dot", "dashDot"), ("Long Dash", "lgDash")] {
+-                    let cur = app.table_pen.get("dash").and_then(Value::as_str).unwrap_or("solid") == d;
+-                    if ui.radio(cur, l).clicked() {
+-                        app.table_pen["dash"] = json!(d);
+-                    }
+-                }
+-            });
+-            ui.menu_button("Pen Color", |ui| {
+-                let sc = scheme(app);
+-                if let Some(Some(c)) = widgets::color_grid(ui, &sc, None) {
+-                    app.table_pen["color"] = cref_param(&c);
+-                }
+-            });
++            border_menu(app, ui);
+         });
+     });
+     // Draw Borders: the pencil splits cells along a line, the eraser merges across a border.
+@@ -237,3 +196,48 @@ pub(super) fn table_layout(app: &mut SlideApp, ui: &mut Ui) {
+     });
+     arrange_group(app, ui);
+ }
++
++pub(crate) fn border_menu(app: &mut SlideApp, ui: &mut Ui) {
++    let pen = app.table_pen.clone();
++    for (label, which) in [
++        ("No Border", "none"),
++        ("All Borders", "all"),
++        ("Outside Borders", "outside"),
++        ("Inside Borders", "inside"),
++        ("Top Border", "top"),
++        ("Bottom Border", "bottom"),
++        ("Left Border", "left"),
++        ("Right Border", "right"),
++        ("Inside Horizontal Border", "insideH"),
++        ("Inside Vertical Border", "insideV"),
++        ("Diagonal Down Border", "diagDown"),
++        ("Diagonal Up Border", "diagUp"),
++    ] {
++        let mut p = pen.clone();
++        p["which"] = json!(which);
++        menu_item(app, ui, Icon::Borders, label, "table.borders", p);
++    }
++    ui.separator();
++    ui.menu_button("Pen Weight", |ui| {
++        for w in [0.25, 0.5, 0.75, 1.0, 1.5, 2.25, 3.0, 4.5, 6.0] {
++            let cur = app.table_pen.get("width").and_then(Value::as_f64) == Some(w);
++            if ui.radio(cur, format!("{w} pt")).clicked() {
++                app.table_pen["width"] = json!(w);
++            }
++        }
++    });
++    ui.menu_button("Pen Style", |ui| {
++        for (l, d) in [("Solid", "solid"), ("Dash", "dash"), ("Dot", "sysDot"), ("Dash Dot", "dashDot"), ("Long Dash", "lgDash")] {
++            let cur = app.table_pen.get("dash").and_then(Value::as_str).unwrap_or("solid") == d;
++            if ui.radio(cur, l).clicked() {
++                app.table_pen["dash"] = json!(d);
++            }
++        }
++    });
++    ui.menu_button("Pen Color", |ui| {
++        let sc = scheme(app);
++        if let Some(Some(c)) = widgets::color_grid(ui, &sc, None) {
++            app.table_pen["color"] = cref_param(&c);
++        }
++    });
++}
 diff --git a/crates/ui-egui/src/ribbon/view.rs b/crates/ui-egui/src/ribbon/view.rs
 index c67f1c8..c892ad5 100644
 --- a/crates/ui-egui/src/ribbon/view.rs
@@ -2617,10 +4111,10 @@ index 238259e..a1df433 100644
          ui.close();
 diff --git a/crates/ui-egui/src/workspace.rs b/crates/ui-egui/src/workspace.rs
 new file mode 100644
-index 0000000..ee01b8d
+index 0000000..2516ea5
 --- /dev/null
 +++ b/crates/ui-egui/src/workspace.rs
-@@ -0,0 +1,926 @@
+@@ -0,0 +1,1515 @@
 +//! Single-document web layout. The host owns the header and all file navigation.
 +//! These controls operate directly on the active DeckCraft session and its undo stack.
 +
@@ -2777,7 +4271,8 @@ index 0000000..ee01b8d
 +            let mut left = row(ui, Rect::from_min_max(rect.min, pos2(end.max(rect.left()), rect.bottom())), false);
 +            let button_width = caption_width(&left, &label) + 22.0 + 2.0 * pad;
 +            let (r, b) = left.allocate_exact_size(vec2(button_width, 28.0), Sense::click());
-+            if b.hovered() {
++            let slides_open = app.workspace.slides && app.ui.view == ViewMode::Normal && !master;
++            if slides_open || b.hovered() || b.has_focus() {
 +                left.painter().rect_filled(r, 8.0, t.hover);
 +            }
 +            let ink = if b.hovered() { t.text } else { t.text_dim };
@@ -2790,7 +4285,7 @@ index 0000000..ee01b8d
 +            } else {
 +                "Show slides"
 +            };
-+            b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{hint}, {label}")));
++            b.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, slides_open, format!("{hint}, {label}")));
 +            if b.on_hover_text(hint).clicked() {
 +                if master {
 +                    run(app, "view.closeMaster", json!({}));
@@ -2810,8 +4305,15 @@ index 0000000..ee01b8d
 +                return;
 +            }
 +            divider(&mut left, compact);
++            let notes_rect = left.available_rect_before_wrap();
++            let typing = !app.ui.notes && app.ui.view == ViewMode::Normal && left.memory(|m| m.has_focus(egui::Id::unique("notes_edit")));
++            if typing && notes_rect.width() >= 38. {
++                let ring = if t.dark { t.border } else { Color32::from_gray(212) };
++                left.painter().rect_stroke(notes_rect, 8., Stroke::new(1., ring), egui::StrokeKind::Outside);
++                left.add_space(6.);
++            }
 +            let (note, toggle) = left.allocate_exact_size(vec2(16.0, 28.0), Sense::click());
-+            let note_ink = if toggle.hovered() || app.ui.notes { t.text } else { t.text_dim };
++            let note_ink = if typing || toggle.hovered() || app.ui.notes { t.text } else { t.text_dim };
 +            Glyph::StickyNote.paint(left.painter(), note.center(), note_ink);
 +            toggle.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Speaker notes"));
 +            if toggle.on_hover_text("Speaker notes").clicked() {
@@ -2909,27 +4411,29 @@ index 0000000..ee01b8d
 +    });
 +}
 +
-+fn measure(app: &mut SlideApp, ui: &mut Ui, key: &str, title: &str, value: f64, size: bool) {
++fn numeric(ui: &mut Ui, key: &str, label: &str, title: &str, value: f64, unit: &str) -> Option<f64> {
 +    let t = Tokens::get(ui.ctx());
 +    let id = ui.scope_id().with(key);
-+    let mut text = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| widgets::fmt_num(value, ""));
-+    let width = if matches!(key, "w" | "x") { 92.0 } else { 91.0 };
++    let mut text = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| widgets::fmt_num(value, if unit == "%" { "%" } else { "" }));
++    let width = if matches!(key, "w" | "x" | "left" | "top" | "spaceBefore" | "rowCount") { 92. } else { 91. };
++    let prefix = 17. + caption_width(ui, label).max(14.);
++    let field_width = width - prefix - 9.;
 +    let (r, _) = ui.allocate_exact_size(vec2(width, 28.0), Sense::hover());
 +    ui.painter().rect_stroke(r, 8.0, Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
-+    ui.painter().text(r.left_center() + vec2(9.0, 0.0), Align2::LEFT_CENTER, key.to_uppercase(), theme::font(12.0), t.text_dim);
-+    let mut input = row(ui, Rect::from_min_max(r.min + vec2(31.0, 0.0), r.max - vec2(9.0, 0.0)), false);
++    ui.painter().text(r.left_center() + vec2(9.0, 0.0), Align2::LEFT_CENTER, label, theme::font(12.0), t.text_dim);
++    let mut input = row(ui, Rect::from_min_max(r.min + vec2(prefix, 0.0), r.max - vec2(9.0, 0.0)), false);
 +    let resp = input
 +        .add(
 +            egui::TextEdit::singleline(&mut text)
 +                .id(id)
-+                .desired_width(width - 40.0)
++                .desired_width(field_width)
 +                .font(theme::font(14.0))
 +                .frame(egui::Frame::NONE)
 +                .margin(egui::Margin::ZERO)
-+                .min_size(vec2(width - 40.0, 28.0))
++                .min_size(vec2(field_width, 28.0))
 +                .align(Align2::LEFT_CENTER),
 +        )
-+        .accessible_name(format!("{title} in points"));
++        .accessible_name(format!("{title}{unit}"));
 +    if resp.changed() {
 +        ui.data_mut(|d| d.insert_temp(id, text.clone()));
 +    }
@@ -2937,48 +4441,82 @@ index 0000000..ee01b8d
 +        let changed = ui.data_mut(|d| d.remove_temp::<String>(id)).is_some();
 +        if changed
 +            && !ui.input(|i| i.key_pressed(egui::Key::Escape))
-+            && let Ok(v) = text.trim().parse::<f64>()
++            && let Ok(v) = text.trim().trim_end_matches('%').parse::<f64>()
 +            && v.is_finite()
-+            && (!size || v >= 0.0)
 +            && (v - value).abs() > 1e-6
 +        {
-+            run(app, if size { "shape.resize" } else { "shape.move" }, json!({key:v}));
++            return Some(v);
 +        }
 +    }
++    None
++}
++
++fn measure(app: &mut SlideApp, ui: &mut Ui, key: &str, title: &str, value: f64, size: bool) {
++    if let Some(v) = numeric(ui, key, &key.to_uppercase(), title, value, " in points")
++        && (!size || v >= 0.)
++    {
++        run(app, if size { "shape.resize" } else { "shape.move" }, json!({key:v}));
++    }
++}
++
++fn paint_value(sh: &Shape, line: bool) -> (Option<&Fill>, Option<&ColorRef>, bool) {
++    let edge = if let deckcraft_model::ShapeKind::Table(table) = &sh.kind {
++        table.cell(0, 0).and_then(|cell| cell.borders[0].as_ref())
++    } else {
++        sh.line.as_ref()
++    };
++    let fill = if line {
++        edge.and_then(|l| l.fill.as_ref())
++    } else if let deckcraft_model::ShapeKind::Table(t) = &sh.kind {
++        t.background.as_ref()
++    } else {
++        sh.fill.as_ref()
++    };
++    let reference = sh.style.as_ref().map(|s| if line { &s.line_ref } else { &s.fill_ref });
++    let color = match fill {
++        Some(Fill::Solid { color }) => Some(color),
++        None => reference.filter(|r| r.0 != 0).map(|r| &r.1),
++        _ => None,
++    };
++    (fill, color, line && edge.and_then(|l| l.dash.as_ref()).is_some_and(|d| !d.pattern().is_empty()))
 +}
 +
 +fn appearance(app: &mut SlideApp, ui: &mut Ui, sh: &Shape, scheme: &deckcraft_color::ColorScheme, line: bool) {
 +    let t = Tokens::get(ui.ctx());
-+    let fill = if line { sh.line.as_ref().and_then(|l| l.fill.as_ref()) } else { sh.fill.as_ref() };
-+    let reference = sh.style.as_ref().map(|s| if line { &s.line_ref } else { &s.fill_ref });
-+    let color: Option<&ColorRef> = match fill {
-+        Some(Fill::Solid { color }) => Some(color),
-+        None => reference.filter(|s| s.0 != 0).map(|s| &s.1),
-+        _ => None,
-+    };
-+    let label = match (fill, color) {
-+        (Some(Fill::None), _) => "None".into(),
-+        (Some(Fill::Gradient(_)), _) => "Gradient".into(),
-+        (Some(Fill::Picture(_)), _) => "Picture".into(),
-+        (Some(Fill::Pattern(_)), _) => "Pattern".into(),
-+        (Some(Fill::Background), _) => "Background".into(),
-+        (_, Some(_)) if line => {
-+            (if sh.line.as_ref().and_then(|l| l.dash.as_ref()).is_some_and(|d| !d.pattern().is_empty()) { "Dashed" } else { "Solid" }).into()
-+        }
-+        (_, Some(c)) => {
-+            let value = ribbon::cref_param(c);
-+            match value["scheme"].as_str().and_then(|s| s.strip_prefix("accent")) {
-+                Some(n) => format!("Accent {n}"),
-+                None => format!("#{}", c.resolve(scheme, None).hex()),
++    let (fill, first, dashed) = paint_value(sh, line);
++    let other = app
++        .session
++        .active()
++        .and_then(|st| {
++            st.selected_shapes().into_iter().map(|s| paint_value(s, line)).find(|(f, c, d)| *c != first || *d != dashed || c.is_none() && *f != fill)
++        })
++        .map(|(_, c, _)| c.cloned());
++    let color = if other.is_none() { first } else { None };
++    let label = if other.is_some() {
++        "Mixed".to_owned()
++    } else {
++        match (fill, color) {
++            (Some(Fill::None), _) => "None".into(),
++            (Some(Fill::Gradient(_)), _) => "Gradient".into(),
++            (Some(Fill::Picture(_)), _) => "Picture".into(),
++            (Some(Fill::Pattern(_)), _) => "Pattern".into(),
++            (Some(Fill::Background), _) => "Background".into(),
++            (_, Some(_)) if line => (if dashed { "Dashed" } else { "Solid" }).into(),
++            (_, Some(c)) => {
++                let value = ribbon::cref_param(c);
++                match value["scheme"].as_str().and_then(|s| s.strip_prefix("accent")) {
++                    Some(n) => format!("Accent {n}"),
++                    None => format!("#{}", c.resolve(scheme, None).hex()),
++                }
 +            }
++            _ => "Automatic".to_owned(),
 +        }
-+        _ => "Automatic".to_owned(),
 +    };
 +    let title = if line { "Outline" } else { "Fill" };
 +    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());
 +    ui.painter().text(r.left_center(), Align2::LEFT_CENTER, title, theme::font(14.0), t.text);
 +    let rect = r.with_min_x(r.right() - 112.0);
-+    let b = ui.interact(rect, ui.scope_id().with(title), Sense::click());
++    let b = ui.interact(rect, ui.scope_id().with(("appearance", title)), Sense::click());
 +    if b.hovered() || b.has_focus() || egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&b)) {
 +        ui.painter().rect_filled(rect, 8.0, t.hover);
 +    }
@@ -2991,13 +4529,28 @@ index 0000000..ee01b8d
 +            ui.painter().rect_filled(chip, 3.0, ink);
 +        }
 +    }
-+    let offset = if color.is_some() { 26.0 } else { 4.0 };
++    if let Some(second) = &other {
++        let ink = |c: Option<&ColorRef>| c.map(|c| theme::to_color32(c.resolve(scheme, None))).unwrap_or(t.card);
++        ui.painter().rect_filled(chip, 3., ink(first));
++        ui.painter().add(egui::Shape::convex_polygon(
++            vec![
++                chip.right_top() + vec2(0., 1.),
++                chip.right_bottom() - vec2(0., 2.),
++                chip.right_bottom() - vec2(2., 0.),
++                chip.left_bottom() + vec2(1., 0.),
++            ],
++            ink(second.as_ref()),
++            Stroke::NONE,
++        ));
++        ui.painter().rect_stroke(chip, 3., Stroke::new(0.5, t.border), egui::StrokeKind::Inside);
++    }
++    let offset = if color.is_some() || other.is_some() { 26.0 } else { 4.0 };
 +    let clip = Rect::from_min_max(rect.min + vec2(offset, 0.0), rect.max - vec2(20.0, 0.0));
 +    ui.painter_at(clip).text(clip.left_center(), Align2::LEFT_CENTER, &label, theme::font(14.0), t.text);
 +    Glyph::ChevronDown.paint(ui.painter(), rect.right_center() - vec2(12.0, 0.0), t.text_dim);
 +    b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{title}: {label}")));
 +    menu::panel(&b, 256., true, |ui| {
-+        let empty = matches!(fill, Some(Fill::None));
++        let empty = other.is_none() && matches!(fill, Some(Fill::None));
 +        let first = if line { "No outline" } else { "No fill" };
 +        if let Some(pick) = menu::palette(ui, scheme, Some(first), color, empty) {
 +            let params = if let Some(c) = pick {
@@ -3023,22 +4576,28 @@ index 0000000..ee01b8d
 +    });
 +}
 +
-+fn dropdown(ui: &mut Ui, label: &str, value: &str, width: f32, enabled: bool, items: impl FnOnce(&mut Ui)) {
++pub(crate) fn dropdown(ui: &mut Ui, below: bool, label: &str, value: &str, width: f32, enabled: bool, items: impl FnOnce(&mut Ui)) {
 +    let t = Tokens::get(ui.ctx());
 +    let (r, button) = ui.allocate_exact_size(vec2(width, 28.0), if enabled { Sense::click() } else { Sense::hover() });
 +    if enabled && (button.hovered() || button.has_focus() || egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&button))) {
 +        ui.painter().rect_filled(r, 8.0, t.hover);
 +    }
 +    ui.painter().rect_stroke(r, 8.0, Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
-+    let clip = Rect::from_min_max(r.min + vec2(9.0, 0.0), r.max - vec2(25.0, 0.0));
++    let tight = width <= 64. && caption_width(ui, value) > 26.;
++    let clip = Rect::from_min_max(r.min + vec2(if tight { 5. } else { 9. }, 0.), r.max - vec2(if tight { 19. } else { 25. }, 0.));
 +    ui.painter_at(clip).text(clip.left_center(), Align2::LEFT_CENTER, value, theme::font(14.0), if enabled { t.text } else { t.text_faint });
-+    Glyph::ChevronDown.paint(ui.painter(), r.right_center() - vec2(17.0, 0.0), t.text_dim);
++    Glyph::ChevronDown.paint(ui.painter(), r.right_center() - vec2(if tight { 10. } else { 17. }, 0.0), t.text_dim);
 +    button.widget_info(|| egui::WidgetInfo {
 +        current_text_value: (!value.is_empty()).then(|| value.to_owned()),
 +        ..egui::WidgetInfo::labeled(egui::Role::ComboBox, enabled, label)
 +    });
 +    if enabled {
-+        menu::panel(&button, if label == "Font" { 240. } else { 224. }, false, items);
++        let list_width = if label == "Font" { 240. } else { 224. };
++        if below {
++            menu::below(&button, list_width, items);
++        } else {
++            menu::panel(&button, list_width, false, items);
++        }
 +    }
 +}
 +
@@ -3053,10 +4612,10 @@ index 0000000..ee01b8d
 +    let st = ribbon::fmt_state(app);
 +    let enabled = ribbon::enabled(app, "format.bold");
 +    let family = st["font"].as_str().unwrap_or("");
-+    let size = st["size"].as_f64().map(|v| widgets::fmt_num(v, "")).unwrap_or_default();
++    let size = ribbon::size_label(&st);
 +    ui.horizontal(|ui| {
-+        dropdown(ui, "Font", family, 119., enabled, |ui| menu::fonts(app, ui, family));
-+        dropdown(ui, "Font size", &size, 64.0, enabled, |ui| {
++        dropdown(ui, false, "Font", family, 119., enabled, |ui| menu::fonts(app, ui, family));
++        dropdown(ui, false, "Font size", &size, 64.0, enabled, |ui| {
 +            for &v in deckcraft_engine::cmd::format::SIZES.iter() {
 +                if menu::choice(ui, &widgets::fmt_num(v, ""), st["size"].as_f64() == Some(v)) {
 +                    run(app, "format.size", json!({"size":v}));
@@ -3101,7 +4660,15 @@ index 0000000..ee01b8d
 +                ("Bottom", "bottom", Mark::AlignVerticalJustifyEnd),
 +            ] {
 +                if menu::item(ui, mark, label, enabled, "").clicked() {
-+                    run(app, "format.anchor", json!({"anchor":value}));
++                    let cmd = if app.session.active().is_some_and(|s| {
++                        s.selected_shapes().len() == 1
++                            && s.selected_shapes().first().is_some_and(|sh| matches!(sh.kind, deckcraft_model::ShapeKind::Table(_)))
++                    }) {
++                        "table.cellAlign"
++                    } else {
++                        "format.anchor"
++                    };
++                    run(app, cmd, json!({"anchor":value}));
 +                    ui.close();
 +                }
 +            }
@@ -3134,6 +4701,469 @@ index 0000000..ee01b8d
 +    });
 +}
 +
++// The inspector shares the same commands and selection as Picture Format.
++// The renderer continues to own the crop, source bytes and image effects.
++fn picture_button(ui: &mut Ui, mark: Mark, label: &str, width: f32, enabled: bool) -> Response {
++    let t = Tokens::get(ui.ctx());
++    let (r, b) = ui.allocate_exact_size(vec2(width, 28.), if enabled { Sense::click() } else { Sense::hover() });
++    let active = enabled && (b.hovered() || b.has_focus() || egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&b)));
++    let mut p = ui.painter_at(r);
++    if !enabled {
++        p.multiply_opacity(0.5);
++    }
++    p.rect(r, 8., if active { t.hover } else { t.card }, Stroke::new(1., t.border), egui::StrokeKind::Inside);
++    mark.paint(&p, r.left_center() + vec2(14., 0.), t.text);
++    p.text(r.left_center() + vec2(26., 0.), Align2::LEFT_CENTER, label, theme::font(14.), t.text);
++    b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
++    b
++}
++
++fn picture_tools(app: &mut SlideApp, ui: &mut Ui, sh: &Shape) {
++    strip(ui, |ui| {
++        let can_crop = !sh.locked && ribbon::enabled(app, "picture.crop");
++        let crop = picture_button(ui, Mark::Crop, "Crop", 63., can_crop);
++        if can_crop {
++            menu::panel(&crop, 256., false, |ui| ribbon::crop_menu(app, ui));
++        }
++        let can_replace = (app.services.pick_open.is_some() || app.services.open_async.is_some()) && ribbon::enabled(app, "app.changePictureDialog");
++        if picture_button(ui, Mark::Replace, "Replace…", 92., can_replace).clicked() {
++            run(app, "app.changePictureDialog", json!({}));
++        }
++        let reset = ribbon::enabled(app, "picture.reset");
++        let (r, b) = ui.allocate_exact_size(vec2(28., 28.), if reset { Sense::click() } else { Sense::hover() });
++        let t = Tokens::get(ui.ctx());
++        if reset && (b.hovered() || b.has_focus()) {
++            ui.painter().rect_filled(r, 8., t.hover);
++        }
++        Mark::RotateCcw.paint(ui.painter(), r.center(), if reset { t.text } else { t.text_faint });
++        b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, reset, "Reset picture"));
++        if b.on_hover_text("Reset picture").clicked() {
++            run(app, "picture.reset", json!({}));
++        }
++    });
++}
++
++fn picture_value(app: &mut SlideApp, ui: &mut Ui, label: &str, key: &str, value: f64, centered: bool) {
++    let t = Tokens::get(ui.ctx());
++    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.), Sense::hover());
++    let field = Rect::from_center_size(r.right_center() - vec2(36., 0.), vec2(72., 28.));
++    let left = r.with_max_x(field.left() - 12.);
++    ui.painter().text(left.min + vec2(0., 8.), Align2::LEFT_CENTER, label, theme::font(12.), t.text_dim);
++    let bar = left.with_min_y(left.bottom() - 16.);
++    let track = bar.shrink2(vec2(6., 6.));
++    let id = ui.scope_id().with(("picture", key));
++    let slider = ui.interact(bar, id.with("track"), Sense::click_and_drag());
++    let min = if centered { -100.0 } else { 0.0 };
++    let mut percent = (value * 100.).clamp(min, 100.);
++    let mut commit = false;
++    if (slider.is_pointer_button_down_on() || slider.clicked() || slider.drag_stopped())
++        && let Some(pos) = slider.interact_pointer_pos()
++    {
++        let fraction = ((pos.x - track.left()) / track.width()).clamp(0., 1.) as f64;
++        percent = (min + fraction * (100. - min)).round();
++        // A single drag is one command and one undo step. The field and the
++        // handle track the pointer while the native document remains intact.
++        commit = slider.clicked() || slider.drag_stopped();
++    }
++    if slider.has_focus() {
++        ui.memory_mut(|m| {
++            m.set_focus_lock_filter(slider.id, egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, ..Default::default() })
++        });
++        let delta = ui.input_mut(|i| {
++            let mut amount = 0.;
++            for (key, step) in [(egui::Key::ArrowRight, 1.), (egui::Key::ArrowUp, 1.), (egui::Key::ArrowLeft, -1.), (egui::Key::ArrowDown, -1.)] {
++                if i.consume_key(egui::Modifiers::NONE, key) {
++                    amount += step;
++                }
++            }
++            amount
++        });
++        if delta != 0. {
++            percent = (percent + delta).clamp(min, 100.);
++            commit = true;
++        }
++    }
++    slider.widget_info(|| egui::WidgetInfo::slider(true, percent, label));
++    let x = track.left() + track.width() * ((percent - min) / (100. - min)) as f32;
++    let origin = if centered { track.center().x } else { track.left() };
++    let p = ui.painter();
++    p.rect_filled(track, 2., t.canvas);
++    if (x - origin).abs() > 0.01 {
++        p.rect_filled(track.with_min_x(x.min(origin)).with_max_x(x.max(origin)), 0., Color32::from_gray(if t.dark { 229 } else { 23 }));
++    }
++    let knob = pos2(x, track.center().y);
++    let ring = if t.dark { t.border } else { Color32::from_gray(212) };
++    p.circle(knob, 5.5, Color32::WHITE, Stroke::new(1., ring));
++    if slider.has_focus() {
++        p.circle_stroke(knob, 8., Stroke::new(1., t.text_dim));
++    }
++
++    let shown = if centered && percent > 0. { format!("+{}", widgets::fmt_num(percent, "")) } else { widgets::fmt_num(percent, "") };
++    let draft = id.with("draft");
++    let stored = ui.data_mut(|d| d.get_temp::<(String, String)>(draft));
++    let mut text = widgets::text_draft(stored, &shown);
++    let input_rect = field.shrink2(vec2(8., 0.)).with_max_x(field.right() - 24.);
++    p.rect(field, 8., if t.dark { t.text_field } else { t.card }, Stroke::new(1., t.border), egui::StrokeKind::Inside);
++    p.text(field.right_center() - vec2(8., 0.), Align2::RIGHT_CENTER, "%", theme::font(14.), t.text_dim);
++    let mut input = row(ui, input_rect, false);
++    let response = input
++        .add(
++            egui::TextEdit::singleline(&mut text)
++                .id(id)
++                .frame(egui::Frame::NONE)
++                .margin(egui::Margin::ZERO)
++                .font(theme::font(14.))
++                .desired_width(input_rect.width())
++                .min_size(input_rect.size())
++                .align(Align2::LEFT_CENTER),
++        )
++        .accessible_name(format!("{label} percent"));
++    if response.changed() {
++        ui.data_mut(|d| d.insert_temp(draft, (shown.clone(), text.clone())));
++    }
++    if response.lost_focus() {
++        let dirty = ui.data_mut(|d| d.remove_temp::<(String, String)>(draft)).is_some();
++        if dirty
++            && !ui.input(|i| i.key_pressed(egui::Key::Escape))
++            && let Ok(number) = text.trim().trim_end_matches('%').trim().parse::<f64>()
++            && number.is_finite()
++        {
++            percent = number.clamp(min, 100.);
++            commit = true;
++        }
++    }
++    if commit && (percent / 100. - value).abs() > 1e-8 {
++        run(app, "picture.adjust", json!({key:percent/100.}));
++    }
++}
++
++fn picture_properties(app: &mut SlideApp, ui: &mut Ui, shape: &Shape, fill: &deckcraft_model::style::PictureFill) {
++    section(ui, "Picture", false, |ui| picture_tools(app, ui, shape));
++    section(ui, "Adjust", false, |ui| {
++        picture_value(app, ui, "Brightness", "brightness", fill.adjust.brightness, true);
++        ui.add_space(4.);
++        picture_value(app, ui, "Contrast", "contrast", fill.adjust.contrast, true);
++        ui.add_space(4.);
++        picture_value(app, ui, "Transparency", "transparency", 1. - fill.alpha.unwrap_or(1.), false);
++    });
++    section(ui, "Alt text", false, |ui| {
++        let t = Tokens::get(ui.ctx());
++        let (box_rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 54.), Sense::hover());
++        ui.painter().rect(box_rect, 8., if t.dark { t.text_field } else { t.card }, Stroke::new(1., t.border), egui::StrokeKind::Inside);
++        let r = box_rect.shrink2(vec2(9., 7.));
++        let mut field = ui.new_child(UiBuilder::new().max_rect(r).layout(Layout::top_down(Align::Min)));
++        field.set_clip_rect(r.intersect(ui.clip_rect()));
++        field.spacing_mut().scroll = egui::style::ScrollStyle::thin();
++        let mut alt = shape.descr.clone();
++        let changed = egui::ScrollArea::vertical()
++            .max_height(r.height())
++            .min_scrolled_height(r.height())
++            .auto_shrink([false, false])
++            .show(&mut field, |ui| {
++                ui.add(
++                    egui::TextEdit::multiline(&mut alt)
++                        .font(theme::font(14.))
++                        .margin(egui::Margin::ZERO)
++                        .frame(egui::Frame::NONE)
++                        .desired_rows(2)
++                        .desired_width(f32::INFINITY)
++                        .min_size(vec2(0., r.height())),
++                )
++                .accessible_name("Alt text")
++                .changed()
++            })
++            .inner;
++        if changed && alt != shape.descr {
++            // Do not overwrite title, decorative flag or any other accessibility metadata.
++            run(app, "shape.altText", json!({"ids":[shape.id.0],"text":alt}));
++        }
++    });
++}
++
++fn check(app: &mut SlideApp, ui: &mut Ui, label: &str, on: bool, command: &str, key: &str) {
++    let t = Tokens::get(ui.ctx());
++    let enabled = ribbon::enabled(app, command);
++    let (rect, b) = ui.allocate_exact_size(vec2(ui.available_width(), 24.), if enabled { Sense::click() } else { Sense::hover() });
++    let square = Rect::from_center_size(rect.left_center() + vec2(8., 0.), vec2(16., 16.));
++    if on {
++        ui.painter().rect_filled(square, 4., t.text);
++        Mark::Check.paint_sized(ui.painter(), square.center(), t.card, 14.);
++    } else {
++        ui.painter().rect_stroke(square, 4., Stroke::new(1., t.border), egui::StrokeKind::Inside);
++    }
++    if b.has_focus() || b.hovered() {
++        ui.painter().rect_stroke(square.expand(2.), 5., Stroke::new(1., t.text_dim), egui::StrokeKind::Outside);
++    }
++    ui.painter().text(rect.left_center() + vec2(24., 0.), Align2::LEFT_CENTER, label, theme::font(14.), if enabled { t.text } else { t.text_faint });
++    b.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, on, label));
++    if b.clicked() {
++        run(app, command, json!({key:!on}));
++    }
++}
++
++// Borderless field in the right column of a labelled inspector row.
++fn property(ui: &mut Ui, label: &str, value: &str, width: f32, mark: Option<Mark>, chip: Option<Color32>) -> Response {
++    let t = Tokens::get(ui.ctx());
++    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::hover());
++    ui.painter().text(r.left_center(), Align2::LEFT_CENTER, label, theme::font(14.), t.text);
++    let rect = r.with_min_x(r.right() - width);
++    let b = ui.interact(rect, ui.scope_id().with(("property", label)), Sense::click());
++    if b.hovered() || b.has_focus() || egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&b)) {
++        ui.painter().rect_filled(rect, 8., t.hover);
++    }
++    let center = rect.left_center() + vec2(11., 0.);
++    if let Some(m) = mark {
++        m.paint_sized(ui.painter(), center, t.text, 14.);
++    }
++    if let Some(c) = chip {
++        ui.painter().rect_filled(Rect::from_center_size(center, vec2(14., 14.)), 3., c);
++    }
++    let start = if mark.is_some() || chip.is_some() { 26. } else { 4. };
++    let clip = Rect::from_min_max(rect.min + vec2(start, 0.), rect.max - vec2(20., 0.));
++    ui.painter_at(clip).text(clip.left_center(), Align2::LEFT_CENTER, value, theme::font(14.), t.text);
++    Glyph::ChevronDown.paint(ui.painter(), rect.right_center() - vec2(12., 0.), t.text_dim);
++    b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{label}: {value}")));
++    b.on_hover_text(value)
++}
++
++fn paragraph_controls(app: &mut SlideApp, ui: &mut Ui, sh: &Shape) {
++    use deckcraft_model::{
++        resolve,
++        text::{AutoFit, Spacing},
++    };
++    let Some(st) = app.session.active() else { return };
++    let Some(sel) = st.selection.text.as_ref().filter(|s| !s.notes && s.cell.is_none() && s.shape == sh.id) else { return };
++    let Some(ctx) = deckcraft_engine::cmd::text::ctx_for(&st.doc, &st.selection) else { return };
++    let body = resolve::body(&ctx, sh);
++    let para = sh.text.as_ref().and_then(|b| b.paragraphs.get(sel.caret.0)).map(|p| resolve::para(&ctx, sh, p)).unwrap_or_default();
++    section(ui, "Paragraph", true, |ui| {
++        ui.horizontal(|ui| {
++            for (key, label, title, spacing) in
++                [("spaceBefore", "↑", "Space before", para.space_before), ("spaceAfter", "↓", "Space after", para.space_after)]
++            {
++                let (n, pct) = match spacing {
++                    Some(Spacing::Pct(v)) => (v * 100., true),
++                    Some(Spacing::Pts(v)) => (v, false),
++                    None => (0., false),
++                };
++                if let Some(v) = numeric(ui, key, label, title, n, if pct { "%" } else { " pt" })
++                    && v >= 0.
++                {
++                    let kind = format!("{key}Kind");
++                    run(app, "format.paragraphDialog", json!({key:if pct {v/100.}else{v},kind:if pct {"pct"}else{"pts"}}));
++                }
++            }
++        });
++        let spacing = para.line_spacing.unwrap_or(Spacing::Pct(1.));
++        let text = match spacing {
++            Spacing::Pts(v) => widgets::fmt_num(v, " pt"),
++            Spacing::Pct(v) if v.fract() == 0. => format!("{v:.1}"),
++            Spacing::Pct(v) => widgets::fmt_num(v, ""),
++        };
++        let r = property(ui, "Line spacing", &text, 76., None, None);
++        menu::panel(&r, 224., false, |ui| {
++            for v in [1., 1.5, 2., 2.5, 3.] {
++                if menu::choice(ui, &format!("{v:.1}"), spacing == Spacing::Pct(v)) {
++                    run(app, "format.lineSpacing", json!({"lines":v}));
++                    ui.close();
++                }
++            }
++            menu::rule(ui);
++            menu::command(app, ui, Mark::Pilcrow, "Line Spacing Options…", "format.paragraphDialog", json!({}));
++        });
++    });
++    section(ui, "Text box", true, |ui| {
++        let modes = [("Do not Autofit", "none"), ("Shrink text on overflow", "shrink"), ("Resize shape to fit text", "resize")];
++        let current = match body.autofit {
++            Some(AutoFit::Shrink { .. }) => 1,
++            Some(AutoFit::Shape) => 2,
++            _ => 0,
++        };
++        let (label, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.), Sense::hover());
++        ui.painter().text(label.left_center(), Align2::LEFT_CENTER, "Autofit", theme::font(14.), Tokens::get(ui.ctx()).text);
++        ui.add_space(-4.);
++        dropdown(ui, false, "Autofit", modes[current].0, ui.available_width(), true, |ui| {
++            for (idx, (label, mode)) in modes.into_iter().enumerate() {
++                if menu::choice(ui, label, idx == current) {
++                    if idx != current {
++                        run(app, "format.autofit", json!({"mode":mode}));
++                    }
++                    ui.close();
++                }
++            }
++        });
++        for pair in [[("left", "L", body.inset_l), ("right", "R", body.inset_r)], [("top", "T", body.inset_t), ("bottom", "B", body.inset_b)]] {
++            ui.horizontal(|ui| {
++                for (key, label, value) in pair {
++                    if let Some(v) = numeric(ui, key, label, &format!("{key} margin"), value.unwrap_or_default(), " pt")
++                        && v >= 0.
++                    {
++                        run(app, "format.margins", json!({key:v}));
++                    }
++                }
++            });
++        }
++        check(app, ui, "Wrap text in shape", body.wrap.unwrap_or(true), "format.wrap", "on");
++    });
++}
++
++fn table_action(app: &mut SlideApp, ui: &mut Ui, mark: Mark, command: &str, available: bool) {
++    let Some(spec) = deckcraft_engine::find_command(command) else { return };
++    if mark_button(ui, mark, spec.label, available && ribbon::enabled(app, command), false).clicked() {
++        run(app, command, json!({}));
++    }
++}
++
++pub(crate) fn mark_button(ui: &mut Ui, mark: Mark, label: &str, enabled: bool, on: bool) -> Response {
++    let t = Tokens::get(ui.ctx());
++    let (rect, b) = ui.allocate_exact_size(vec2(28., 28.), if enabled { Sense::click() } else { Sense::hover() });
++    if on || enabled && (b.has_focus() || b.hovered() || egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&b))) {
++        ui.painter().rect_filled(rect, 8., t.hover);
++    }
++    mark.paint(ui.painter(), rect.center(), if enabled { t.text } else { t.text_faint });
++    b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
++    b.on_hover_text(label)
++}
++
++fn table_controls(app: &mut SlideApp, ui: &mut Ui, sh: &Shape, table: &deckcraft_model::Table, scheme: &deckcraft_color::ColorScheme) {
++    use deckcraft_engine::cmd::table::{in_range, selected_range};
++    let Some(st) = app.session.active() else { return };
++    let cells = st.selection.cells.filter(|(id, ..)| *id == sh.id);
++    let caret = st.selection.text.as_ref().filter(|s| s.shape == sh.id).and_then(|s| s.cell);
++    let range = selected_range(cells, sh.id, table).or_else(|| caret.map(|p| (p, p)));
++    let (r, c) = caret.or_else(|| cells.map(|v| v.1)).unwrap_or_default();
++    let split = table.cell(r, c).is_some_and(|cell| cell.is_covered() || cell.grid_span > 1 || cell.row_span > 1);
++    let merge = cells.is_some_and(|(_, a, b)| a != b);
++    let (nr, nc) = (table.n_rows(), table.n_cols());
++    let can_add_row = nr.saturating_add(1).saturating_mul(nc) <= deckcraft_model::table::MAX_CELLS;
++    let can_add_col = nc.saturating_add(1).saturating_mul(nr) <= deckcraft_model::table::MAX_CELLS;
++    let mut fill = None;
++    let mut mixed = false;
++    let mut borders = [false; 2];
++    if let Some(ctx) = deckcraft_engine::cmd::text::ctx_for(&st.doc, &st.selection) {
++        'rows: for (r, row) in table.rows.iter().enumerate() {
++            for (c, cell) in row.cells.iter().enumerate() {
++                if cell.is_covered() || !in_range(range, r, c) {
++                    continue;
++                }
++                let look = deckcraft_render::table_cell_look(&ctx, table, r, c);
++                if !mixed {
++                    let actual = cell.fill.as_ref().or_else(|| look.paint.as_ref().map(|p| &p.0));
++                    let fallback;
++                    let actual = match actual {
++                        Some(f) => f,
++                        None => {
++                            fallback = look.fill.filter(|f| f.a > 0).map(|c| Fill::solid(ColorRef::rgb(c))).unwrap_or(Fill::None);
++                            &fallback
++                        }
++                    };
++                    if let Some(first) = &fill {
++                        mixed = first != actual;
++                    } else {
++                        fill = Some(actual.clone());
++                    }
++                }
++                for (i, edge) in cell.borders.iter().enumerate() {
++                    let on = match edge {
++                        Some(l) => l.fill.as_ref().is_some_and(|f| !f.is_none()),
++                        None => look.sides[i].or(look.border).is_some_and(|(ink, w)| ink.a > 0 && w > 0.),
++                    };
++                    borders[on as usize] = true;
++                }
++                if mixed && borders == [true, true] {
++                    break 'rows;
++                }
++            }
++        }
++    }
++    let no_fill = matches!(fill, None | Some(Fill::None));
++    let color = match &fill {
++        Some(Fill::Solid { color }) if !mixed => Some(color),
++        _ => None,
++    };
++    let current = color.as_ref().map(|c| c.resolve(scheme, None));
++    let value = if mixed {
++        "Mixed".to_owned()
++    } else if let Some(ink) = current {
++        use deckcraft_color::SchemeSlot::*;
++        [Accent1, Accent2, Accent3, Accent4, Accent5, Accent6]
++            .into_iter()
++            .position(|slot| scheme.get(slot) == ink)
++            .map(|n| format!("Accent {}", n + 1))
++            .unwrap_or_else(|| format!("#{}", ink.hex()))
++    } else {
++        match &fill {
++            Some(Fill::Picture(_)) => "Picture",
++            Some(Fill::Gradient(_)) => "Gradient",
++            Some(Fill::Pattern(_)) => "Pattern",
++            Some(Fill::Background) => "Background",
++            Some(Fill::Group) => "Group",
++            _ => "None",
++        }
++        .to_owned()
++    };
++    section(ui, "Table", false, |ui| {
++        ui.horizontal(|ui| {
++            for (key, label, name, count) in [("rowCount", "Rows", "Rows", nr), ("columnCount", "Cols", "Columns", nc)] {
++                if let Some(n) = numeric(ui, key, label, name, count as f64, "")
++                    && n.fract() == 0.
++                    && n >= 1.
++                {
++                    run(app, "table.options", json!({key:n as usize}));
++                }
++            }
++        });
++        check(app, ui, "Header Row", table.first_row, "table.options", "headerRow");
++        check(app, ui, "Banded Rows", table.band_row, "table.options", "bandedRows");
++        check(app, ui, "First Column", table.first_col, "table.options", "firstColumn");
++    });
++    section(ui, "Cells", false, |ui| {
++        let b = property(ui, "Fill", &value, 112., None, current.map(theme::to_color32));
++        menu::panel(&b, 256., true, |ui| {
++            if let Some(pick) = menu::palette(ui, scheme, Some("No fill"), color, !mixed && no_fill) {
++                run(app, "table.cellFill", pick.as_ref().map(|c| json!({"color":ribbon::cref_param(c)})).unwrap_or_else(|| json!({"none":true})));
++            }
++        });
++        let value = match borders {
++            [true, true] => "Mixed",
++            [false, true] => "All Borders",
++            _ => "No Border",
++        };
++        let b = property(ui, "Borders", value, 124., Some(Mark::Grid2X2), None);
++        menu::panel(&b, 256., false, |ui| ribbon::border_menu(app, ui));
++        strip(ui, |ui| {
++            table_action(app, ui, Mark::BetweenHorizontalStart, "table.insertRowAbove", can_add_row);
++            table_action(app, ui, Mark::BetweenHorizontalEnd, "table.insertRowBelow", can_add_row);
++            table_action(app, ui, Mark::BetweenVerticalStart, "table.insertColumnLeft", can_add_col);
++            table_action(app, ui, Mark::BetweenVerticalEnd, "table.insertColumnRight", can_add_col);
++            divider(ui, false);
++            let b = mark_button(ui, Mark::Trash2, "Delete", true, false);
++            menu::panel(&b, 224., false, |ui| {
++                for (name, cmd, ok) in [
++                    ("Delete Columns", "table.deleteColumn", nc > 1),
++                    ("Delete Rows", "table.deleteRow", nr > 1),
++                    ("Delete Table", "edit.delete", true),
++                ] {
++                    if menu::item(ui, Mark::Trash2, name, ok && ribbon::enabled(app, cmd), "").clicked() {
++                        if cmd == "edit.delete" {
++                            run(app, "edit.select", json!({"ids":[sh.id]}));
++                        }
++                        run(app, cmd, json!({}));
++                        ui.close();
++                    }
++                }
++            });
++        });
++        strip(ui, |ui| {
++            table_action(app, ui, Mark::TableCellsMerge, "table.merge", merge);
++            table_action(app, ui, Mark::TableCellsSplit, "table.split", split);
++            divider(ui, false);
++            table_action(app, ui, Mark::Rows3, "table.distributeRows", nr > 1);
++            table_action(app, ui, Mark::Columns3, "table.distributeColumns", nc > 1);
++        });
++    });
++}
++
 +pub(crate) fn inspector(app: &mut SlideApp, ui: &mut Ui) {
 +    if app.ui.pane.is_some() || !visible(app, ui) {
 +        return;
@@ -3145,8 +5175,17 @@ index 0000000..ee01b8d
 +    };
 +    let x = deckcraft_engine::cmd::xfrm_of(&st.doc, &st.selection, &sh);
 +    let single = st.selection.shapes.len() == 1;
++    let picture = match &sh.kind {
++        deckcraft_model::ShapeKind::Picture { fill } if single => Some(fill),
++        _ => None,
++    };
++    let table = match &sh.kind {
++        deckcraft_model::ShapeKind::Table(t) if single => Some(t),
++        _ => None,
++    };
++    let editing = single && st.selection.text.as_ref().is_some_and(|e| e.shape == sh.id && !e.notes && e.cell.is_none());
 +    let title = if single { sh.name.clone() } else { format!("{} objects", st.selection.shapes.len()) };
-+    let key = (st.uid, st.selection.slide, sh.id.0);
++    let key = (st.uid, st.selection.slide, sh.id.0, single);
 +    let scheme = deckcraft_engine::cmd::text::ctx_for(&st.doc, &st.selection)
 +        .map(|ctx| ctx.scheme)
 +        .unwrap_or_else(|| deckcraft_model::Theme::default().colors);
@@ -3163,7 +5202,18 @@ index 0000000..ee01b8d
 +            let mut content = ui.new_child(UiBuilder::new().max_rect(rect.with_min_x(rect.left() + 1.0)).layout(Layout::top_down(Align::Min)));
 +            let ui = &mut content;
 +            let (header, _) = ui.allocate_exact_size(vec2(ui.available_width(), 43.0), Sense::hover());
-+            Glyph::RectangleHorizontal.paint(ui.painter(), header.left_center() + vec2(24.0, 0.0), t.text);
++            let center = header.left_center() + vec2(24., 0.);
++            if !single {
++                Mark::Boxes.paint(ui.painter(), center, t.text);
++            } else if editing {
++                Mark::TextCursorInput.paint(ui.painter(), center, t.text);
++            } else if table.is_some() {
++                Mark::Table.paint(ui.painter(), center, t.text);
++            } else if picture.is_some() {
++                Mark::Image.paint(ui.painter(), center, t.text);
++            } else {
++                Glyph::RectangleHorizontal.paint(ui.painter(), center, t.text);
++            }
 +            let label = Rect::from_min_max(header.min + vec2(40.0, 0.0), header.max - vec2(42.0, 0.0));
 +            ui.painter_at(label).text(label.left_center(), Align2::LEFT_CENTER, &title, theme::bold(14.0), t.text);
 +            ui.interact(label, ui.scope_id().with("object_name"), Sense::hover()).on_hover_text(&title);
@@ -3172,7 +5222,14 @@ index 0000000..ee01b8d
 +                app.workspace.expanded = false;
 +                app.workspace.hidden = wide(ui);
 +            }
-+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
++            ui.spacing_mut().scroll = egui::style::ScrollStyle::thin();
++            ui.spacing_mut().scroll.dormant_handle_opacity = 0.4;
++            ui.spacing_mut().scroll.floating = true;
++            ui.spacing_mut().scroll.floating_allocated_width = 0.;
++            ui.spacing_mut().scroll.floating_width = 4.;
++            ui.spacing_mut().scroll.bar_width = 4.;
++            ui.spacing_mut().scroll.bar_outer_margin = 3.;
++            egui::ScrollArea::vertical().id_salt(key).auto_shrink([false, false]).show(ui, |ui| {
 +                ui.push_id(key, |ui| {
 +                    if single {
 +                        section(ui, "Size and position", true, |ui| {
@@ -3186,14 +5243,29 @@ index 0000000..ee01b8d
 +                            });
 +                        });
 +                    }
++                    if let Some(fill) = picture {
++                        picture_properties(app, ui, &sh, fill);
++                    }
++                    if let Some(table) = table {
++                        table_controls(app, ui, &sh, table, &scheme);
++                    }
 +                    section(ui, "Appearance", false, |ui| {
-+                        appearance(app, ui, &sh, &scheme, false);
++                        if picture.is_none() {
++                            appearance(app, ui, &sh, &scheme, false);
++                        }
 +                        appearance(app, ui, &sh, &scheme, true);
 +                    });
-+                    section(ui, "Text", false, |ui| text_controls(app, ui, &scheme));
++                    if picture.is_none() || sh.text.is_some() {
++                        section(ui, "Text", false, |ui| text_controls(app, ui, &scheme));
++                    }
++                    if editing {
++                        paragraph_controls(app, ui, &sh);
++                    }
 +                    section(ui, "Arrange", false, |ui| arrange(app, ui));
 +                });
 +            });
++            // Keep the heading's rule fixed as the inspector scrolls.
++            ui.painter().rect_filled(Rect::from_min_size(header.left_bottom(), vec2(header.width(), 1.)), 0., t.separator);
 +        });
 +}
 +
@@ -3228,6 +5300,17 @@ index 0000000..ee01b8d
 +        style.visuals.menu_corner_radius = egui::CornerRadius::same(10);
 +        style.visuals.window_stroke = Stroke::new(1., style.visuals.widgets.noninteractive.bg_stroke.color);
 +        style.override_font_id = Some(theme::font(14.));
++    }
++
++    pub(crate) fn below(button: &Response, width: f32, items: impl FnOnce(&mut Ui)) {
++        egui::Popup::menu(button).width(width).gap(4.).frame(frame(&button.ctx)).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(
++            |ui| {
++                init(ui, width);
++                let height = (ui.ctx().content_rect().height() - button.rect.bottom() - 20.).clamp(56., 390.);
++                ui.set_max_height(height);
++                egui::ScrollArea::vertical().auto_shrink([false, true]).max_height(height).show(ui, items);
++            },
++        );
 +    }
 +
 +    pub(crate) fn panel(button: &Response, width: f32, color: bool, items: impl FnOnce(&mut Ui)) {
@@ -3386,7 +5469,7 @@ index 0000000..ee01b8d
 +            theme_names.push(ctx.master.theme.fonts.minor.latin.clone());
 +        }
 +        let mut other = deckcraft_fonts::FontDb::global().families();
-+        if !current.is_empty() {
++        if !current.is_empty() && current != "Mixed" {
 +            other.push(current.to_owned());
 +        }
 +        other.sort_by_cached_key(|s| s.to_lowercase());
@@ -3549,10 +5632,10 @@ index 0000000..ee01b8d
 +}
 diff --git a/crates/ui-egui/src/workspace/glyph.rs b/crates/ui-egui/src/workspace/glyph.rs
 new file mode 100644
-index 0000000..dcd47b9
+index 0000000..75d19a6
 --- /dev/null
 +++ b/crates/ui-egui/src/workspace/glyph.rs
-@@ -0,0 +1,412 @@
+@@ -0,0 +1,544 @@
 +//! Lucide paths in the 24-unit view box, drawn at 16 logical pixels. See the
 +//! bundled Lucide.txt for the ISC and MIT licenses. These are UI glyphs only.
 +use egui::{Color32, Painter, Pos2, Shape, Stroke, vec2};
@@ -3760,6 +5843,52 @@ index 0000000..dcd47b9
 +/// Curves are flattened by the same vector library as the slide engine.
 +#[derive(Clone, Copy)]
 +pub(crate) enum Mark {
++    Lightbulb,
++    Layers,
++    Sparkles,
++    Square,
++    SwatchBook,
++    Shapes,
++    Workflow,
++    PilcrowRight,
++    TextAlignJustify,
++    TextAlignCenter,
++    TextAlignStart,
++    MoveVertical,
++    ListIndentIncrease,
++    ListIndentDecrease,
++    Baseline,
++    Highlighter,
++    CaseSensitive,
++    LetterSpacing,
++    Subscript,
++    Superscript,
++    Strikethrough,
++    Underline,
++    Italic,
++    Bold,
++    RemoveFormatting,
++    AArrowDown,
++    AArrowUp,
++    ListPlus,
++    SquarePlus,
++    Paintbrush,
++    ChevronDown,
++    ChevronLeft,
++    Star,
++    Columns3,
++    Rows3,
++    TableCellsSplit,
++    TableCellsMerge,
++    BetweenVerticalEnd,
++    BetweenVerticalStart,
++    BetweenHorizontalEnd,
++    BetweenHorizontalStart,
++    Table,
++    Boxes,
++    Image,
++    Crop,
++    Replace,
 +    Scissors,
 +    Copy,
 +    ClipboardPaste,
@@ -3815,7 +5944,93 @@ index 0000000..dcd47b9
 +}
 +impl Mark {
 +    pub(crate) fn paint(self, p: &Painter, center: Pos2, ink: Color32) {
++        self.paint_sized(p, center, ink, 16.);
++    }
++    pub(crate) fn paint_sized(self, p: &Painter, center: Pos2, ink: Color32, size: f32) {
 +        let d = match self {
++            Self::Lightbulb => {
++                "M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5|M9 18h6|M10 22h4"
++            }
++            Self::Layers => {
++                "M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z|M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12|M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17"
++            }
++            Self::Sparkles => {
++                "M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z|M20 2v4|M22 4h-4|M2 20a2 2 0 1 0 4 0a2 2 0 1 0 -4 0z"
++            }
++            Self::Square => "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2z",
++            Self::SwatchBook => {
++                "M11 17a4 4 0 0 1-8 0V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2Z|M16.7 13H19a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H7|M 7 17h.01|m11 8 2.3-2.3a2.4 2.4 0 0 1 3.404.004L18.6 7.6a2.4 2.4 0 0 1 .026 3.434L9.9 19.8"
++            }
++            Self::Shapes => {
++                "M8.3 10a.7.7 0 0 1-.626-1.079L11.4 3a.7.7 0 0 1 1.198-.043L16.3 8.9a.7.7 0 0 1-.572 1.1Z|M4 14h5a1 1 0 0 1 1 1v5a1 1 0 0 1 -1 1h-5a1 1 0 0 1 -1 -1v-5a1 1 0 0 1 1 -1z|M14 17.5a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0z"
++            }
++            Self::Workflow => {
++                "M5 3h4a2 2 0 0 1 2 2v4a2 2 0 0 1 -2 2h-4a2 2 0 0 1 -2 -2v-4a2 2 0 0 1 2 -2z|M7 11v4a2 2 0 0 0 2 2h4|M15 13h4a2 2 0 0 1 2 2v4a2 2 0 0 1 -2 2h-4a2 2 0 0 1 -2 -2v-4a2 2 0 0 1 2 -2z"
++            }
++            Self::PilcrowRight => "M10 3v11|M10 9H7a1 1 0 0 1 0-6h8|M14 3v11|m18 14 4 4H2|m22 18-4 4",
++            Self::TextAlignJustify => "M3 5h18|M3 12h18|M3 19h18",
++            Self::TextAlignCenter => "M21 5H3|M17 12H7|M19 19H5",
++            Self::TextAlignStart => "M21 5H3|M15 12H3|M17 19H3",
++            Self::MoveVertical => "M12 2v20|m8 18 4 4 4-4|m8 6 4-4 4 4",
++            Self::ListIndentIncrease => "M21 5H11|M21 12H11|M21 19H11|m3 8 4 4-4 4",
++            Self::ListIndentDecrease => "M21 5H11|M21 12H11|M21 19H11|m7 8-4 4 4 4",
++            Self::Baseline => "M4 20h16|m6 16 6-12 6 12|M8 12h8",
++            Self::Highlighter => "m9 11-6 6v3h9l3-3|m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4",
++            Self::CaseSensitive => "m2 16 4.039-9.69a.5.5 0 0 1 .923 0L11 16|M22 9v7|M3.304 13h6.392|M15 12.5a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0z",
++            Self::LetterSpacing => "M15 14H9|M21 3v18|M3 3v18|m8 16 3.453-7.648a.6.6 0 011.094.001L16 16",
++            Self::Subscript => {
++                "m4 5 8 8|m12 5-8 8|M20 19h-4c0-1.5.44-2 1.5-2.5S20 15.33 20 14c0-.47-.17-.93-.48-1.29a2.11 2.11 0 0 0-2.62-.44c-.42.24-.74.62-.9 1.07"
++            }
++            Self::Superscript => {
++                "m4 19 8-8|m12 19-8-8|M20 12h-4c0-1.5.442-2 1.5-2.5S20 8.334 20 7.002c0-.472-.17-.93-.484-1.29a2.105 2.105 0 0 0-2.617-.436c-.42.239-.738.614-.899 1.06"
++            }
++            Self::Strikethrough => "M16 4H9a3 3 0 0 0-2.83 4|M14 12a4 4 0 0 1 0 8H6|M4 12L20 12",
++            Self::Underline => "M6 4v6a6 6 0 0 0 12 0V4|M4 20L20 20",
++            Self::Italic => "M19 4L10 4|M14 20L5 20|M15 4L9 20",
++            Self::Bold => "M6 12h9a4 4 0 010 8H7a1 1 0 01-1-1V5a1 1 0 011-1h7a4 4 0 010 8",
++            Self::RemoveFormatting => "M4 7V4h16v3|M5 20h6|M13 4 8 20|m15 15 5 5|m20 15-5 5",
++            Self::AArrowDown => "m14 12 4 4 4-4|M18 16V7|m2 16 4.039-9.69a.5.5 0 0 1 .923 0L11 16|M3.304 13h6.392",
++            Self::AArrowUp => "m14 11 4-4 4 4|M18 16V7|m2 16 4.039-9.69a.5.5 0 0 1 .923 0L11 16|M3.304 13h6.392",
++            Self::ListPlus => "M16 5H3|M11 12H3|M16 19H3|M18 9v6|M21 12h-6",
++            Self::SquarePlus => "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2z|M8 12h8|M12 8v8",
++            Self::Paintbrush => {
++                "m14.622 17.897-10.68-2.913|M18.376 2.622a1 1 0 1 1 3.002 3.002L17.36 9.643a.5.5 0 0 0 0 .707l.944.944a2.41 2.41 0 0 1 0 3.408l-.944.944a.5.5 0 0 1-.707 0L8.354 7.348a.5.5 0 0 1 0-.707l.944-.944a2.41 2.41 0 0 1 3.408 0l.944.944a.5.5 0 0 0 .707 0z|M9 8c-1.804 2.71-3.97 3.46-6.583 3.948a.507.507 0 0 0-.302.819l7.32 8.883a1 1 0 0 0 1.185.204C12.735 20.405 16 16.792 16 15"
++            }
++            Self::ChevronDown => "m6 9 6 6 6-6",
++            Self::ChevronLeft => "m15 18-6-6 6-6",
++            Self::Star => {
++                "M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.122 2.122 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.122 2.122 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.122 2.122 0 0 0 1.597-1.16z"
++            }
++            Self::Columns3 => "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2z|M9 3v18|M15 3v18",
++            Self::Rows3 => "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2z|M21 9H3|M21 15H3",
++            Self::TableCellsSplit => "M12 15V9|M3 15h18|M3 9h18|M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2z",
++            Self::TableCellsMerge => {
++                "M12 21v-6|M12 9V3|M3 15h18|M3 9h18|M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2z"
++            }
++            Self::BetweenVerticalEnd => {
++                "M4 3h5a1 1 0 0 1 1 1v11a1 1 0 0 1 -1 1h-5a1 1 0 0 1 -1 -1v-11a1 1 0 0 1 1 -1z|m9 22 3-3 3 3|M15 3h5a1 1 0 0 1 1 1v11a1 1 0 0 1 -1 1h-5a1 1 0 0 1 -1 -1v-11a1 1 0 0 1 1 -1z"
++            }
++            Self::BetweenVerticalStart => {
++                "M4 8h5a1 1 0 0 1 1 1v11a1 1 0 0 1 -1 1h-5a1 1 0 0 1 -1 -1v-11a1 1 0 0 1 1 -1z|m15 2-3 3-3-3|M15 8h5a1 1 0 0 1 1 1v11a1 1 0 0 1 -1 1h-5a1 1 0 0 1 -1 -1v-11a1 1 0 0 1 1 -1z"
++            }
++            Self::BetweenHorizontalEnd => {
++                "M4 3h11a1 1 0 0 1 1 1v5a1 1 0 0 1 -1 1h-11a1 1 0 0 1 -1 -1v-5a1 1 0 0 1 1 -1z|m22 15-3-3 3-3|M4 14h11a1 1 0 0 1 1 1v5a1 1 0 0 1 -1 1h-11a1 1 0 0 1 -1 -1v-5a1 1 0 0 1 1 -1z"
++            }
++            Self::BetweenHorizontalStart => {
++                "M9 3h11a1 1 0 0 1 1 1v5a1 1 0 0 1 -1 1h-11a1 1 0 0 1 -1 -1v-5a1 1 0 0 1 1 -1z|m2 9 3 3-3 3|M9 14h11a1 1 0 0 1 1 1v5a1 1 0 0 1 -1 1h-11a1 1 0 0 1 -1 -1v-5a1 1 0 0 1 1 -1z"
++            }
++            Self::Table => "M12 3v18|M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2z|M3 9h18|M3 15h18",
++            Self::Boxes => {
++                "M2.97 12.92A2 2 0 0 0 2 14.63v3.24a2 2 0 0 0 .97 1.71l3 1.8a2 2 0 0 0 2.06 0L12 19v-5.5l-5-3-4.03 2.42Z|m7 16.5-4.74-2.85|m7 16.5 5-3|M7 16.5v5.17|M12 13.5V19l3.97 2.38a2 2 0 0 0 2.06 0l3-1.8a2 2 0 0 0 .97-1.71v-3.24a2 2 0 0 0-.97-1.71L17 10.5l-5 3Z|m17 16.5-5-3|m17 16.5 4.74-2.85|M17 16.5v5.17|M7.97 4.42A2 2 0 0 0 7 6.13v4.37l5 3 5-3V6.13a2 2 0 0 0-.97-1.71l-3-1.8a2 2 0 0 0-2.06 0l-3 1.8Z|M12 8 7.26 5.15|m12 8 4.74-2.85|M12 13.5V8"
++            }
++            Self::Image => {
++                "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z|M7 9a2 2 0 1 0 4 0a2 2 0 1 0-4 0z|m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"
++            }
++            Self::Crop => "M6 2v14a2 2 0 0 0 2 2h14|M18 22V8a2 2 0 0 0-2-2H2",
++            Self::Replace => {
++                "M14 4a1 1 0 0 1 1-1|M15 10a1 1 0 0 1-1-1|M21 4a1 1 0 0 0-1-1|M21 9a1 1 0 0 1-1 1|m3 7 3 3 3-3|M6 10V5a2 2 0 0 1 2-2h2|M4 14h5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-5a1 1 0 0 1 1-1z"
++            }
++
 +            Self::Scissors => {
 +                "M3 6a3 3 0 1 0 6 0a3 3 0 1 0 -6 0z|M8.12 8.12 12 12|M20 4 8.12 15.88|M3 18a3 3 0 1 0 6 0a3 3 0 1 0 -6 0z|M14.8 14.8 20 20"
 +            }
@@ -3935,7 +6150,7 @@ index 0000000..dcd47b9
 +        // Relative SVG move commands are local to each Lucide path.
 +        for part in d.split('|') {
 +            let Ok(path) = deckcraft_geom::BezPath::from_svg(part) else { continue };
-+            let stroke = Stroke::new(1.75 * 16.0 / 24.0, ink);
++            let stroke = Stroke::new(1.75 * size / 24.0, ink);
 +            let mut points = Vec::new();
 +            let flush = |points: &mut Vec<Pos2>, closed: bool| {
 +                if points.len() < 2 {
@@ -3956,7 +6171,7 @@ index 0000000..dcd47b9
 +                    if matches!(element, PathEl::MoveTo(_)) {
 +                        flush(&mut points, false);
 +                    }
-+                    points.push(center + vec2(q.x as f32 - 12., q.y as f32 - 12.) * (16. / 24.));
++                    points.push(center + vec2(q.x as f32 - 12., q.y as f32 - 12.) * (size / 24.));
 +                }
 +                PathEl::ClosePath => flush(&mut points, true),
 +                _ => {}
