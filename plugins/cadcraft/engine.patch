@@ -1,3 +1,130 @@
+diff --git a/crates/engine/src/cmd/ucs.rs b/crates/engine/src/cmd/ucs.rs
+index 449292b..5d4bdd5 100644
+--- a/crates/engine/src/cmd/ucs.rs
++++ b/crates/engine/src/cmd/ucs.rs
+@@ -643,6 +643,10 @@ impl Interactive for UcsM {
+ }
+ 
+ fn set_ucsicon(s: &mut Session, on: Option<bool>, origin: Option<bool>) -> Result<Value> {
++    #[cfg(target_arch = "wasm32")]
++    if let Some(at_origin) = origin {
++        s.web_ucs_origin = if at_origin { Some(s.state()?.uid) } else { None };
++    }
+     let before = s.ucsicon_bits();
+     let mut bits = before;
+     if let Some(on) = on {
+diff --git a/crates/engine/src/lib.rs b/crates/engine/src/lib.rs
+index d7de2e0..844f24b 100644
+--- a/crates/engine/src/lib.rs
++++ b/crates/engine/src/lib.rs
+@@ -192,6 +192,14 @@ pub struct Session {
+     pub tracking: snap::tracking::Tracker,
+     /// Viewport size in pixels (from the UI; used for zoom and pick apertures).
+     pub viewport_px: (f64, f64),
++    /// Web-only framing. Neither the dock insets nor the previous fit are drawing data.
++    #[cfg(target_arch = "wasm32")]
++    web_insets: (f64, f64),
++    #[cfg(target_arch = "wasm32")]
++    web_fit: Option<(u64, View)>,
++    /// An explicit UCSICON Origin request in this document overrides the dock.
++    #[cfg(target_arch = "wasm32")]
++    pub web_ucs_origin: Option<u64>,
+     pub clipboard: Vec<Entity>,
+     pub clipboard_base: Vec2,
+     pub pending_window: Option<PendingWindow>,
+@@ -276,6 +284,12 @@ impl Session {
+             compare: None,
+             tracking: snap::tracking::Tracker::default(),
+             viewport_px: (1200.0, 800.0),
++            #[cfg(target_arch = "wasm32")]
++            web_insets: (0., 0.),
++            #[cfg(target_arch = "wasm32")]
++            web_fit: None,
++            #[cfg(target_arch = "wasm32")]
++            web_ucs_origin: None,
+             clipboard: Vec::new(),
+             clipboard_base: Vec2::ZERO,
+             pending_window: None,
+diff --git a/crates/engine/src/session/zoom.rs b/crates/engine/src/session/zoom.rs
+index e6d044c..4ec0a77 100644
+--- a/crates/engine/src/session/zoom.rs
++++ b/crates/engine/src/session/zoom.rs
+@@ -17,10 +17,41 @@ impl Session {
+         Ok(Bounds2::new(lo, hi))
+     }
+ 
+-    /// Fit the view to the extents of the space being edited (its limits when it is empty), 5%
+-    /// to spare (none when that alone would overflow the height). A refused fit keeps the view, says why on the command line and returns that
+-    /// message.
++    /// Follow a change of workspace size only while the user still has the
++    /// fitted model view. Keep the picking aperture and zoom history intact.
++    #[cfg(target_arch = "wasm32")]
++    pub fn resize_workspace(&mut self, size: (f64, f64), width: f32, tiled: bool) {
++        let insets = if width > 790. {
++            (24., 76.)
++        } else if width > 600. {
++            (8., 64.)
++        } else if width > 520. {
++            (4., 64.)
++        } else {
++            (0., 64.)
++        };
++        let resized = self.viewport_px != size || self.web_insets != insets;
++        self.viewport_px = size;
++        self.web_insets = insets;
++        if self.web_fit.is_none() {
++            return;
++        }
++        if tiled || !self.state().is_ok_and(|st| matches!(st.space, Space::Model) && self.web_fit == Some((st.uid, st.view()))) {
++            self.web_fit = None;
++        } else if resized && size.0 > 1. && size.1 > 1. {
++            let _ = self.fit_extents(true);
++        }
++    }
++
++    /// Fit the current space, using its limits when empty. A refused fit keeps
++    /// the view and returns the message shown on the command line.
+     pub fn zoom_extents(&mut self) -> Result<Option<&'static str>> {
++        self.fit_extents(false)
++    }
++
++    fn fit_extents(&mut self, resize: bool) -> Result<Option<&'static str>> {
++        #[cfg(target_arch = "wasm32")]
++        let (pad_x, pad_y) = self.web_insets;
+         let space = self.space();
+         let ext = self.doc()?.extents(&space);
+         let (w, h) = self.viewport_px;
+@@ -33,9 +64,29 @@ impl Session {
+             None => Some(Refused::TooLarge),
+             Some((center, bw, bh)) => {
+                 let height = with_margin(bh.max(bw / aspect.max(1e-6)).max(1e-6), 1.05);
+-                st.try_zoom_frame(View { center, height, twist }).err()
++                // Reserve the model viewport's device-independent controls.
++                // Paper and locked viewports keep their own scale semantics.
++                #[cfg(target_arch = "wasm32")]
++                let height = if matches!(st.space, Space::Model) && w > 1. && h > 1. {
++                    let sx = 1.0325 * w / (w - 2. * pad_x).max(w * 0.5);
++                    let sy = 1.075 * h / (h - 2. * pad_y).max(h * 0.5);
++                    with_margin(bw / aspect.max(1e-6), sx).max(with_margin(bh, sy)).max(1e-6)
++                } else {
++                    height
++                };
++                let view = View { center, height, twist };
++                if resize {
++                    st.set_view_quiet(view);
++                    None
++                } else {
++                    st.try_zoom_frame(view).err()
++                }
+             }
+         };
++        #[cfg(target_arch = "wasm32")]
++        {
++            self.web_fit = (refused.is_none() && matches!(st.space, Space::Model)).then(|| (st.uid, st.view()));
++        }
+         let said = refused.map(Refused::zoom_message);
+         if let Some(m) = said {
+             self.echo(m);
 diff --git a/crates/io/Cargo.toml b/crates/io/Cargo.toml
 index 1dddcea..0a3c710 100644
 --- a/crates/io/Cargo.toml
@@ -85,7 +212,7 @@ index aa877bd..8dab554 100644
          if CANCEL_IN_DECODE.with(std::cell::Cell::get) {
              control.cancel();
 diff --git a/crates/ui-egui/src/canvas.rs b/crates/ui-egui/src/canvas.rs
-index 07c8d5d..79b35c3 100644
+index 07c8d5d..ce2ea8b 100644
 --- a/crates/ui-egui/src/canvas.rs
 +++ b/crates/ui-egui/src/canvas.rs
 @@ -43,7 +43,7 @@ use pick::{edit_text_at, hatch_at, wheel_zoom_points};
@@ -97,7 +224,22 @@ index 07c8d5d..79b35c3 100644
  
  /// World ↔ screen transform for the canvas rect.
  #[derive(Clone, Copy, Debug)]
-@@ -645,14 +645,21 @@ fn paint_pointer_overlay(frame: &mut CanvasPaint<'_>, paper_rect: Option<Rect>,
+@@ -635,6 +635,14 @@ fn paint_pointer_overlay(frame: &mut CanvasPaint<'_>, paper_rect: Option<Rect>,
+     // UCS icon, ViewCube and viewport label.
+     if app.session.ucsicon_bits() & 1 != 0 {
+         let place = crate::viewcube::IconPlace::of(app, rect, xf.twist, |p| xf.to_screen(p));
++        #[cfg(target_arch = "wasm32")]
++        let place = if app.session.state().is_ok_and(|st| app.session.web_ucs_origin == Some(st.uid)) {
++            place
++        } else {
++            let mut dock = crate::viewcube::IconPlace::corner_turned(rect, place.x, place.y, place.world);
++            dock.origin += vec2(if ui.ctx().content_rect().width() <= 600. { -22. } else { -10. }, 12.);
++            dock
++        };
+         draw_ucs_icon(painter, &place);
+         // Clickable only at the Command prompt: while a command runs, a pick or a snap at the UCS
+         // origin (where the icon may sit) reaches the drawing.
+@@ -645,14 +653,21 @@ fn paint_pointer_overlay(frame: &mut CanvasPaint<'_>, paper_rect: Option<Rect>,
      if app.ui.show_viewcube && sheet.is_none() {
          draw_viewcube(app, ui, rect);
      }
@@ -121,11 +263,87 @@ index 07c8d5d..79b35c3 100644
      if app.ui.show_command_line {
          crate::cmdline::show(app, ui, full);
      }
+@@ -1035,7 +1050,13 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
+     settle_before_click(app, ui, full);
+     let painter = ui.painter_at(rect);
+     app.canvas.rect = Some(rect);
+-    app.session.viewport_px = (f64::from(rect.width()).max(1.0), f64::from(rect.height()).max(1.0));
++    let size = (f64::from(rect.width()).max(1.), f64::from(rect.height()).max(1.));
++    #[cfg(target_arch = "wasm32")]
++    app.session.resize_workspace(size, ui.ctx().content_rect().width(), !tiles.is_empty());
++    #[cfg(not(target_arch = "wasm32"))]
++    {
++        app.session.viewport_px = size;
++    }
+     if app.canvas.zoom_pending {
+         app.canvas.zoom_pending = false;
+         let _ = app.session.zoom_extents();
+diff --git a/crates/ui-egui/src/canvas/grid.rs b/crates/ui-egui/src/canvas/grid.rs
+index 4b2f1c9..6edb340 100644
+--- a/crates/ui-egui/src/canvas/grid.rs
++++ b/crates/ui-egui/src/canvas/grid.rs
+@@ -35,6 +35,7 @@ pub(super) fn draw_grid(app: &CadApp, p: &egui::Painter, xf: &Xf) {
+         let unit = if s.gridunit.x == 0.0 { s.snapunit.x } else { s.gridunit.x };
+         let minor = adaptive(unit, xf.scale, 8.0);
+         let major = minor * major_n;
++        let weight = if cfg!(target_arch = "wasm32") { (minor * xf.scale * 0.02).clamp(0.18, 1.) as f32 } else { 1. };
+         // Keep the visible grid's checked ranges in the snap frame, then map its lines through
+         // the UCS and the view (including its twist); the painter clips them to the viewport.
+         let space = app.session.space();
+@@ -49,7 +50,7 @@ pub(super) fn draw_grid(app: &CadApp, p: &egui::Painter, xf: &Xf) {
+                 let is_major = (x / major).round() * major - x == 0.0 || ((x / major) - (x / major).round()).abs() < 1e-6;
+                 lines.push(Shape::line_segment(
+                     [xf.to_screen(world(Vec2::new(x, gb.min.y))), xf.to_screen(world(Vec2::new(x, gb.max.y)))],
+-                    Stroke::new(1.0, if is_major { t.grid_major } else { t.grid_minor }),
++                    Stroke::new(weight, if is_major { t.grid_major } else { t.grid_minor }),
+                 ));
+             }
+             for j in y0..=y1 {
+@@ -57,7 +58,7 @@ pub(super) fn draw_grid(app: &CadApp, p: &egui::Painter, xf: &Xf) {
+                 let is_major = ((y / major) - (y / major).round()).abs() < 1e-6;
+                 lines.push(Shape::line_segment(
+                     [xf.to_screen(world(Vec2::new(gb.min.x, y))), xf.to_screen(world(Vec2::new(gb.max.x, y)))],
+-                    Stroke::new(1.0, if is_major { t.grid_major } else { t.grid_minor }),
++                    Stroke::new(weight, if is_major { t.grid_major } else { t.grid_minor }),
+                 ));
+             }
+         }
+@@ -65,6 +66,11 @@ pub(super) fn draw_grid(app: &CadApp, p: &egui::Painter, xf: &Xf) {
+     }
+     // The current UCS's X and Y axes through its origin.
+     let u = app.session.input_ucs();
++    // The web dock already shows the world axes. Preserve the guide for custom UCSs.
++    #[cfg(target_arch = "wasm32")]
++    if u.is_world() && app.session.web_ucs_origin.is_none() {
++        return;
++    }
+     let o = u.origin.xy();
+     for (dir, color) in [(u.x.xy(), t.axis_x), (u.y.xy(), t.axis_y)] {
+         if let Some(seg) = clip_infinite(xf, o, dir, false) {
 diff --git a/crates/ui-egui/src/canvas/widgets.rs b/crates/ui-egui/src/canvas/widgets.rs
-index b962dd0..552900b 100644
+index b962dd0..6380216 100644
 --- a/crates/ui-egui/src/canvas/widgets.rs
 +++ b/crates/ui-egui/src/canvas/widgets.rs
-@@ -93,7 +93,7 @@ pub(super) fn draw_viewcube(app: &mut CadApp, ui: &mut egui::Ui, rect: Rect) {
+@@ -58,13 +58,14 @@ pub(super) fn draw_ucs_icon(p: &egui::Painter, at: &crate::viewcube::IconPlace)
+     p.line_segment([o, o + x * arm], st);
+     p.line_segment([o, o + y * arm], st);
+     if at.world {
+-        let h = 4.5;
++        let h = if cfg!(target_arch = "wasm32") { 4. } else { 4.5 };
+         let square = vec![o + (x + y) * h, o + (x - y) * h, o - (x + y) * h, o - (x - y) * h];
+         p.add(Shape::closed_line(square, st));
+     }
+-    let f = egui::FontId::proportional(13.0);
+-    p.text(o + x * (arm + 10.0), egui::Align2::CENTER_CENTER, crate::tl!("X"), f.clone(), t.canvas_ink);
+-    p.text(o + y * (arm + 10.0), egui::Align2::CENTER_CENTER, crate::tl!("Y"), f, t.canvas_ink);
++    let f = egui::FontId::proportional(if cfg!(target_arch = "wasm32") { 12. } else { 13. });
++    let reach = arm + if cfg!(target_arch = "wasm32") { 5. } else { 10. };
++    p.text(o + x * reach, egui::Align2::CENTER_CENTER, crate::tl!("X"), f.clone(), t.canvas_ink);
++    p.text(o + y * reach, egui::Align2::CENTER_CENTER, crate::tl!("Y"), f, t.canvas_ink);
+ }
+ 
+ pub(super) fn viewport_label(p: &egui::Painter, rect: Rect) {
+@@ -93,7 +94,7 @@ pub(super) fn draw_viewcube(app: &mut CadApp, ui: &mut egui::Ui, rect: Rect) {
  
  /// The ViewCube pill's label: WCS, or the current UCS's name (cut short); the menu arrow is drawn
  /// beside it as lines (#1541).
@@ -148,37 +366,73 @@ index 0a41b54..5c20e7d 100644
      let mut end = 0;
      while end < widths.len() && fits(0..end + 1) {
 diff --git a/crates/ui-egui/src/chrome/annoscale.rs b/crates/ui-egui/src/chrome/annoscale.rs
-index b18db6e..2438d40 100644
+index b18db6e..e47f7a4 100644
 --- a/crates/ui-egui/src/chrome/annoscale.rs
 +++ b/crates/ui-egui/src/chrome/annoscale.rs
-@@ -19,11 +19,22 @@ pub fn status(app: &mut CadApp, ui: &mut egui::Ui, right: f32, cy: f32) -> f32 {
+@@ -2,10 +2,12 @@
+ //! (CANNOSCALE) and sets it from the drawing's scale list through `setvar`; its last entry starts
+ //! SCALELISTEDIT.
+ 
++#[cfg(not(target_arch = "wasm32"))]
+ use egui::{Rect, Sense, pos2, vec2};
+ use serde_json::json;
+ 
+ use crate::CadApp;
++#[cfg(not(target_arch = "wasm32"))]
+ use crate::theme::Tokens;
+ 
+ /// Draw the annotation scale list ending at `right` (model space only); returns its left edge,
+@@ -17,19 +19,28 @@ pub fn status(app: &mut CadApp, ui: &mut egui::Ui, right: f32, cy: f32) -> f32 {
+     let Ok(d) = app.session.doc() else { return right };
+     let current = d.current_anno_scale().name;
      let names: Vec<String> = d.scales.iter().map(|s| s.name.clone()).collect();
-     let t = Tokens::get();
-     let p = ui.painter().clone();
+-    let t = Tokens::get();
+-    let p = ui.painter().clone();
 -    let g = p.layout_no_wrap(current.clone(), crate::theme::small(), t.text);
 -    let w = g.size().x.min(160.0) + 22.0;
-+    let label = if cfg!(target_arch = "wasm32") { format!("Scale {current}") } else { current.clone() };
-+    let g = p.layout_no_wrap(label, crate::theme::small(), t.text);
-+    let w = g.size().x.min(if cfg!(target_arch = "wasm32") { 78.0 } else { 160.0 }) + 22.0;
-     let r = Rect::from_min_size(pos2(right - w, cy - 9.0), vec2(w, 18.0));
-     let resp = ui.interact(r, ui.scope_id().with("anno_scale"), Sense::click());
+-    let r = Rect::from_min_size(pos2(right - w, cy - 9.0), vec2(w, 18.0));
+-    let resp = ui.interact(r, ui.scope_id().with("anno_scale"), Sense::click());
 -    p.rect_filled(r, 3.0, if resp.hovered() { t.control_hover } else { t.control.gamma_multiply(0.5) });
-+    p.rect_filled(
-+        r,
-+        3.0,
-+        if resp.hovered() {
-+            t.control_hover
-+        } else if cfg!(target_arch = "wasm32") {
-+            t.chrome
-+        } else {
-+            t.control.gamma_multiply(0.5)
-+        },
-+    );
-     p.with_clip_rect(r.shrink2(vec2(4.0, 0.0))).galley(pos2(r.left() + 6.0, r.center().y - g.size().y / 2.0), g, t.text);
-     let (ax, ay) = (r.right() - 9.0, r.center().y);
-     p.line_segment([pos2(ax - 3.0, ay - 1.5), pos2(ax, ay + 1.5)], egui::Stroke::new(1.2, t.text_dim));
+-    p.with_clip_rect(r.shrink2(vec2(4.0, 0.0))).galley(pos2(r.left() + 6.0, r.center().y - g.size().y / 2.0), g, t.text);
+-    let (ax, ay) = (r.right() - 9.0, r.center().y);
+-    p.line_segment([pos2(ax - 3.0, ay - 1.5), pos2(ax, ay + 1.5)], egui::Stroke::new(1.2, t.text_dim));
+-    p.line_segment([pos2(ax, ay + 1.5), pos2(ax + 3.0, ay - 1.5)], egui::Stroke::new(1.2, t.text_dim));
+-    crate::icons::describe_control(ui, &resp, "Annotation scale", None, false);
+-    let resp = resp.on_hover_text(crate::tl!("Annotation scale"));
++
++    #[cfg(target_arch = "wasm32")]
++    let (r, resp) = crate::workspace::scale_button(ui, right, cy, &format!("Scale {current}"));
++    #[cfg(not(target_arch = "wasm32"))]
++    let (r, resp) = {
++        let t = Tokens::get();
++        let p = ui.painter().clone();
++        let label = current.clone();
++        let g = p.layout_no_wrap(label, crate::theme::small(), t.text);
++        let w = g.size().x.min(160.0) + 22.0;
++        let r = Rect::from_min_size(pos2(right - w, cy - 9.0), vec2(w, 18.0));
++        let resp = ui.interact(r, ui.scope_id().with("anno_scale"), Sense::click());
++        p.rect_filled(r, 3.0, if resp.hovered() { t.control_hover } else { t.control.gamma_multiply(0.5) });
++        p.with_clip_rect(r.shrink2(vec2(4.0, 0.0))).galley(pos2(r.left() + 6.0, r.center().y - g.size().y / 2.0), g, t.text);
++        let (ax, ay) = (r.right() - 9.0, r.center().y);
++        p.line_segment([pos2(ax - 3.0, ay - 1.5), pos2(ax, ay + 1.5)], egui::Stroke::new(1.2, t.text_dim));
++        p.line_segment([pos2(ax, ay + 1.5), pos2(ax + 3.0, ay - 1.5)], egui::Stroke::new(1.2, t.text_dim));
++        crate::icons::describe_control(ui, &resp, "Annotation scale", None, false);
++        let resp = resp.on_hover_text(crate::tl!("Annotation scale"));
++
++        (r, resp)
++    };
+     let mut pick: Option<String> = None;
+     let mut edit = false;
+     egui::Popup::from_toggle_button_response(&resp).width(170.0).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+@@ -57,5 +68,5 @@ pub fn status(app: &mut CadApp, ui: &mut egui::Ui, right: f32, cy: f32) -> f32 {
+     if edit {
+         app.start("scalelistedit");
+     }
+-    r.left() - 6.0
++    r.left() - if cfg!(target_arch = "wasm32") { 0. } else { 6.0 }
+ }
 diff --git a/crates/ui-egui/src/cmdline.rs b/crates/ui-egui/src/cmdline.rs
-index 17e0df4..877b712 100644
+index 17e0df4..f4dbac4 100644
 --- a/crates/ui-egui/src/cmdline.rs
 +++ b/crates/ui-egui/src/cmdline.rs
 @@ -664,10 +664,15 @@ fn visible_lines(app: &CadApp, canvas: Rect, bar: Rect) -> usize {
@@ -201,15 +455,43 @@ index 17e0df4..877b712 100644
      history(app, ui, canvas, bar);
      // History lines above the bar (the expanded window replaces them).
      let n = if app.cmd.expanded { 0 } else { visible_lines(app, canvas, bar) };
-@@ -681,6 +686,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui, canvas: Rect) {
+@@ -681,12 +686,22 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui, canvas: Rect) {
          }
      }
      p.rect_filled(bar, 3.0, t.cmd_bg);
 +    #[cfg(not(target_arch = "wasm32"))]
      p.rect_stroke(bar, 3.0, Stroke::new(1.0, t.cmd_border), egui::StrokeKind::Inside);
-     // Prompt glyph.
-     p.text(pos2(bar.left() + 8.0, bar.center().y), egui::Align2::LEFT_CENTER, ">_", crate::theme::mono(), t.text_dim);
-@@ -766,6 +772,9 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui, canvas: Rect) {
+-    // Prompt glyph.
+-    p.text(pos2(bar.left() + 8.0, bar.center().y), egui::Align2::LEFT_CENTER, ">_", crate::theme::mono(), t.text_dim);
+-    let mut x = bar.left() + 30.0;
++
++    #[cfg(not(target_arch = "wasm32"))]
++    let (mut x, font) = {
++        p.text(pos2(bar.left() + 8., bar.center().y), egui::Align2::LEFT_CENTER, ">_", crate::theme::mono(), t.text_dim);
++        (bar.left() + 30., crate::theme::body())
++    };
++    #[cfg(target_arch = "wasm32")]
++    let (mut x, font) = {
++        crate::workspace::terminal(&p, bar);
++        (bar.left() + 24., egui::FontId::proportional(14.))
++    };
+     let prompt = app.session.current_prompt();
+-    let font = crate::theme::body();
++    #[cfg(target_arch = "wasm32")]
++    let p = p.with_clip_rect(Rect::from_min_max(pos2(x, bar.top()), pos2(bar.right() - 30., bar.bottom())));
+     match &prompt {
+         Some(pr) => {
+             // The grip modes name themselves ("** STRETCH **…").
+@@ -758,7 +773,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui, canvas: Rect) {
+                     pos2(x, bar.center().y),
+                     egui::Align2::LEFT_CENTER,
+                     crate::tl!("Type a command"),
+-                    egui::FontId::proportional(12.5),
++                    if cfg!(target_arch = "wasm32") { font.clone() } else { egui::FontId::proportional(12.5) },
+                     t.text_faint,
+                 );
+             }
+@@ -766,6 +781,9 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui, canvas: Rect) {
      }
      let g = p.layout_no_wrap(app.cmd.buffer.clone(), font.clone(), t.text);
      let gw = g.size().x;
@@ -219,6 +501,44 @@ index 17e0df4..877b712 100644
      p.galley(pos2(x, bar.center().y - g.size().y / 2.0), g, t.text);
      let mut caret_x = x + gw;
      // The IME's composition text sits after the buffer (underlined) until it is committed.
+@@ -778,13 +796,18 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui, canvas: Rect) {
+     }
+     // Caret.
+     let blink = (ui.input(|i| i.time) * 2.0).floor() as i64 % 2 == 0;
+-    if blink {
++    if blink && (!cfg!(target_arch = "wasm32") || prompt.is_some() || !app.cmd.buffer.is_empty() || !app.cmd.preedit.is_empty()) {
+         p.line_segment([pos2(caret_x + 1.0, bar.top() + 5.0), pos2(caret_x + 1.0, bar.bottom() - 5.0)], Stroke::new(1.0, t.text));
+     }
+     // Where the IME's composition window follows: the whole command line and the caret in it.
+     let caret = Rect::from_min_size(pos2(caret_x + 1.0, bar.top() + 5.0), vec2(1.0, h - 10.0));
+     app.cmd.ime_rect = Some((bar, caret));
+     // History chevron.
++    #[cfg(target_arch = "wasm32")]
++    let p = ui.painter_at(Rect::from_min_max(canvas.min, pos2(bar.right(), canvas.bottom())));
++    #[cfg(target_arch = "wasm32")]
++    crate::workspace::history_glyph(ui, bar, app.cmd.expanded);
++    #[cfg(not(target_arch = "wasm32"))]
+     crate::icons::paint(
+         &p,
+         Rect::from_center_size(pos2(bar.right() - 14.0, bar.center().y), vec2(14.0, 14.0)),
+@@ -863,7 +886,16 @@ fn zones(app: &CadApp, canvas: Rect, bar: Rect) -> Zones {
+             all = all.union(Rect::from_min_size(pos2(bar.left(), bar.top() - 6.0 - 20.0 * k as f32 - above), vec2(bar.width(), 1.0)));
+         }
+     }
+-    Zones { lines, window, chevron: Rect::from_center_size(pos2(bar.right() - 14.0, bar.center().y), vec2(24.0, 22.0)), grip, all }
++    Zones {
++        lines,
++        window,
++        chevron: Rect::from_center_size(
++            pos2(bar.right() - 14.0, bar.center().y),
++            if cfg!(target_arch = "wasm32") { vec2(28., 28.) } else { vec2(24., 22.) },
++        ),
++        grip,
++        all,
++    }
+ }
+ 
+ /// The pointer on the command line: one widget under all of it keeps clicks, drags and the wheel
 diff --git a/crates/ui-egui/src/control.rs b/crates/ui-egui/src/control.rs
 index 9ec4d13..1544550 100644
 --- a/crates/ui-egui/src/control.rs
@@ -274,7 +594,7 @@ index 8fdfac2..31426c0 100644
                              && !c.id.contains(&f)
                              && !c.label.to_ascii_lowercase().contains(&f)
 diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
-index d3e5b24..63eb48f 100644
+index d3e5b24..3626966 100644
 --- a/crates/ui-egui/src/lib.rs
 +++ b/crates/ui-egui/src/lib.rs
 @@ -84,6 +84,8 @@ pub mod viewcube;
@@ -286,7 +606,7 @@ index d3e5b24..63eb48f 100644
  
  pub mod exchange;
  mod file_provider_app;
-@@ -1388,30 +1390,54 @@ impl CadApp {
+@@ -1388,30 +1390,59 @@ impl CadApp {
          self.sync_bars();
          control::begin_frame(ui.ctx());
          let t = theme::Tokens::get();
@@ -328,7 +648,12 @@ index d3e5b24..63eb48f 100644
 +            }
 +            let rect = ui.available_rect_before_wrap();
 +            if self.ui.show_command_line {
-+                egui::Panel::bottom("ws_command").exact_size(40.0).resizable(false).frame(egui::Frame::NONE.fill(t.chrome)).show(ui, |_| {});
++                egui::Panel::bottom("ws_command")
++                    .show_separator_line(false)
++                    .exact_size(40.0)
++                    .resizable(false)
++                    .frame(egui::Frame::NONE.fill(t.chrome))
++                    .show(ui, |_| {});
 +            }
 +            workspace::rail(self, ui);
 +            self.ui.show_command_line.then_some(rect)
@@ -404,7 +729,7 @@ index 6605d60..3edb48f 100644
                  tr.center(),
                  egui::Align2::CENTER_CENTER,
 diff --git a/crates/ui-egui/src/theme.rs b/crates/ui-egui/src/theme.rs
-index 1674f3b..3d47107 100644
+index 1674f3b..341d9d8 100644
 --- a/crates/ui-egui/src/theme.rs
 +++ b/crates/ui-egui/src/theme.rs
 @@ -219,7 +219,41 @@ impl Tokens {
@@ -418,9 +743,9 @@ index 1674f3b..3d47107 100644
 +            let dark = active() == Theme::Dark;
 +            let gray = |light, night| Color32::from_gray(if dark { night } else { light });
 +            let surface = gray(255, 10);
-+            let line = gray(231, 44);
-+            let ink = gray(15, 245);
-+            let muted = gray(105, 171);
++            let line = gray(242, 22);
++            let ink = gray(0, 255);
++            let muted = gray(115, 163);
 +            Tokens {
 +                chrome: surface,
 +                panel: surface,
@@ -431,8 +756,8 @@ index 1674f3b..3d47107 100644
 +                border: line,
 +                cmd_border: line,
 +                control: gray(246, 28),
-+                control_hover: gray(242, 38),
-+                list_row: gray(242, 38),
++                control_hover: gray(245, 23),
++                list_row: gray(245, 23),
 +                text: ink,
 +                text_dim: muted,
 +                text_faint: muted,
@@ -440,8 +765,8 @@ index 1674f3b..3d47107 100644
 +                icon_accent: ink,
 +                icon_point: ink,
 +                canvas: Color32::from_rgb(33, 40, 48),
-+                grid_minor: Color32::from_rgb(46, 55, 65),
-+                grid_major: Color32::from_rgb(57, 68, 79),
++                grid_minor: Color32::from_rgb(53, 64, 74),
++                grid_major: Color32::from_rgb(66, 78, 89),
 +                canvas_ink: Color32::from_rgb(217, 223, 230),
 +                ..base
 +            }
@@ -450,11 +775,55 @@ index 1674f3b..3d47107 100644
      }
  
      /// These tokens with `bg` as the model-space background: the grid, axes, crosshair and the
+@@ -430,6 +464,24 @@ fn language_fonts(language: &str) -> egui::FontDefinitions {
+     {
+         f.push("Hack".into());
+     }
++    // The web editor uses the same Geist faces as the host. Keep the original
++    // fallback chain for layout names, layer names and localized text. These
++    // do not participate in the drawing's own font table or exported output.
++    #[cfg(target_arch = "wasm32")]
++    {
++        for (name, data) in [
++            ("cad-ui", include_bytes!(concat!(env!("WS_CAD_ASSET_DIR"), "Geist-Regular.ttf")).as_slice()),
++            ("cad-medium", include_bytes!(concat!(env!("WS_CAD_ASSET_DIR"), "Geist-Medium.ttf")).as_slice()),
++            ("cad-mono", include_bytes!(concat!(env!("WS_CAD_ASSET_DIR"), "GeistMono-Regular.ttf")).as_slice()),
++        ] {
++            fonts.font_data.insert(name.into(), std::sync::Arc::new(egui::FontData::from_static(data)));
++        }
++        let mut medium = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
++        medium.insert(0, "cad-medium".into());
++        fonts.families.insert(FontFamily::Name("cad-medium".into()), medium);
++        fonts.families.entry(FontFamily::Proportional).or_default().insert(0, "cad-ui".into());
++        fonts.families.entry(FontFamily::Monospace).or_default().insert(0, "cad-mono".into());
++    }
+     fonts
+ }
+ 
 diff --git a/crates/ui-egui/src/viewcube.rs b/crates/ui-egui/src/viewcube.rs
-index 1bf6f4d..f51f955 100644
+index 1bf6f4d..8e4b35b 100644
 --- a/crates/ui-egui/src/viewcube.rs
 +++ b/crates/ui-egui/src/viewcube.rs
-@@ -277,7 +277,7 @@ pub fn ucs_icon(app: &mut CadApp, ui: &mut egui::Ui, canvas: Rect, place: &IconP
+@@ -155,7 +155,7 @@ fn paint_home(p: &egui::Painter, r: Rect, hot: bool) {
+ }
+ 
+ /// How long the UCS icon's arms are, in points.
+-pub const ARM: f32 = 60.0;
++pub const ARM: f32 = if cfg!(target_arch = "wasm32") { 40. } else { 60. };
+ /// How far past an arm's end its X or Y label reaches, in points.
+ const LABEL: f32 = 16.0;
+ /// How close to an arm a pointer counts as on the icon, in points.
+@@ -222,6 +222,9 @@ impl IconPlace {
+     /// The icon's arms out to their labels: the X arm and the Y arm, as screen segments.
+     pub fn arms(&self) -> [[Pos2; 2]; 2] {
+         let o = self.origin;
++        if cfg!(target_arch = "wasm32") {
++            return [[o, o + self.x * (ARM + 10.)], [o, o + self.y * (ARM + 10.)]];
++        }
+         [[o, o + self.x * (ARM + 20.0)], [o, o + self.y * (ARM + 22.0)]]
+     }
+ 
+@@ -277,7 +280,7 @@ pub fn ucs_icon(app: &mut CadApp, ui: &mut egui::Ui, canvas: Rect, place: &IconP
  
  /// The coordinate-system menu: World, the drawing's named UCSs (picking one makes it current,
  /// through the UCS command) and the icon switch.
@@ -465,69 +834,78 @@ index 1bf6f4d..f51f955 100644
      let mut action: Option<(&str, serde_json::Value)> = None;
 diff --git a/crates/ui-egui/src/workspace.rs b/crates/ui-egui/src/workspace.rs
 new file mode 100644
-index 0000000..c1ab807
+index 0000000..2a5c255
 --- /dev/null
 +++ b/crates/ui-egui/src/workspace.rs
-@@ -0,0 +1,607 @@
-+//! Work System hosts a single drawing. Keep all interaction in the same
-+//! egui context as the CAD canvas, including the narrow tools popup.
+@@ -0,0 +1,750 @@
++//! Work System hosts a single drawing. Keep the controls in the same egui
++//! context as the CAD canvas, including the narrow tools popup.
 +use crate::{
-+    CadApp,
-+    icons::{self, Icon},
++    CadApp, icons,
 +    menus::{self, Entry},
 +    palettes,
 +    theme::{self, Tokens},
 +};
-+use egui::{Align2, Rect, Response, Sense, Stroke, Ui, pos2, vec2};
++use egui::{Align2, Color32, FontId, Rect, Response, Sense, Stroke, Ui, pos2, vec2};
 +use serde_json::json;
 +
-+const DRAW: &[(&str, Icon, &str)] = &[
-+    ("line", Icon::Line, "Line"),
-+    ("pline", Icon::Polyline, "Polyline"),
-+    ("circle", Icon::Circle, "Circle"),
-+    ("rectang", Icon::Rectangle, "Rectangle"),
++mod glyphs;
++use glyphs::Glyph;
++
++const DRAW: &[(&str, Glyph, &str)] = &[
++    ("line", Glyph::Slash, "Line"),
++    ("pline", Glyph::Waypoints, "Polyline"),
++    ("circle", Glyph::Circle, "Circle"),
++    ("rectang", Glyph::RectangleHorizontal, "Rectangle"),
 +];
-+const MODIFY: &[(&str, Icon, &str)] = &[
-+    ("move", Icon::Move, "Move"),
-+    ("rotate", Icon::Rotate, "Rotate"),
-+    ("trim", Icon::Trim, "Trim"),
-+    ("offset", Icon::Offset, "Offset"),
-+    ("mirror", Icon::Mirror, "Mirror"),
-+    ("scale", Icon::Scale, "Scale object"),
++const MODIFY: &[(&str, Glyph, &str)] = &[
++    ("move", Glyph::Move, "Move"),
++    ("rotate", Glyph::RotateCw, "Rotate"),
++    ("trim", Glyph::Scissors, "Trim"),
++    ("offset", Glyph::Copy, "Offset"),
++    ("mirror", Glyph::FlipHorizontal2, "Mirror"),
++    ("scale", Glyph::Scaling, "Scale object"),
 +];
 +
-+fn button(ui: &mut Ui, r: Rect, label: &str, on: Option<bool>) -> Response {
-+    let t = Tokens::get();
++fn regular() -> FontId {
++    FontId::proportional(12.)
++}
++fn medium() -> FontId {
++    FontId::new(12., egui::FontFamily::Name("cad-medium".into()))
++}
++fn neutral(light: u8, dark: u8) -> Color32 {
++    Color32::from_gray(if theme::active() == egui::Theme::Dark { dark } else { light })
++}
++
++fn highlight(ui: &Ui, r: Rect, resp: &Response, active: bool, outlined: bool) {
++    if active || resp.hovered() || resp.has_focus() {
++        ui.painter().rect_filled(r, 8., Tokens::get().control_hover);
++    }
++    if resp.has_focus() || (active && outlined) {
++        let border = if resp.has_focus() { neutral(212, 64) } else { neutral(229, 64) };
++        ui.painter().rect_stroke(r, 8., Stroke::new(if resp.has_focus() { 2. } else { 1. }, border), egui::StrokeKind::Inside);
++    }
++}
++
++fn button(ui: &mut Ui, r: Rect, label: &str, on: Option<bool>, rail: bool) -> Response {
 +    let resp = ui.interact(r, ui.scope_id().with(label), Sense::click());
-+    if on == Some(true) || resp.hovered() || resp.has_focus() {
-+        ui.painter().rect_filled(r, 6.0, t.control_hover);
-+    }
-+    if resp.has_focus() || on == Some(true) {
-+        ui.painter().rect_stroke(r, 6.0, Stroke::new(1.0, if resp.has_focus() { t.accent } else { t.border }), egui::StrokeKind::Inside);
-+    }
++    highlight(ui, r, &resp, on == Some(true), rail);
 +    icons::describe_control(ui, &resp, label, on, false);
 +    resp.on_hover_text(label)
 +}
 +
-+fn row(ui: &mut Ui, height: f32) -> Rect {
-+    ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover()).0
++fn row(ui: &mut Ui) -> Rect {
++    ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::hover()).0
 +}
 +
-+fn pair(app: &mut CadApp, ui: &mut Ui, items: &[(&str, Icon, &str)]) {
-+    let r = row(ui, 28.0);
-+    let cell = (r.width() - 4.0) / 2.0;
++fn pair(app: &mut CadApp, ui: &mut Ui, items: &[(&str, Glyph, &str)]) {
++    let r = row(ui);
++    let cell = (r.width() - 4.) / 2.;
 +    for (i, &(id, icon, label)) in items.iter().enumerate() {
-+        let br = Rect::from_min_size(r.min + vec2(i as f32 * (cell + 4.0), 0.), vec2(cell, 28.));
++        let br = Rect::from_min_size(r.min + vec2(i as f32 * (cell + 4.), 0.), vec2(cell, 28.));
 +        let active = app.session.running.as_ref().map(|s| s.id.as_str());
-+        let resp = button(ui, br, label, Some(if id == "select" { active.is_none() } else { active == Some(id) }));
-+        let c = br.center();
-+        if id == "select" {
-+            let t = Tokens::get();
-+            ui.painter().add(egui::Shape::convex_polygon(vec![c + vec2(-6., -6.), c + vec2(6., -1.), c + vec2(-1., 6.)], t.text, Stroke::NONE));
-+            ui.painter().line_segment([c, c + vec2(5., 5.)], Stroke::new(2., t.text));
-+        } else {
-+            icons::paint(ui.painter(), Rect::from_center_size(c, vec2(17., 17.)), icon, false);
-+        }
++        let resp = button(ui, br, label, Some(if id == "select" { active.is_none() } else { active == Some(id) }), true);
++        icon.paint(ui.painter(), br.center(), Tokens::get().text);
 +        if resp.clicked() {
 +            if id == "select" {
 +                crate::cmdline::escape(app);
@@ -541,17 +919,18 @@ index 0000000..c1ab807
 +    }
 +}
 +
-+fn category(app: &mut CadApp, ui: &mut Ui, name: &str, icon: Option<Icon>) {
-+    let r = row(ui, 28.);
-+    let resp = button(ui, r, name, None);
++fn category(app: &mut CadApp, ui: &mut Ui, name: &str, icon: Option<Glyph>, narrow: bool) {
++    let r = row(ui);
++    let resp = button(ui, r, name, None, true);
 +    let t = Tokens::get();
-+    let mut x = r.left() + 3.;
-+    if let Some(icon) = icon.filter(|_| r.width() > 88.) {
-+        icons::paint(ui.painter(), Rect::from_center_size(pos2(x + 8., r.center().y), vec2(16., 16.)), icon, false);
++    let pad = if narrow { 2. } else { 4. };
++    let mut x = r.left() + pad;
++    if let Some(glyph) = icon.filter(|_| !narrow) {
++        glyph.paint(ui.painter(), pos2(x + 8., r.center().y), t.text);
 +        x += 22.;
 +    }
-+    ui.painter().text(pos2(x, r.center().y), Align2::LEFT_CENTER, name, theme::small(), t.text);
-+    icons::paint(ui.painter(), Rect::from_center_size(pos2(r.right() - 8., r.center().y), vec2(11., 11.)), Icon::ChevronDown, false);
++    ui.painter().text(pos2(x, r.center().y), Align2::LEFT_CENTER, name, medium(), t.text);
++    Glyph::ChevronDown.small(ui.painter(), pos2(r.right() - pad - 6., r.center().y), t.text_dim);
 +    if resp.clicked() {
 +        if compact(ui) {
 +            ui.close();
@@ -560,26 +939,42 @@ index 0000000..c1ab807
 +    }
 +}
 +
-+fn tools(app: &mut CadApp, ui: &mut Ui) {
++fn rule(ui: &mut Ui, gap: f32) {
++    ui.add_space(gap);
++    let r = ui.allocate_exact_size(vec2(ui.available_width(), 1.), Sense::hover()).0;
++    ui.painter().rect_filled(r, 0., Tokens::get().border);
++    ui.add_space(gap);
++}
++
++fn tools(app: &mut CadApp, ui: &mut Ui, narrow: bool) {
 +    let short = ui.ctx().content_rect().height() <= 548.;
-+    let gap = if short { 4. } else { 8. };
-+    ui.spacing_mut().item_spacing = vec2(0., if short { 0. } else { 4. });
-+    let pad: i8 = if ui.available_width() < 100. { 4 } else { 8 };
-+    egui::Frame::NONE.inner_margin(pad).show(ui, |ui| {
++    let pad = if narrow { 4 } else { 8 };
++    let gap = if short { 4 } else { 8 };
++    let rows = if short { 0. } else { 4. };
++    ui.spacing_mut().item_spacing = vec2(0., 0.);
++    egui::Frame::NONE.inner_margin(egui::Margin::symmetric(pad, gap)).show(ui, |ui| {
 +        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-+            pair(app, ui, &[("select", Icon::Point, "Select"), ("pan", Icon::Pan, "Pan")]);
++            pair(app, ui, &[("select", Glyph::MousePointer2, "Select"), ("pan", Glyph::Hand, "Pan")]);
 +            for (name, items) in [("Draw", DRAW), ("Modify", MODIFY)] {
-+                ui.add_space(gap / 2.);
-+                ui.separator();
-+                category(app, ui, name, None);
-+                for chunk in items.chunks(2) {
++                rule(ui, f32::from(gap));
++                category(app, ui, name, None, narrow);
++                for (index, chunk) in items.chunks(2).enumerate() {
++                    if index > 0 {
++                        ui.add_space(rows);
++                    }
 +                    pair(app, ui, chunk);
 +                }
 +            }
-+            ui.add_space(gap / 2.);
-+            ui.separator();
-+            for (label, icon) in [("Hatch", Icon::Hatch), ("Block", Icon::Blocks), ("Text", Icon::Text), ("Dimension", Icon::DimLinear)] {
-+                category(app, ui, label, Some(icon));
++            rule(ui, f32::from(gap));
++            for (index, (name, icon)) in
++                [("Hatch", Glyph::SquareSlash), ("Block", Glyph::Blocks), ("Text", Glyph::Type), ("Dimension", Glyph::RulerDimensionLine)]
++                    .into_iter()
++                    .enumerate()
++            {
++                if index > 0 {
++                    ui.add_space(rows);
++                }
++                category(app, ui, name, Some(icon), narrow);
 +            }
 +        });
 +    });
@@ -588,13 +983,17 @@ index 0000000..c1ab807
 +fn compact(ui: &Ui) -> bool {
 +    ui.ctx().content_rect().width() <= 520.
 +}
-+
 +pub fn rail(app: &mut CadApp, ui: &mut Ui) {
 +    if compact(ui) || app.ui.show_toolsets {
 +        return;
 +    }
-+    let width = if ui.ctx().content_rect().width() <= 790. { 88. } else { 128. };
-+    egui::Panel::left("ws_rail").exact_size(width).resizable(false).frame(egui::Frame::NONE.fill(Tokens::get().chrome)).show(ui, |ui| tools(app, ui));
++    let narrow = ui.ctx().content_rect().width() <= 790.;
++    egui::Panel::left("ws_rail")
++        .exact_size(if narrow { 88. } else { 128. })
++        .resizable(false)
++        .show_separator_line(false)
++        .frame(egui::Frame::NONE.fill(Tokens::get().chrome))
++        .show(ui, |ui| tools(app, ui, narrow));
 +}
 +
 +// The entire native menu registry remains reachable here, with current
@@ -716,61 +1115,125 @@ index 0000000..c1ab807
 +    }
 +}
 +
-+fn canvas_button(ui: &mut Ui, r: Rect, key: &str, label: &str, arrow: bool) -> Response {
++fn text_width(ui: &Ui, label: &str, font: FontId) -> f32 {
++    ui.painter().layout_no_wrap(label.to_owned(), font, Color32::WHITE).size().x
++}
++
++fn canvas_button(ui: &mut Ui, r: Rect, key: &str, label: &str, glyph: Option<Glyph>, arrow: bool) -> Response {
 +    let t = Tokens::get();
 +    let resp = ui.interact(r, ui.scope_id().with(key), Sense::click());
 +    let p = ui.painter_at(r);
 +    let ink = t.canvas_ink;
-+    let fill = if resp.hovered() || resp.has_focus() { t.grid_major } else { t.canvas };
-+    p.rect_filled(r, 5., fill);
-+    p.text(r.center() - vec2(if arrow { 6. } else { 0. }, 0.), Align2::CENTER_CENTER, label, theme::small(), ink);
++    if resp.hovered() || resp.has_focus() {
++        p.rect_filled(r, 8., Color32::from_rgb(53, 64, 74));
++    }
++    if resp.has_focus() {
++        p.rect_stroke(r, 8., Stroke::new(2., ink), egui::StrokeKind::Inside);
++    }
++    let y = r.center().y;
++    let gap = if key == "Coordinate system" && ui.ctx().content_rect().width() <= 440. { 2. } else { 4. };
++    let font = if matches!(glyph, Some(Glyph::Scan)) { medium() } else { regular() };
++    let side = 16. + if label.is_empty() { 0. } else { gap };
++    let icons = side * (u8::from(arrow) + u8::from(glyph.is_some())) as f32;
++    let width = text_width(ui, label, font.clone()).min((r.width() - icons).max(0.));
++    let mut x = r.center().x - (width + icons) * 0.5;
++    let dim = ink.gamma_multiply(0.75);
++    if let Some(icon) = glyph {
++        icon.paint(&p, pos2(x + 8., y), dim);
++        x += side;
++    }
++    if width > 0. {
++        let area = Rect::from_min_size(pos2(x, r.top()), vec2(width, r.height()));
++        p.with_clip_rect(area).text(pos2(x, y), Align2::LEFT_CENTER, label, font, ink);
++        x += width;
++    }
 +    if arrow {
-+        let c = pos2(r.right() - 8., r.center().y);
-+        p.line(vec![c + vec2(-3., -1.), c + vec2(0., 2.), c + vec2(3., -1.)], Stroke::new(1.2, ink));
++        Glyph::ChevronDown.paint(&p, pos2(x + gap + 8., y), dim);
 +    }
 +    icons::describe_control(ui, &resp, key, None, false);
-+    resp.on_hover_text(key)
++    resp.on_hover_text(if arrow { format!("{key}: {label}") } else { key.to_owned() })
++}
++
++fn palette(app: &mut CadApp, ui: &mut Ui, r: Rect) {
++    let t = Tokens::get();
++    let tr = Rect::from_min_size(r.min + vec2(8., 8.), vec2(86., 28.));
++    let resp = ui.interact(tr, ui.scope_id().with("ws_tool_palette"), Sense::click());
++    icons::describe_control(ui, &resp, "Drafting tools", None, false);
++    let popup = egui::Popup::from_toggle_button_response(&resp);
++    let open = popup.is_open();
++    let p = ui.painter();
++    p.rect_filled(tr, 8., if open || resp.hovered() { t.control_hover } else { t.chrome });
++    p.rect_stroke(tr, 8., Stroke::new(1., neutral(229, 64)), egui::StrokeKind::Outside);
++    if resp.has_focus() {
++        p.rect_stroke(tr.expand(2.), 10., Stroke::new(2., t.canvas_ink), egui::StrokeKind::Outside);
++    }
++    let at = tr.left_center();
++    Glyph::MousePointer2.paint(p, at + vec2(16., 0.), t.text);
++    p.text(at + vec2(30., 0.), Align2::LEFT_CENTER, "Tools", medium(), t.text);
++    (if open { Glyph::ChevronUp } else { Glyph::ChevronDown }).small(p, at + vec2(72., 0.), t.text);
++    popup
++        .gap(8.)
++        .width(128.)
++        .frame(egui::Frame::NONE.fill(t.chrome).corner_radius(10.).stroke(Stroke::new(1., t.border)).shadow(egui::Shadow {
++            offset: [0, 1],
++            blur: 3,
++            spread: 0,
++            color: t.text.gamma_multiply(0.1),
++        }))
++        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
++        .show(|ui| {
++            ui.set_width(128.);
++            ui.set_max_height((ui.ctx().content_rect().height() - 184.).max(64.));
++            tools(app, ui, false);
++        });
 +}
 +
 +pub fn viewport(app: &mut CadApp, ui: &mut Ui, r: Rect, ucs: &str) {
 +    if r.width() < 190. || r.height() < 110. {
 +        return;
 +    }
-+    let t = Tokens::get();
-+    let small = compact(ui);
-+    let mut left = r.left() + if small { 8. } else { 12. };
-+    let top = r.top() + if small { 8. } else { 12. };
-+    if small && !app.ui.show_toolsets {
-+        let tr = Rect::from_min_size(pos2(left, top), vec2(82., 28.));
-+        ui.painter().rect_filled(tr, 6., t.chrome);
-+        let resp = button(ui, tr, "Drafting tools", None);
-+        ui.painter().text(tr.center() - vec2(5., 0.), Align2::CENTER_CENTER, "Tools", theme::small(), t.text);
-+        icons::paint(ui.painter(), Rect::from_center_size(tr.center() + vec2(25., 0.), vec2(12., 12.)), Icon::ChevronDown, false);
-+        egui::Popup::from_toggle_button_response(&resp).width(128.).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-+            ui.set_max_height((r.height() - 56.).max(64.));
-+            tools(app, ui);
-+        });
-+        left += 89.;
++    let width = ui.ctx().content_rect().width();
++    let pad = if width <= 600. { 4. } else { 8. };
++    let gap = if width <= 385. || (width > 520. && width <= 600.) { 0. } else { 4. };
++    let edge = if width <= 385. {
++        4.
++    } else if width <= 520. {
++        8.
++    } else if width <= 600. {
++        4.
++    } else if width <= 790. {
++        8.
++    } else {
++        12.
++    };
++    let mut left = r.left() + edge;
++    let top = r.top() + if compact(ui) { 8. } else { 12. };
++    if compact(ui) && !app.ui.show_toolsets {
++        palette(app, ui, r);
++        left = r.left() + if width <= 385. { 96. } else { 104. };
 +    }
-+    // 0.22.1 is a plan-view renderer. Expose its real view operations
-+    // and display switches, without offering unsupported 3D projections.
-+    let view = canvas_button(ui, Rect::from_min_size(pos2(left, top), vec2(48., 28.)), "View direction", "Top", true);
-+    if view.clicked() {
++    // Top and wireframe are the plan renderer's only projection and style.
++    let right = r.right() - if app.ui.show_viewcube { 128. } else { edge };
++    let mut menu = |ui: &mut Ui, title: &str, label: &str, required: bool| {
++        let w = text_width(ui, label, regular()) + 2. * pad + 20.;
++        if !required && left + w + gap + 48. > right {
++            return None;
++        }
++        let rect = Rect::from_min_size(pos2(left, top), vec2(w, 28.));
++        left += w + gap;
++        Some(canvas_button(ui, rect, title, label, None, true))
++    };
++    if menu(ui, "View direction", "Top", true).is_some_and(|resp| resp.clicked()) {
 +        app.ui.dialog = Some("ws:View".into());
 +    }
-+    left += 50.;
-+    if r.right() - left > 190. {
-+        let style = canvas_button(ui, Rect::from_min_size(pos2(left, top), vec2(110., 28.)), "Display settings", "2D wireframe", true);
-+        egui::Popup::from_toggle_button_response(&style).show(|ui| {
-+            switches(app, ui);
-+        });
-+        left += 112.;
++    if let Some(style) = menu(ui, "Visual style", "2D wireframe", false) {
++        egui::Popup::from_toggle_button_response(&style).show(|ui| switches(app, ui));
 +    }
-+    let right = r.right() - if app.ui.show_viewcube { 128. } else { 8. };
-+    if right - left > 44. {
++    if right - left >= 32. {
 +        let current = app.session.doc().map(|d| d.header.str("CLAYER", "0")).unwrap_or_default();
-+        let w = (ui.painter().layout_no_wrap(current.clone(), theme::small(), t.canvas_ink).size().x + 28.).clamp(54., 166.).min(right - left);
-+        let layer = canvas_button(ui, Rect::from_min_size(pos2(right - w, top), vec2(w, 28.)), "Current layer", &current, true);
++        let icon = (width > 385. && right - left >= 52.).then_some(Glyph::Layers);
++        let w = (text_width(ui, &current, regular()) + 2. * pad + if icon.is_some() { 40. } else { 20. }).min(right - left);
++        let layer = canvas_button(ui, Rect::from_min_size(pos2(right - w, top), vec2(w, 28.)), "Current layer", &current, icon, true);
 +        egui::Popup::from_toggle_button_response(&layer).width(190.).show(|ui| {
 +            let mut select = None;
 +            egui::ScrollArea::vertical().max_height(280.).show(ui, |ui| {
@@ -796,39 +1259,36 @@ index 0000000..c1ab807
 +        });
 +    }
 +
-+    let y = r.bottom() - if small { 24. } else { 29. };
-+    let wide = r.width() > 385.;
-+    let zoom_width = if wide { 224. } else { 138. };
-+    let mut x = r.right() - zoom_width - 10.;
-+    if x - r.left() > 138. && !app.ui.show_viewcube {
-+        let uc = canvas_button(
-+            ui,
-+            Rect::from_min_size(pos2(r.left() + 75., y - 14.), vec2((x - r.left() - 80.).min(94.), 28.)),
-+            "Coordinate system",
-+            ucs,
-+            true,
-+        );
++    let t = Tokens::get();
++    let wide = width > 385. && r.width() > 385.;
++    let inset = if width <= 600. { 8. } else { 12. };
++    let dock_width = if wide { 234. } else { 154. };
++    let y = r.bottom() - inset - 17.;
++    let mut x = r.right() - inset - dock_width;
++    let left = r.left() + if width <= 600. { 68. } else { 80. };
++    if x - left >= 28. && !app.ui.show_viewcube {
++        let w = (text_width(ui, ucs, regular()) + if width <= 440. { 26. } else { 36. }).min(x - left);
++        let rect = Rect::from_min_size(pos2(left, r.bottom() - 36.), vec2(w, 28.));
++        let uc = canvas_button(ui, rect, "Coordinate system", ucs, None, true);
 +        crate::viewcube::ucs_menu(app, egui::Popup::from_toggle_button_response(&uc));
 +    }
-+    let group = Rect::from_min_size(pos2(x, y - 17.), vec2(zoom_width, 34.));
-+    ui.painter().rect_filled(group, 8., t.canvas);
-+    ui.painter().rect_stroke(group, 8., Stroke::new(1., t.canvas_ink.gamma_multiply(0.45)), egui::StrokeKind::Inside);
++    let group = Rect::from_min_size(pos2(x, y - 17.), vec2(dock_width, 34.));
++    let border = Color32::from_rgba_unmultiplied(245, 247, 250, 51);
++    ui.painter().rect_filled(group, 10., t.canvas);
++    ui.painter().rect_stroke(group, 10., Stroke::new(1., border), egui::StrokeKind::Inside);
 +    x += 3.;
-+    for (id, label, tip, w) in [
-+        ("zoom.out", "−", "Zoom out", 28.),
-+        ("zoom.extents", "Fit", "Fit drawing to view", 46.),
-+        ("zoom.in", "+", "Zoom in", 28.),
-+        ("zoom.window", if wide { "Zoom window" } else { "" }, "Zoom to a window", zoom_width - 110.),
++    for (id, icon, label, tip, w) in [
++        ("zoom.out", Glyph::Minus, "", "Zoom out", 28.),
++        ("zoom.extents", Glyph::Scan, "Fit", "Fit drawing to view", 51.),
++        ("zoom.in", Glyph::Plus, "", "Zoom in", 28.),
++        ("zoom.window", Glyph::SquareDashedSearch, if wide { "Zoom window" } else { "" }, "Zoom to a window", if wide { 112. } else { 32. }),
 +    ] {
-+        let br = Rect::from_min_size(pos2(x, y - 14.), vec2(w, 28.));
-+        let resp = canvas_button(ui, br, tip, label, false);
 +        if id == "zoom.window" {
-+            ui.painter().vline(x - 1., y - 8. ..=y + 8., Stroke::new(1., t.grid_major));
-+            if !wide {
-+                ui.painter().rect_stroke(br.shrink(7.), 1., Stroke::new(1., t.canvas_ink), egui::StrokeKind::Inside);
-+            }
++            ui.painter().rect_filled(Rect::from_min_size(pos2(x + 4., y - 8.), vec2(1., 16.)), 0., border);
++            x += 9.;
 +        }
-+        if resp.clicked() {
++        let br = Rect::from_min_size(pos2(x, y - 14.), vec2(w, 28.));
++        if canvas_button(ui, br, tip, label, Some(icon), false).clicked() {
 +            if id == "zoom.window" {
 +                menus::activate(app, id);
 +            } else {
@@ -866,76 +1326,108 @@ index 0000000..c1ab807
 +    }
 +}
 +
++fn divider(ui: &Ui, x: f32, y: f32) {
++    ui.painter().rect_filled(Rect::from_min_size(pos2(x, y - 8.), vec2(1., 16.)), 0., Tokens::get().border);
++}
++
++fn bar_border(ui: &Ui, r: Rect) {
++    ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(r.width(), 1.)), 0., Tokens::get().border);
++}
++
++pub fn scale_button(ui: &mut Ui, right: f32, y: f32, label: &str) -> (Rect, Response) {
++    let small = ui.ctx().content_rect().width() <= 440.;
++    let pad = if small { 4. } else { 8. };
++    let gap = if small { 2. } else { 4. };
++    let w = text_width(ui, label, regular()).min(88.) + 2. * pad + gap + 16.;
++    let r = Rect::from_min_size(pos2(right - w, y - 14.), vec2(w, 28.));
++    let response = button(ui, r, "Annotation scale", None, false);
++    let t = Tokens::get();
++    let ink = if response.hovered() { t.text } else { t.text_dim };
++    let p = ui.painter();
++    p.with_clip_rect(Rect::from_min_max(r.min, pos2(right - pad - 16. - gap, r.bottom()))).text(
++        pos2(r.left() + pad, y),
++        Align2::LEFT_CENTER,
++        label,
++        regular(),
++        ink,
++    );
++    Glyph::ChevronDown.paint(p, pos2(right - pad - 8., y), ink);
++    (r, response)
++}
++
 +pub fn footer(app: &mut CadApp, ui: &mut Ui) {
 +    let t = Tokens::get();
-+    egui::Panel::bottom("ws_spaces").exact_size(36.).resizable(false).frame(egui::Frame::NONE.fill(t.chrome)).show(ui, |ui| {
-+        let r = ui.max_rect();
-+        let p = ui.painter().clone();
-+        p.hline(r.x_range(), r.top(), Stroke::new(1., t.border));
-+        let y = r.center().y;
-+        let mut x = r.right() - 5.;
-+        let s = app.session.settings.clone();
-+        let os = s.osmode & cadcraft_engine::snap::mode::OFF == 0 && s.osmode != 0;
-+        let wide = r.width() > 600.;
-+        let snap_label = if r.width() > 460. {
-+            "Object snap"
-+        } else if r.width() > 395. {
-+            "Snap"
-+        } else {
-+            ""
-+        };
-+        let snap_width = if snap_label.is_empty() {
-+            28.
-+        } else if snap_label == "Snap" {
-+            62.
-+        } else {
-+            103.
-+        };
-+        for (cmd, icon, tip, active, w) in [
-+            ("ui.dialog.dsettings", Icon::Gear, "Drafting settings", None, 28.),
-+            ("more", Icon::ChevronDown, "Object snap settings", None, 24.),
-+            ("osnap", Icon::Osnap, "Object snap (F3)", Some(os), snap_width),
-+            ("ortho", Icon::Ortho, "Ortho (F8)", Some(s.orthomode), 28.),
-+            ("snap", Icon::Snap, "Snap mode (F9)", Some(s.snapmode), 28.),
-+            ("grid", Icon::Grid, "Grid display (F7)", Some(s.gridmode), 28.),
-+        ] {
-+            if !wide && matches!(cmd, "ortho" | "snap" | "grid") {
-+                continue;
-+            }
-+            x -= w;
-+            let br = Rect::from_min_size(pos2(x, y - 14.), vec2(w, 28.));
-+            let resp = button(ui, br, tip, active);
-+            icons::paint(&p, Rect::from_center_size(pos2(x + 14., y), vec2(16., 16.)), icon, false);
-+            if cmd == "osnap" && !snap_label.is_empty() {
-+                p.text(pos2(x + 26., y), Align2::LEFT_CENTER, snap_label, theme::small(), t.text);
-+            }
-+            if cmd == "more" {
-+                egui::Popup::from_toggle_button_response(&resp).show(|ui| switches(app, ui));
-+            } else if resp.clicked() {
-+                if cmd.starts_with("ui.") {
-+                    app.start(cmd);
-+                } else {
-+                    menus::run_transparent(app, cmd);
++    egui::Panel::bottom("ws_spaces").exact_size(36.).resizable(false).show_separator_line(false).frame(egui::Frame::NONE.fill(t.chrome)).show(
++        ui,
++        |ui| {
++            let r = ui.max_rect();
++            bar_border(ui, r);
++            let p = ui.painter().clone();
++            let y = r.center().y + 0.5;
++            let gap = if r.width() <= 440. { 0. } else { 2. };
++            let mut x = r.right() - if r.width() <= 440. { 4. } else { 8. };
++            let s = &app.session.settings;
++            let os = s.osmode & cadcraft_engine::snap::mode::OFF == 0 && s.osmode != 0;
++            let wide = r.width() > 600.;
++            let (snap_label, snap_width) = if r.width() > 460. {
++                ("Object snap", 104.)
++            } else if r.width() > 395. {
++                ("Snap", 66.)
++            } else {
++                ("", 28.)
++            };
++            for (cmd, icon, tip, active, w) in [
++                ("ui.dialog.dsettings", Glyph::Settings2, "Drafting settings", None, 28.),
++                ("more", Glyph::ChevronDown, "Object snap settings", None, 28.),
++                ("osnap", Glyph::Magnet, "Object snap (F3)", Some(os), snap_width),
++                ("ortho", Glyph::Axis3D, "Ortho mode (F8)", Some(s.orthomode), 28.),
++                ("snap", Glyph::Grid2X2, "Snap mode (F9)", Some(s.snapmode), 28.),
++                ("grid", Glyph::Grid3X3, "Grid display (F7)", Some(s.gridmode), 28.),
++            ] {
++                if !wide && matches!(cmd, "ortho" | "snap" | "grid") {
++                    continue;
 +                }
++                x -= w;
++                let br = Rect::from_min_size(pos2(x, y - 14.), vec2(w, 28.));
++                let response = button(ui, br, tip, active, false);
++                let ink = if active == Some(true) || response.hovered() || response.has_focus() { t.text } else { t.text_dim };
++                let with_text = cmd == "osnap" && !snap_label.is_empty();
++                icon.paint(&p, pos2(x + if with_text { 16. } else { 14. }, y), ink);
++                if with_text {
++                    p.text(pos2(x + 30., y), Align2::LEFT_CENTER, snap_label, regular(), ink);
++                }
++                if cmd == "more" {
++                    egui::Popup::from_toggle_button_response(&response).show(|ui| switches(app, ui));
++                } else if response.clicked() {
++                    if cmd.starts_with("ui.") {
++                        app.start(cmd);
++                    } else {
++                        menus::run_transparent(app, cmd);
++                    }
++                }
++                x -= gap;
 +            }
-+            x -= 2.;
-+        }
-+        if matches!(app.session.layout_space(), cadcraft_doc::Space::Paper(_)) {
-+            let model = app.session.state().is_ok_and(|s| s.mspace.is_some());
-+            x -= 60.;
-+            let br = Rect::from_min_size(pos2(x, y - 14.), vec2(58., 28.));
-+            let resp = button(ui, br, "Switch viewport or paper space", None);
-+            p.text(br.center(), Align2::CENTER_CENTER, if model { "Model" } else { "Paper" }, theme::small(), t.text);
-+            if resp.clicked() {
-+                let _ = app.run(if model { "pspace" } else { "mspace" }, json!({}));
-+                app.canvas.list = None;
++            if wide {
++                divider(ui, x - 7., y);
++                x -= 13. + gap;
 +            }
-+            x = crate::vpscale::status(app, ui, x, y);
-+        } else {
-+            x = crate::chrome::annoscale::status(app, ui, x - 6., y);
-+        }
-+        spaces(app, ui, r, x);
-+    });
++            if matches!(app.session.layout_space(), cadcraft_doc::Space::Paper(_)) {
++                let model = app.session.state().is_ok_and(|s| s.mspace.is_some());
++                x -= 58. + gap;
++                let br = Rect::from_min_size(pos2(x, y - 14.), vec2(58., 28.));
++                let resp = button(ui, br, "Switch viewport or paper space", None, false);
++                p.text(br.center(), Align2::CENTER_CENTER, if model { "Model" } else { "Paper" }, regular(), t.text);
++                if resp.clicked() {
++                    let _ = app.run(if model { "pspace" } else { "mspace" }, json!({}));
++                    app.canvas.list = None;
++                }
++                x = crate::vpscale::status(app, ui, x, y);
++            } else {
++                x = crate::chrome::annoscale::status(app, ui, x, y);
++            }
++            spaces(app, ui, r, x);
++        },
++    );
 +}
 +
 +fn spaces(app: &mut CadApp, ui: &mut Ui, r: Rect, right: f32) {
@@ -950,42 +1442,42 @@ index 0000000..c1ab807
 +    layouts.sort_by_key(|l| l.tab_order);
 +    tabs.extend(layouts.iter().map(|l| l.name.clone()));
 +    let p = ui.painter().clone();
-+    let mut x = r.left() + 5.;
++    let small = r.width() <= 440.;
++    let mut x = r.left() + if small { 4. } else { 8. };
++    let y = r.center().y + 0.5;
++    let gap = if small { 0. } else { 2. };
++    let pad = if r.width() <= 600. { 6. } else { 8. };
 +    let mut switch = None;
-+    let mut widths = Vec::new();
-+    for n in &tabs {
-+        widths.push(p.layout_no_wrap(n.clone(), theme::small(), t.text).size().x.min(124.) + 14.);
-+    }
 +    let active = tabs.iter().position(|n| *n == current);
++    let face = |i| if Some(i) == active { medium() } else { regular() };
++    let widths = tabs.iter().enumerate().map(|(i, n)| text_width(ui, n, face(i)).min(124.) + 2. * pad + gap).collect::<Vec<_>>();
 +    let room = (right - x - 28.).max(0.);
 +    let overflow = widths.iter().sum::<f32>() > room;
-+    let visible = crate::chrome::visible_tabs(&widths, active, if overflow { room - 26. } else { room });
++    let visible = crate::chrome::visible_tabs(&widths, active, if overflow { room - 28. - gap } else { room });
 +    for i in visible {
 +        let name = &tabs[i];
-+        let w = widths[i].min((right - x - if overflow { 54. } else { 28. }).max(0.));
++        let w = (widths[i] - gap).min(right - x - 28. - gap - if overflow { 28. + gap } else { 0. });
 +        if w < 24. {
 +            break;
 +        }
-+        let br = Rect::from_min_size(pos2(x, r.top() + 1.), vec2(w, 34.));
++        let br = Rect::from_min_size(pos2(x, y - 14.), vec2(w, 28.));
 +        let resp = ui.interact(br, ui.scope_id().with(("space", i)), Sense::click());
 +        let selected = active == Some(i);
++        highlight(ui, br, &resp, selected, false);
 +        let color = if selected || resp.hovered() || resp.has_focus() { t.text } else { t.text_dim };
-+        p.with_clip_rect(br.shrink2(vec2(3., 0.))).text(br.center(), Align2::CENTER_CENTER, name, theme::small(), color);
-+        if selected || resp.has_focus() {
-+            p.hline(br.x_range().shrink(4.), br.bottom(), Stroke::new(2., if selected { color } else { t.accent }));
-+        }
++        p.with_clip_rect(br.shrink2(vec2(3., 0.))).text(br.center(), Align2::CENTER_CENTER, name, face(i), color);
 +        icons::describe_control(ui, &resp, name, Some(selected), true);
 +        if resp.clicked() {
 +            switch = Some(name.clone());
 +        }
 +        crate::shortcut_menus::attach(app, &resp, |app| crate::shortcut_menus::layout_tab_entries(app, name));
 +        resp.on_hover_text(name);
-+        x += w;
++        x += w + gap;
 +    }
 +    if overflow {
-+        let br = Rect::from_min_size(pos2(x, r.top() + 4.), vec2(24., 28.));
-+        let resp = button(ui, br, "Layout list", None);
-+        icons::paint(&p, br.shrink(5.), Icon::ChevronDown, false);
++        let br = Rect::from_min_size(pos2(x, y - 14.), vec2(28., 28.));
++        let resp = button(ui, br, "Layout list", None, false);
++        Glyph::ChevronDown.paint(&p, br.center(), t.text_dim);
 +        egui::Popup::from_toggle_button_response(&resp).width(190.).show(|ui| {
 +            egui::ScrollArea::vertical().max_height(300.).show(ui, |ui| {
 +                for name in &tabs {
@@ -996,11 +1488,12 @@ index 0000000..c1ab807
 +                }
 +            });
 +        });
-+        x += 25.;
++
++        x += 28. + gap;
 +    }
-+    let br = Rect::from_min_size(pos2(x, r.top() + 4.), vec2(28., 28.));
-+    let resp = button(ui, br, "New layout", None);
-+    icons::paint(&p, br.shrink(6.), Icon::Plus, false);
++    let br = Rect::from_min_size(pos2(x, y - 14.), vec2(28., 28.));
++    let resp = button(ui, br, "New layout", None, false);
++    Glyph::Plus.paint(&p, br.center(), if resp.hovered() { t.text } else { t.text_dim });
 +    if resp.clicked()
 +        && let Ok(v) = app.run("layout.new", json!({}))
 +        && let Some(name) = v["name"].as_str()
@@ -1012,19 +1505,33 @@ index 0000000..c1ab807
 +    }
 +}
 +
++pub fn terminal(p: &egui::Painter, bar: Rect) {
++    Glyph::Terminal.paint(p, bar.left_center() + vec2(8., 0.), Tokens::get().text);
++}
++
++pub fn history_glyph(ui: &Ui, bar: Rect, expanded: bool) {
++    let t = Tokens::get();
++    let rect = Rect::from_center_size(bar.right_center() - vec2(14., 0.), vec2(28., 28.));
++    let hovered = ui.rect_contains_pointer(rect);
++    if hovered {
++        ui.painter().rect_filled(rect, 8., t.control_hover);
++    }
++    (if expanded { Glyph::ChevronDown } else { Glyph::ChevronUp }).paint(ui.painter(), rect.center(), if hovered { t.text } else { t.text_dim });
++}
++
 +/// Use the original prompt, history, completion, IME and keyboard handler.
 +/// Readouts are in the current drawing units and coordinate system.
 +pub fn command_bar(app: &CadApp, ui: &mut Ui, r: Rect) -> Rect {
 +    let t = Tokens::get();
-+    let y = r.bottom() - 20.;
-+    let mut right = r.right() - 8.;
++    let y = r.bottom() - 19.5;
++    let mut right = r.right() - if r.width() <= 600. { 8. } else { 16. };
 +    let p = ui.painter();
-+    p.hline(r.x_range(), r.bottom() - 40., Stroke::new(1., t.border));
++    bar_border(ui, Rect::from_min_size(pos2(r.left(), r.bottom() - 40.), vec2(r.width(), 40.)));
 +    let message = app.status.as_ref().filter(|(_, at)| crate::now_ms() - at < 5000.);
 +    if let Some((text, at)) = message {
 +        let width = (r.width() * 0.45).min(330.);
 +        let area = Rect::from_min_size(pos2(right - width, y - 14.), vec2(width, 28.));
-+        p.with_clip_rect(area).text(area.left_center(), Align2::LEFT_CENTER, text, theme::small(), t.warn);
++        p.with_clip_rect(area).text(area.left_center(), Align2::LEFT_CENTER, text, regular(), t.warn);
 +        ui.interact(area, ui.scope_id().with("ws_status"), Sense::hover()).on_hover_text(text);
 +        ui.ctx().request_repaint_after(std::time::Duration::from_millis((5001. - (crate::now_ms() - at)) as u64));
 +        right -= width + 5.;
@@ -1032,12 +1539,17 @@ index 0000000..c1ab807
 +        let c = app.canvas.cursor.map(|c| app.session.ucs_point(c)).unwrap_or(cadcraft_geom::Vec2::ZERO);
 +        let (unit, precision) = app.session.doc().map(|d| (d.header.i64("LUNITS", 2), d.header.i64("LUPREC", 4))).unwrap_or((2, 4));
 +        let text = [c.x, c.y, 0.].map(|v| cadcraft_engine::units::format_distance(v, unit, precision)).join(", ");
-+        let g = p.layout_no_wrap(text, theme::small(), t.text_dim);
-+        right -= g.size().x.min(r.width() * 0.36) + 24.;
-+        p.vline(right, y - 8. ..=y + 8., Stroke::new(1., t.border));
-+        p.with_clip_rect(Rect::from_min_max(pos2(right + 4., y - 12.), r.max)).galley(pos2(right + 12., y - g.size().y / 2.), g, t.text_dim);
++
++        let stable = text.replace(|c: char| c.is_ascii_digit(), "0");
++        let width = text_width(ui, &stable, regular()).max(text_width(ui, &text, regular())).min(r.width() * 0.36);
++        let divider_x = right - width - 17.;
++        divider(ui, divider_x, y);
++        let area = Rect::from_min_size(pos2(right - width, y - 14.), vec2(width, 28.));
++        p.with_clip_rect(area).text(area.left_center(), Align2::LEFT_CENTER, &text, regular(), t.text_dim);
++        ui.interact(area, ui.scope_id().with("ws_position"), Sense::hover()).on_hover_text(format!("X, Y, Z: {text}"));
++        right = divider_x - 8.;
 +    }
-+    Rect::from_min_max(pos2(r.left() + 6., y - 15.), pos2(right, y + 15.))
++    Rect::from_min_max(pos2(r.left() + if r.width() <= 600. { 12. } else { 16. }, y - 14.), pos2(right, y + 14.))
 +}
 +
 +/// The browser's save picker accepts the suggested name immediately, so
@@ -1075,4 +1587,75 @@ index 0000000..c1ab807
 +        }
 +    }
 +    ctx.data_mut(|d| d.insert_temp(key, (version, binary)));
++}
+diff --git a/crates/ui-egui/src/workspace/glyphs.rs b/crates/ui-egui/src/workspace/glyphs.rs
+new file mode 100644
+index 0000000..69031ae
+--- /dev/null
++++ b/crates/ui-egui/src/workspace/glyphs.rs
+@@ -0,0 +1,65 @@
++//! Lucide UI icons at the two logical sizes and at 1× / 2× density.
++//! The plugin ships the ISC and Feather MIT notices in licenses/Lucide.txt.
++use egui::{Color32, Painter, Pos2, Rect, pos2, vec2};
++
++#[derive(Clone, Copy)]
++#[repr(usize)]
++pub(super) enum Glyph {
++    MousePointer2,
++    Hand,
++    Slash,
++    Waypoints,
++    Circle,
++    RectangleHorizontal,
++    Move,
++    RotateCw,
++    Scissors,
++    Copy,
++    FlipHorizontal2,
++    Scaling,
++    SquareSlash,
++    Blocks,
++    Type,
++    RulerDimensionLine,
++    ChevronDown,
++    ChevronUp,
++    Layers,
++    Minus,
++    Scan,
++    Plus,
++    SquareDashedSearch,
++    Terminal,
++    Grid3X3,
++    Grid2X2,
++    Axis3D,
++    Magnet,
++    Settings2,
++}
++
++impl Glyph {
++    pub(super) fn paint(self, p: &Painter, center: Pos2, ink: Color32) {
++        self.draw(p, center, ink, false);
++    }
++
++    pub(super) fn small(self, p: &Painter, center: Pos2, ink: Color32) {
++        self.draw(p, center, ink, true);
++    }
++
++    fn draw(self, p: &Painter, center: Pos2, ink: Color32, small: bool) {
++        const STRIDE: usize = (16 * 16 + 12 * 12) * 5;
++        const DATA: &[u8; (Glyph::Settings2 as usize + 1) * STRIDE] = include_bytes!(concat!(env!("WS_CAD_ASSET_DIR"), "lucide.alpha"));
++        let size = if small { 12 } else { 16 };
++        let high_dpi = p.ctx().pixels_per_point() > 1.0;
++        let side = if high_dpi { 2 * size } else { size };
++        let i = self as usize * STRIDE + if small { 16 * 16 * 5 } else { 0 } + if high_dpi { size * size } else { 0 };
++        let id = egui::Id::unique(("cad-lucide", i));
++        let texture = p.ctx().data(|d| d.get_temp::<egui::TextureHandle>(id)).unwrap_or_else(|| {
++            let pixels = DATA[i..i + side * side].iter().map(|&a| Color32::from_white_alpha(a)).collect();
++            let t = p.ctx().load_texture(format!("cad-glyph-{i}"), egui::ColorImage::new([side, side], pixels), egui::TextureOptions::LINEAR);
++            p.ctx().data_mut(|d| d.insert_temp(id, t.clone()));
++            t
++        });
++        let rect = Rect::from_center_size(center, vec2(size as f32, size as f32));
++        p.image(texture.id(), rect, Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)), ink);
++    }
 +}

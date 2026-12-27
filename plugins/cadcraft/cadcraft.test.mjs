@@ -420,3 +420,37 @@ test("Only two distinct groups of small sheet text get preview enlargements", as
   );
   assert.deepEqual(details(bounds, {}), []);
 });
+
+test("CAD uses the same action IDs in the header and its overflow", async () => {
+  const { drawingTools, invokeTool } = await import("./commands.ts");
+  const { describeFileAction } = await import("../craft-kit/menu.ts");
+  const actions = drawingTools.map((tool) => describeFileAction(tool));
+  const primary = actions.filter((t) => t.placement === "toolbar");
+  assert.deepEqual(
+    primary.map((t) => t.icon),
+    ["undo", "redo", "layers", "slidersHorizontal", "ruler"],
+  );
+  assert.deepEqual(
+    primary.filter((t) => t.separator).map((t) => t.id),
+    ["layers"],
+  );
+  assert.deepEqual(
+    primary.filter((t) => t.presentation === "icon").map((t) => t.shortcut),
+    ["⌘Z", "⇧⌘Z"],
+  );
+  assert.deepEqual(
+    actions.filter((t) => t.menuIcon).map((t) => t.menuIcon),
+    ["draftingCompass", "scrollText"],
+  );
+  assert.ok(actions.filter((t) => t.menu).every((t) => t.icon));
+  assert.deepEqual(
+    drawingTools.map((t) => describeFileAction(t, true).id),
+    actions.map((t) => t.id),
+  );
+  const call = await invokeTool(
+    { execute: (id, p) => [id, p] },
+    "pdfbook",
+    "Sheet.dwg",
+  );
+  assert.deepEqual(call, ["pdfbook", { path: "Sheet.pdf" }]);
+});

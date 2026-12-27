@@ -568,7 +568,6 @@ function drawingActions(page: CraftPage, file: Open) {
       format === "dxf"
         ? "Drawing version (.dxf)"
         : `${format.toUpperCase()} (.${format})`,
-    icon: "download",
     async run() {
       if (!current() || working) return;
       working = true;
