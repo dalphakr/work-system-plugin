@@ -13,20 +13,35 @@ type Layer = {
 
 const png = z.object({ format: z.literal("png"), data: z.string().min(1) });
 
-// The overview always includes *all* visible page roots, even on a board.
-// Only add a detail when the page has multiple frames. Keep the largest
-// readable frame, not an assumed layer name or a crop of a screenshot.
-export function detailFrame(rows: Layer[]) {
-  const frames = rows.filter(
-    (r) =>
-      r.visible !== false &&
-      r.type.toLowerCase() === "frame" &&
-      (r.width ?? 0) > 0 &&
-      (r.height ?? 0) > 0,
+function isFrame(r: Layer) {
+  return (
+    r.visible !== false &&
+    r.type.toLowerCase() === "frame" &&
+    (r.width ?? 0) > 0 &&
+    (r.height ?? 0) > 0
   );
-  if (frames.length < 2) return;
+}
+function largest(frames: Layer[]) {
   const area = (r: Layer) => (r.width ?? 0) * (r.height ?? 0);
   return frames.reduce((best, row) => (area(row) > area(best) ? row : best));
+}
+export function detailFrame(rows: Layer[]) {
+  const frames = rows.filter(isFrame);
+  if (frames.length >= 2) return largest(frames);
+}
+
+// The overview has one full-width slot followed by two half-width slots.
+// Keep the page overview for mixed content or a page exceeding that capacity.
+// Never drop roots, infer a crop from a name, or render the editor canvas.
+export function frameOverview(roots: Layer[], detail: Layer) {
+  if (roots.length > 3 || !roots.every(isFrame)) return;
+  const rest = roots.filter((row) => row.id !== detail.id);
+  const portraits = roots.filter((row) => (row.height ?? 0) > (row.width ?? 0));
+  const mobile = portraits.length ? largest(portraits) : undefined;
+  return {
+    frames: [detail, ...rest],
+    mobile: mobile?.id === detail.id ? undefined : mobile,
+  };
 }
 
 export async function previewDesign(
@@ -56,15 +71,15 @@ export async function previewDesign(
     return decode(image.data);
   }
   const detail = !board && detailFrame(roots);
-  const overview = await draw(roots, detail ? 960 : 1600);
-  if (!detail) return overview;
-  const frame = await draw([detail], 1600);
+  if (!detail) return draw(roots, 1600);
+  const layout = frameOverview(roots, detail);
   const sheet = document.createElement("div");
   sheet.className = "fig-preview";
-  for (const [title, data] of [
-    [detail.name, frame],
-    [pageName, overview],
-  ] as const) {
+  const overview = document.createElement("div");
+  overview.className = "fig-overview";
+  // Cache by root only within this preview. Large and miniature views of
+  // the same frame share one render, with URLs scoped to the guest's lifetime.
+  async function figure(title: string, data: Uint8Array<ArrayBuffer>) {
     const figure = document.createElement("figure");
     const caption = document.createElement("figcaption");
     caption.textContent = title;
@@ -79,7 +94,27 @@ export async function previewDesign(
     await img.decode();
     signal.throwIfAborted();
     figure.append(caption, img);
-    sheet.append(figure);
+    return figure;
   }
+  if (layout) {
+    for (const row of layout.frames) {
+      const main = row.id === detail.id;
+      const mobile = row.id === layout.mobile?.id;
+      const item = await figure(
+        row.name,
+        await draw([row], main || mobile ? 1600 : 960),
+      );
+      if (main || mobile) {
+        const focus = item.cloneNode(true) as HTMLElement;
+        focus.className = mobile ? "fig-mobile" : "fig-detail";
+        sheet.append(focus);
+      }
+      overview.append(item);
+    }
+  } else {
+    sheet.append(await figure(detail.name, await draw([detail], 1600)));
+    overview.append(await figure(pageName, await draw(roots, 960)));
+  }
+  sheet.append(overview);
   return sheet;
 }

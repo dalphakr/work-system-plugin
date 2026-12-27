@@ -1,3 +1,66 @@
+diff --git a/crates/engine/src/cmd/view.rs b/crates/engine/src/cmd/view.rs
+index 6c53de8..e5ea314 100644
+--- a/crates/engine/src/cmd/view.rs
++++ b/crates/engine/src/cmd/view.rs
+@@ -399,6 +399,9 @@ pub fn specs() -> Vec<CommandSpec> {
+         spec!("view.zoomFit", "Zoom to fit", "{}", false, |s, _| {
+             let ds = s.ds_mut()?;
+             if let Some(b) = ds.doc.page_content_bounds(ds.page) {
++                #[cfg(target_arch = "wasm32")]
++                ds.view.fit_workspace(b);
++                #[cfg(not(target_arch = "wasm32"))]
+                 ds.view.fit(b, 256.0);
+             }
+             Ok(json!({"zoom": ds.view.zoom}))
+diff --git a/crates/engine/src/view_state.rs b/crates/engine/src/view_state.rs
+index 87e6c28..6145aa2 100644
+--- a/crates/engine/src/view_state.rs
++++ b/crates/engine/src/view_state.rs
+@@ -16,6 +16,13 @@ pub struct ViewState {
+     /// the canvas's bottom edge); set by the UI every frame, 0 when it's hidden. Never saved.
+     #[serde(skip)]
+     pub bottom_inset: f64,
++    /// A host resize follows a fitted viewport only while the user has not moved it.
++    #[cfg(target_arch = "wasm32")]
++    #[serde(skip)]
++    pub workspace_fit: Option<(f64, f64, f64)>,
++    #[cfg(target_arch = "wasm32")]
++    #[serde(skip)]
++    pub workspace_narrow: bool,
+     pub pixel_grid: bool,
+     pub layout_grids: bool,
+     pub rulers: bool,
+@@ -60,6 +67,10 @@ impl Default for ViewState {
+             vw: 1200.0,
+             vh: 800.0,
+             bottom_inset: 0.0,
++            #[cfg(target_arch = "wasm32")]
++            workspace_fit: None,
++            #[cfg(target_arch = "wasm32")]
++            workspace_narrow: false,
+             pixel_grid: true,
+             layout_grids: true,
+             rulers: false,
+@@ -86,6 +97,19 @@ impl Default for ViewState {
+ }
+ 
+ impl ViewState {
++    /// Keep room for the fixed-size frame labels and the two compact tool rows.
++    #[cfg(target_arch = "wasm32")]
++    pub fn fit_workspace(&mut self, bounds: figcraft_geom::Rect) {
++        let room = if self.workspace_narrow { 104.0 } else { 64.0 };
++        let width = (self.vw - 48.0).max(1.0);
++        let height = (self.vh - room - 20.0).max(1.0);
++        let z = (width / bounds.width().max(1.0)).min(height / bounds.height().max(1.0));
++        self.zoom = ((z * 100.0).floor() / 100.0).clamp(Self::MIN_ZOOM, Self::MAX_ZOOM);
++        self.cx = bounds.center().x;
++        self.cy = bounds.center().y - 10.0 / self.zoom;
++        self.workspace_fit = Some((self.zoom, self.cx, self.cy));
++    }
++
+     pub const MIN_ZOOM: f64 = 0.02;
+     pub const MAX_ZOOM: f64 = 256.0;
+     /// Page coordinate at the viewport's top-left.
 diff --git a/crates/text/src/fontdb.rs b/crates/text/src/fontdb.rs
 index 0066f61..764f116 100644
 --- a/crates/text/src/fontdb.rs
@@ -23,7 +86,7 @@ index 0066f61..764f116 100644
      "Noto Sans Thai",
      "Noto Sans Thai UI",
 diff --git a/crates/ui-egui/src/app.rs b/crates/ui-egui/src/app.rs
-index cee4cc5..57706fa 100644
+index cee4cc5..8b28546 100644
 --- a/crates/ui-egui/src/app.rs
 +++ b/crates/ui-egui/src/app.rs
 @@ -30,6 +30,7 @@ impl FigApp {
@@ -156,6 +219,15 @@ index cee4cc5..57706fa 100644
          let mut edges: Vec<(&str, f32, f32, f32)> = Vec::new();
          // The x of the edge facing the canvas of a panel `w` wide on the window's start (left)
          // side, or its end side, and which way a drag to the right sizes it.
+@@ -504,7 +537,7 @@ impl FigApp {
+             side(true, "left_panel")
+                 .resizable(false)
+                 .exact_size(left_w)
+-                .frame(egui::Frame::NONE.fill(t.panel).stroke(egui::Stroke::new(1.0, t.border)))
++                .frame(egui::Frame::NONE.fill(t.panel).stroke(if web { egui::Stroke::NONE } else { egui::Stroke::new(1.0, t.border) }))
+                 .show(ui, |ui| {
+                     let label = match self.ui.left_tab {
+                         _ if self.ui.versions.open => i18n::tr("Version history"),
 @@ -525,7 +558,7 @@ impl FigApp {
          // Set again only by a Design panel that draws the button, so another tab's press dismisses.
          self.ui.layout_settings_button = None;
@@ -225,6 +297,49 @@ index 398e97b..8e80046 100644
                  "panel.assets" => {
                      self.ui.left_tab = LeftTab::Assets;
                      self.ui.open_left_panel();
+diff --git a/crates/ui-egui/src/canvas.rs b/crates/ui-egui/src/canvas.rs
+index fc78d7b..0b0b89c 100644
+--- a/crates/ui-egui/src/canvas.rs
++++ b/crates/ui-egui/src/canvas.rs
+@@ -601,6 +601,16 @@ pub fn show(app: &mut FigApp, ui: &mut Ui, worker: &mut Worker) {
+         let in_place = same_view && ((same_window && laid_out) || resp.is_pointer_button_down_on()) && !first && old_rect.is_finite();
+         let z = ds.view.zoom.max(1e-9);
+         let (dw, dh) = if resized { (f64::from(rect.width()) - ds.view.vw, f64::from(rect.height()) - ds.view.vh) } else { (0.0, 0.0) };
++        #[cfg(target_arch = "wasm32")]
++        let refit = {
++            let fitted = ds.view.workspace_fit == Some((ds.view.zoom, ds.view.cx, ds.view.cy));
++            if !fitted {
++                ds.view.workspace_fit = None;
++            }
++            let changed = ds.view.workspace_narrow != app.ui.narrow;
++            ds.view.workspace_narrow = app.ui.narrow;
++            fitted && (resized || changed) && !resp.is_pointer_button_down_on()
++        };
+         if resized {
+             // A resized window keeps the centre.
+             ds.view.vw = f64::from(rect.width());
+@@ -610,6 +620,12 @@ pub fn show(app: &mut FigApp, ui: &mut Ui, worker: &mut Worker) {
+                 ds.zoom_to_fit();
+             }
+         }
++        #[cfg(target_arch = "wasm32")]
++        if refit && let Some(bounds) = ds.doc.page_content_bounds(ds.page) {
++            ds.view.fit_workspace(bounds);
++        }
++        #[cfg(target_arch = "wasm32")]
++        let in_place = in_place && !refit;
+         if in_place {
+             let (dx, dy) = ((dw / 2.0 + f64::from(rect.min.x - old_rect.min.x)) / z, (dh / 2.0 + f64::from(rect.min.y - old_rect.min.y)) / z);
+             ds.view.cx += dx;
+@@ -679,6 +695,8 @@ pub fn show(app: &mut FigApp, ui: &mut Ui, worker: &mut Worker) {
+             _ => None,
+         })
+         .unwrap_or(t.canvas);
++    #[cfg(target_arch = "wasm32")]
++    let bg = if t.dark && bg == Color32::from_gray(245) { t.canvas } else { bg };
+     let dots = crate::board_bar::dots(app, bg, &t);
+     // Motion previews the page at the playhead for the renderer alone: what the canvas hit-tests,
+     // edits and records in undo is the real document.
 diff --git a/crates/ui-egui/src/canvas/board_facilitate.rs b/crates/ui-egui/src/canvas/board_facilitate.rs
 index cddf013..993d62a 100644
 --- a/crates/ui-egui/src/canvas/board_facilitate.rs
@@ -316,6 +431,34 @@ index cddf013..993d62a 100644
  }
  
  fn vote_part(app: &mut FigApp, ui: &mut Ui, vote: VoteView, editable: bool, t: &Tokens) {
+diff --git a/crates/ui-egui/src/canvas/frame_labels.rs b/crates/ui-egui/src/canvas/frame_labels.rs
+index 9e85e10..b1a92bb 100644
+--- a/crates/ui-egui/src/canvas/frame_labels.rs
++++ b/crates/ui-egui/src/canvas/frame_labels.rs
+@@ -141,12 +141,20 @@ pub fn draw(app: &FigApp, painter: &Painter, t: &Tokens, doc: &Document, id: Nod
+             x += 14.0;
+         }
+         // Names longer than the frame end in an ellipsis (a right-to-left name keeps its start).
+-        let galley = crate::bidi::name_galley(painter, &n.name, regular(11.0), col, (edge.len - (x - tl.x)).max(20.0));
++        let name = if cfg!(target_arch = "wasm32")
++            && (app.canvas.rect.width() <= 395.0 || app.canvas.rect.height() <= 598.0)
++            && n.parent.and_then(|p| doc.node(p)).and_then(|p| p.children.first()) != Some(&id)
++        {
++            n.name.rsplit_once(" / ").map_or(n.name.as_str(), |(_, tail)| tail)
++        } else {
++            n.name.as_str()
++        };
++        let galley = crate::bidi::name_galley(painter, name, regular(12.0), col, (edge.len - (x - tl.x)).max(20.0));
+         let size = galley.size();
+         let end = x + size.x;
+-        painter.galley(pos2(x, tl.y - 16.0), galley, col);
++        painter.galley(pos2(x, tl.y - 12.0 - size.y / 2.0), galley, col);
+         status_badge(painter, n, pos2(end + 6.0, tl.y - 9.0));
+-        Rect::from_min_max(pos2(tl.x, tl.y - 18.0), pos2(end, tl.y - 16.0 + size.y.max(12.0)))
++        Rect::from_min_max(pos2(tl.x, tl.y - 20.0), pos2(end, tl.y - 4.0))
+     };
+     turn_since(painter, from, tl, edge.angle);
+     if n.hides_contents() {
 diff --git a/crates/ui-egui/src/canvas/input.rs b/crates/ui-egui/src/canvas/input.rs
 index 70c921b..0d78839 100644
 --- a/crates/ui-egui/src/canvas/input.rs
@@ -339,6 +482,46 @@ index 70c921b..0d78839 100644
          }
          if refused || crate::menus::dev_mode_refuses(app, "file.import") {
              refused = true;
+diff --git a/crates/ui-egui/src/canvas/overlays.rs b/crates/ui-egui/src/canvas/overlays.rs
+index 1bb29e6..bd66706 100644
+--- a/crates/ui-egui/src/canvas/overlays.rs
++++ b/crates/ui-egui/src/canvas/overlays.rs
+@@ -738,9 +738,12 @@ fn transform_box(
+         quad(painter, q, stroke(col, 1.0));
+     }
+     for c in q.iter().take(handles) {
+-        let r = Rect::from_center_size(*c, vec2(8.0, 8.0));
+-        painter.rect_filled(r, CornerRadius::same(1), Color32::WHITE);
+-        painter.rect_stroke(r, CornerRadius::same(1), stroke(col, 1.0), StrokeKind::Inside);
++        let web = cfg!(target_arch = "wasm32");
++        let r = Rect::from_center_size(*c, if web { vec2(7.0, 7.0) } else { vec2(8.0, 8.0) });
++        let corners = if web { CornerRadius::ZERO } else { CornerRadius::same(1) };
++        let fill = if web { crate::theme::Tokens::get(painter.ctx()).panel } else { Color32::WHITE };
++        painter.rect_filled(r, corners, fill);
++        painter.rect_stroke(r, corners, stroke(col, 1.0), StrokeKind::Inside);
+     }
+     if let Some(label) = label.filter(|_| app.session.prefs.show_dimensions) {
+         let bottom = q.iter().map(|p| p.y).fold(f32::MIN, f32::max);
+diff --git a/crates/ui-egui/src/canvas/render_worker.rs b/crates/ui-egui/src/canvas/render_worker.rs
+index b56f3d8..3700a2a 100644
+--- a/crates/ui-egui/src/canvas/render_worker.rs
++++ b/crates/ui-egui/src/canvas/render_worker.rs
+@@ -177,6 +177,15 @@ fn mark_outside_srgb(image: &mut egui::ColorImage, pix: &Pixmap, profile: ColorP
+ /// The canvas is a preview: what's too small to see in detail at this zoom is approximated.
+ fn options(job: &Job) -> figcraft_render::Options {
+     figcraft_render::Options {
++        // The editor surround follows the theme. An explicit page colour, the
++        // artwork itself, export and preview all retain the document colours.
++        #[cfg(target_arch = "wasm32")]
++        background: match job.doc.node(job.page).map(|n| &n.kind) {
++            Some(figcraft_doc::NodeKind::Page { background, .. }) if job.dark_sections && *background == figcraft_color::Color::DEFAULT_PAGE => {
++                Some(figcraft_color::Color::from_rgba8(23, 23, 23, 255))
++            }
++            _ => None,
++        },
+         outline_mode: job.outline,
+         outline: job.outline_extras,
+         outlined: job.outlined.clone(),
 diff --git a/crates/ui-egui/src/control.rs b/crates/ui-egui/src/control.rs
 index aea17a7..0c7607d 100644
 --- a/crates/ui-egui/src/control.rs
@@ -373,6 +556,484 @@ index 4022cfd..450ef97 100644
                  ui.painter().rect_filled(r, CornerRadius::same(5), t.hover);
              }
              ui.painter().galley(egui::pos2(r.min.x + 8.0, r.center().y - galley.size().y / 2.0), galley, t.text);
+diff --git a/crates/ui-egui/src/icons.rs b/crates/ui-egui/src/icons.rs
+index c32efc1..48d31ad 100644
+--- a/crates/ui-egui/src/icons.rs
++++ b/crates/ui-egui/src/icons.rs
+@@ -1,5 +1,5 @@
+ //! FigCraft's icon set, drawn in code from simple primitives on a 16×16 grid. Original artwork
+-//! (MIT OR Apache-2.0): no third-party icons are used anywhere.
++//! (MIT OR Apache-2.0). The embedded editor also uses licensed Lucide paths.
+ //!
+ //! The grid is pixel-exact at 16 px: 1-unit strokes sit on half coordinates (pixel centres) and
+ //! fills on whole ones. Larger boxes scale by whole steps and smaller ones are hinted: straight
+@@ -25,6 +25,9 @@ macro_rules! icons {
+ 
+ mod draw;
+ 
++#[cfg(target_arch = "wasm32")]
++pub(crate) mod workspace;
++
+ pub use draw::{paint, paint_outlines};
+ 
+ icons! {
+diff --git a/crates/ui-egui/src/icons/draw.rs b/crates/ui-egui/src/icons/draw.rs
+index 1dbf8fb..0e5f82e 100644
+--- a/crates/ui-egui/src/icons/draw.rs
++++ b/crates/ui-egui/src/icons/draw.rs
+@@ -182,6 +182,10 @@ impl P<'_> {
+ 
+ /// Paint `icon` centred in `rect` (a 16-unit glyph scaled to fit) in `color`.
+ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
++    #[cfg(target_arch = "wasm32")]
++    if super::workspace::paint(painter, rect, icon, color) {
++        return;
++    }
+     let ppp = painter.ctx().pixels_per_point();
+     let px = 1.0 / ppp;
+     // Physical pixels per grid unit: whole steps from 16 px up (quarter steps on fractional
+diff --git a/crates/ui-egui/src/icons/workspace.rs b/crates/ui-egui/src/icons/workspace.rs
+new file mode 100644
+index 0000000..ef11fa4
+--- /dev/null
++++ b/crates/ui-egui/src/icons/workspace.rs
+@@ -0,0 +1,436 @@
++//! Licensed Lucide paths from the approved editor reference. See licenses/Lucide.txt.
++//! Render as egui geometry, independent of the artwork, display scale and theme.
++use super::{Color32, Icon, Painter, Rect};
++use figcraft_geom::BezPath;
++use std::sync::OnceLock;
++
++fn glyph(painter: &Painter, rect: Rect, color: Color32, label: &str) {
++    let (cache, source): (&OnceLock<Vec<BezPath>>, &[&str]) = match label {
++        "ArrowDown" => {
++            static PATHS: OnceLock<Vec<BezPath>> = OnceLock::new();
++            (&PATHS, &["M12 5v14", "m19 12-7 7-7-7"])
++        }
++        "ArrowRight" => {
++            static PATHS: OnceLock<Vec<BezPath>> = OnceLock::new();
++            (&PATHS, &["M5 12h14", "m12 5 7 7-7 7"])
++        }
++        "Blend" => {
++            static PATHS: OnceLock<Vec<BezPath>> = OnceLock::new();
++            (&PATHS, &["M8 9a7 7 0 1 0 14 0a7 7 0 1 0 -14 0Z", "M2 15a7 7 0 1 0 14 0a7 7 0 1 0 -14 0Z"])
++        }
++        "Check" => {
++            static PATHS: OnceLock<Vec<BezPath>> = OnceLock::new();
++            (&PATHS, &["M20 6 9 17l-5-5"])
++        }
++        "ChevronDown" => {
++            static PATHS: OnceLock<Vec<BezPath>> = OnceLock::new();
++            (&PATHS, &["m6 9 6 6 6-6"])
++        }
++        "ChevronLeft" => {
++            static PATHS: OnceLock<Vec<BezPath>> = OnceLock::new();
++            (&PATHS, &["m15 18-6-6 6-6"])
++        }
++        "ChevronRight" => {
++            static PATHS: OnceLock<Vec<BezPath>> = OnceLock::new();
++            (&PATHS, &["m9 18 6-6-6-6"])
++        }
++        "ChevronUp" => {
++            static PATHS: OnceLock<Vec<BezPath>> = OnceLock::new();
++            (&PATHS, &["m18 15-6-6-6 6"])
++        }
++        "Circle" => {
++            static PATHS: OnceLock<Vec<BezPath>> = OnceLock::new();
++            (&PATHS, &["M2 12a10 10 0 1 0 20 0a10 10 0 1 0 -20 0Z"])
++        }
++        "Component" => {
++            static PATHS: OnceLock<Vec<BezPath>> = OnceLock::new();
++            (
++                &PATHS,
++                &[
++                    "M15.536 11.293a1 1 0 0 0 0 1.414l2.376 2.377a1 1 0 0 0 1.414 0l2.377-2.377a1 1 0 0 0 0-1.414l-2.377-2.377a1 1 0 0 0-1.414 0z",
++                    "M2.297 11.293a1 1 0 0 0 0 1.414l2.377 2.377a1 1 0 0 0 1.414 0l2.377-2.377a1 1 0 0 0 0-1.414L6.088 8.916a1 1 0 0 0-1.414 0z",
++                    "M8.916 17.912a1 1 0 0 0 0 1.415l2.377 2.376a1 1 0 0 0 1.414 0l2.377-2.376a1 1 0 0 0 0-1.415l-2.377-2.376a1 1 0 0 0-1.414 0z",
++                    "M8.916 4.674a1 1 0 0 0 0 1.414l2.377 2.376a1 1 0 0 0 1.414 0l2.377-2.376a1 1 0 0 0 0-1.414l-2.377-2.377a1 1 0 0 0-1.414 0z",
++                ],
++            )
++        }
++        "Diamond" => {
++            static PATHS: OnceLock<Vec<BezPath>> = OnceLock::new();
++            (
++                &PATHS,
++                &[
++                    "M2.7 10.3a2.41 2.41 0 0 0 0 3.41l7.59 7.59a2.41 2.41 0 0 0 3.41 0l7.59-7.59a2.41 2.41 0 0 0 0-3.41l-7.59-7.59a2.41 2.41 0 0 0-3.41 0Z",
++                ],
++            )
++        }
++        "Eye" => {
++            static PATHS: OnceLock<Vec<BezPath>> = OnceLock::new();
++            (
++                &PATHS,
++                &[
++                    "M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0",
++                    "M9 12a3 3 0 1 0 6 0a3 3 0 1 0 -6 0Z",
++                ],
++            )
++        }
++        "EyeOff" => {
++            static PATHS: OnceLock<Vec<BezPath>> = OnceLock::new();
++            (
++                &PATHS,
++                &[
++                    "M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49",
++                    "M14.084 14.158a3 3 0 0 1-4.242-4.242",
++                    "M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143",
++                    "m2 2 20 20",
++                ],
++            )
++        }
++        "File" => {
++            static PATHS: OnceLock<Vec<BezPath>> = OnceLock::new();
++            (
++                &PATHS,
++                &[
++                    "M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z",
++                    "M14 2v5a1 1 0 0 0 1 1h5",
++                ],
++            )
++        }
++        "FlipHorizontal2" => {
++            static PATHS: OnceLock<Vec<BezPath>> = OnceLock::new();
++            (
++                &PATHS,
++                &[
++                    "M10 12H8",
++                    "M16 12h-2",
++                    "M22 12h-2",
++                    "M4 12H2",
++                    "M7.298 20.288A1 1 0 0 0 8 22h8a1 1 0 0 0 .703-1.712l-3.991-3.99a1 1 0 0 0-1.424-.001z",
++                    "M7.298 3.712A1 1 0 0 1 8 2h8a1 1 0 0 1 .703 1.712l-3.991 3.99a1 1 0 0 1-1.424.001z",
++                ],
++            )
++        }
++        "FlipVertical2" => {
++            static PATHS: OnceLock<Vec<BezPath>> = OnceLock::new();
++            (
++                &PATHS,
++                &[
++                    "M12 14v2",
++                    "M12 20v2",
++                    "M12 2v2",
++                    "M12 8v2",
++                    "M20.288 16.703A1 1 0 0 0 22 16V8a1 1 0 0 0-1.712-.703l-3.99 3.991a1 1 0 0 0-.001 1.424z",
++                    "M3.712 16.703A1 1 0 0 1 2 16V8a1 1 0 0 1 1.712-.703l3.99 3.991a1 1 0 0 1 .001 1.424z",
++                ],
++            )
++        }
++        "Frame" => {
++            static PATHS: OnceLock<Vec<BezPath>> = OnceLock::new();
++            (&PATHS, &["M22 6L2 6", "M22 18L2 18", "M6 2L6 22", "M18 2L18 22"])
++        }
++        "Group" => {
++            static PATHS: OnceLock<Vec<BezPath>> = OnceLock::new();
++            (
++                &PATHS,
++                &[
++                    "M3 7V5c0-1.1.9-2 2-2h2",
++                    "M17 3h2c1.1 0 2 .9 2 2v2",
++                    "M21 17v2c0 1.1-.9 2-2 2h-2",
++                    "M7 21H5c-1.1 0-2-.9-2-2v-2",
++                    "M8 7H13q1 0 1 1V11q0 1 -1 1H8q-1 0 -1 -1V8q0 -1 1 -1Z",
++                    "M11 12H16q1 0 1 1V16q0 1 -1 1H11q-1 0 -1 -1V13q0 -1 1 -1Z",
++                ],
++            )
++        }
++        "Hand" => {
++            static PATHS: OnceLock<Vec<BezPath>> = OnceLock::new();
++            (
++                &PATHS,
++                &[
++                    "M18 11V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2",
++                    "M14 10V4a2 2 0 0 0-2-2a2 2 0 0 0-2 2v2",
++                    "M10 10.5V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2v8",
++                    "M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15",
++                ],
++            )
++        }
++        "Image" => {
++            static PATHS: OnceLock<Vec<BezPath>> = OnceLock::new();
++            (
++                &PATHS,
++                &[
++                    "M5 3H19q2 0 2 2V19q0 2 -2 2H5q-2 0 -2 -2V5q0 -2 2 -2Z",
++                    "M7 9a2 2 0 1 0 4 0a2 2 0 1 0 -4 0Z",
++                    "m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21",
++                ],
++            )
++        }
++        "Layers" => {
++            static PATHS: OnceLock<Vec<BezPath>> = OnceLock::new();
++            (
++                &PATHS,
++                &[
++                    "M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z",
++                    "M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12",
++                    "M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17",
++                ],
++            )
++        }
++        "LayoutGrid" => {
++            static PATHS: OnceLock<Vec<BezPath>> = OnceLock::new();
++            (
++                &PATHS,
++                &[
++                    "M4 3H9q1 0 1 1V9q0 1 -1 1H4q-1 0 -1 -1V4q0 -1 1 -1Z",
++                    "M15 3H20q1 0 1 1V9q0 1 -1 1H15q-1 0 -1 -1V4q0 -1 1 -1Z",
++                    "M15 14H20q1 0 1 1V20q0 1 -1 1H15q-1 0 -1 -1V15q0 -1 1 -1Z",
++                    "M4 14H9q1 0 1 1V20q0 1 -1 1H4q-1 0 -1 -1V15q0 -1 1 -1Z",
++                ],
++            )
++        }
++        "Link" => {
++            static PATHS: OnceLock<Vec<BezPath>> = OnceLock::new();
++            (&PATHS, &["M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71", "M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"])
++        }
++        "LockKeyhole" => {
++            static PATHS: OnceLock<Vec<BezPath>> = OnceLock::new();
++            (&PATHS, &["M11 16a1 1 0 1 0 2 0a1 1 0 1 0 -2 0Z", "M5 10H19q2 0 2 2V20q0 2 -2 2H5q-2 0 -2 -2V12q0 -2 2 -2Z", "M7 10V7a5 5 0 0 1 10 0v3"])
++        }
++        "LockKeyholeOpen" => {
++            static PATHS: OnceLock<Vec<BezPath>> = OnceLock::new();
++            (
++                &PATHS,
++                &["M11 16a1 1 0 1 0 2 0a1 1 0 1 0 -2 0Z", "M5 10H19q2 0 2 2V20q0 2 -2 2H5q-2 0 -2 -2V12q0 -2 2 -2Z", "M7 10V7a5 5 0 0 1 9.33-2.5"],
++            )
++        }
++        "Minus" => {
++            static PATHS: OnceLock<Vec<BezPath>> = OnceLock::new();
++            (&PATHS, &["M5 12h14"])
++        }
++        "MousePointer2" => {
++            static PATHS: OnceLock<Vec<BezPath>> = OnceLock::new();
++            (
++                &PATHS,
++                &[
++                    "M4.037 4.688a.495.495 0 0 1 .651-.651l16 6.5a.5.5 0 0 1-.063.947l-6.124 1.58a2 2 0 0 0-1.438 1.435l-1.579 6.126a.5.5 0 0 1-.947.063z",
++                ],
++            )
++        }
++        "MoveHorizontal" => {
++            static PATHS: OnceLock<Vec<BezPath>> = OnceLock::new();
++            (&PATHS, &["m18 8 4 4-4 4", "M2 12h20", "m6 8-4 4 4 4"])
++        }
++        "MoveUpRight" => {
++            static PATHS: OnceLock<Vec<BezPath>> = OnceLock::new();
++            (&PATHS, &["M13 5H19V11", "M19 5L5 19"])
++        }
++        "MoveVertical" => {
++            static PATHS: OnceLock<Vec<BezPath>> = OnceLock::new();
++            (&PATHS, &["M12 2v20", "m8 18 4 4 4-4", "m8 6 4-4 4 4"])
++        }
++        "PanelLeft" => {
++            static PATHS: OnceLock<Vec<BezPath>> = OnceLock::new();
++            (&PATHS, &["M5 3H19q2 0 2 2V19q0 2 -2 2H5q-2 0 -2 -2V5q0 -2 2 -2Z", "M9 3v18"])
++        }
++        "PanelRight" => {
++            static PATHS: OnceLock<Vec<BezPath>> = OnceLock::new();
++            (&PATHS, &["M5 3H19q2 0 2 2V19q0 2 -2 2H5q-2 0 -2 -2V5q0 -2 2 -2Z", "M15 3v18"])
++        }
++        "PenTool" => {
++            static PATHS: OnceLock<Vec<BezPath>> = OnceLock::new();
++            (
++                &PATHS,
++                &[
++                    "m18 13-.654-4.736a4 4 0 00-2.756-3.266l-9.163-2.9a2 2 0 00-2.017.493l-.82.819a2 2 0 00-.492 2.017l2.9 9.163a4 4 0 003.266 2.756L13 18",
++                    "M18.648 12.352a1.205 1.205 0 011.704 0l1.296 1.296a1.205 1.205 0 010 1.704l-6.296 6.296a1.205 1.205 0 01-1.704 0l-1.296-1.296a1.205 1.205 0 010-1.704z",
++                    "m3 3 6.586 6.586",
++                    "M9 11a2 2 0 1 0 4 0a2 2 0 1 0 -4 0Z",
++                ],
++            )
++        }
++        "Pencil" => {
++            static PATHS: OnceLock<Vec<BezPath>> = OnceLock::new();
++            (
++                &PATHS,
++                &[
++                    "M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z",
++                    "m15 5 4 4",
++                ],
++            )
++        }
++        "Play" => {
++            static PATHS: OnceLock<Vec<BezPath>> = OnceLock::new();
++            (&PATHS, &["M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z"])
++        }
++        "Plus" => {
++            static PATHS: OnceLock<Vec<BezPath>> = OnceLock::new();
++            (&PATHS, &["M5 12h14", "M12 5v14"])
++        }
++        "RectangleHorizontal" => {
++            static PATHS: OnceLock<Vec<BezPath>> = OnceLock::new();
++            (&PATHS, &["M4 5H20q2 0 2 2V17q0 2 -2 2H4q-2 0 -2 -2V7q0 -2 2 -2Z"])
++        }
++        "RotateCw" => {
++            static PATHS: OnceLock<Vec<BezPath>> = OnceLock::new();
++            (&PATHS, &["M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8", "M21 3v5h-5"])
++        }
++        "RotateCwSquare" => {
++            static PATHS: OnceLock<Vec<BezPath>> = OnceLock::new();
++            (&PATHS, &["M12 5H6a2 2 0 0 0-2 2v3", "m9 8 3-3-3-3", "M4 14v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"])
++        }
++        "Scaling" => {
++            static PATHS: OnceLock<Vec<BezPath>> = OnceLock::new();
++            (&PATHS, &["M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7", "M14 15H9v-5", "M16 3h5v5", "M21 3 9 15"])
++        }
++        "Search" => {
++            static PATHS: OnceLock<Vec<BezPath>> = OnceLock::new();
++            (&PATHS, &["m21 21-4.34-4.34", "M3 11a8 8 0 1 0 16 0a8 8 0 1 0 -16 0Z"])
++        }
++        "Slash" => {
++            static PATHS: OnceLock<Vec<BezPath>> = OnceLock::new();
++            (&PATHS, &["M22 2 2 22"])
++        }
++        "Slice" => {
++            static PATHS: OnceLock<Vec<BezPath>> = OnceLock::new();
++            (&PATHS, &["M11 16.586V19a1 1 0 0 1-1 1H2L18.37 3.63a1 1 0 1 1 3 3l-9.663 9.663a1 1 0 0 1-1.414 0L8 14"])
++        }
++        "Spline" => {
++            static PATHS: OnceLock<Vec<BezPath>> = OnceLock::new();
++            (&PATHS, &["M17 5a2 2 0 1 0 4 0a2 2 0 1 0 -4 0Z", "M3 19a2 2 0 1 0 4 0a2 2 0 1 0 -4 0Z", "M5 17A12 12 0 0 1 17 5"])
++        }
++        "SquareDashed" => {
++            static PATHS: OnceLock<Vec<BezPath>> = OnceLock::new();
++            (
++                &PATHS,
++                &[
++                    "M5 3a2 2 0 0 0-2 2",
++                    "M19 3a2 2 0 0 1 2 2",
++                    "M21 19a2 2 0 0 1-2 2",
++                    "M5 21a2 2 0 0 1-2-2",
++                    "M9 3h1",
++                    "M9 21h1",
++                    "M14 3h1",
++                    "M14 21h1",
++                    "M3 9v1",
++                    "M21 9v1",
++                    "M3 14v1",
++                    "M21 14v1",
++                ],
++            )
++        }
++        "SquareRoundCorner" => {
++            static PATHS: OnceLock<Vec<BezPath>> = OnceLock::new();
++            (&PATHS, &["M21 11a8 8 0 0 0-8-8", "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"])
++        }
++        "SquaresUnite" => {
++            static PATHS: OnceLock<Vec<BezPath>> = OnceLock::new();
++            (
++                &PATHS,
++                &[
++                    "M4 16a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v3a1 1 0 0 0 1 1h3a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2v-3a1 1 0 0 0-1-1z",
++                ],
++            )
++        }
++        "Star" => {
++            static PATHS: OnceLock<Vec<BezPath>> = OnceLock::new();
++            (
++                &PATHS,
++                &[
++                    "M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.122 2.122 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.122 2.122 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.122 2.122 0 0 0 1.597-1.16z",
++                ],
++            )
++        }
++        "Type" => {
++            static PATHS: OnceLock<Vec<BezPath>> = OnceLock::new();
++            (&PATHS, &["M12 4v16", "M4 7V5a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v2", "M9 20h6"])
++        }
++        "Unlink" => {
++            static PATHS: OnceLock<Vec<BezPath>> = OnceLock::new();
++            (
++                &PATHS,
++                &[
++                    "m18.84 12.25 1.72-1.71h-.02a5.004 5.004 0 0 0-.12-7.07 5.006 5.006 0 0 0-6.95 0l-1.72 1.71",
++                    "m5.17 11.75-1.71 1.71a5.004 5.004 0 0 0 .12 7.07 5.006 5.006 0 0 0 6.95 0l1.71-1.71",
++                    "M8 2L8 5",
++                    "M2 8L5 8",
++                    "M16 19L16 22",
++                    "M19 16L22 16",
++                ],
++            )
++        }
++        "ZoomIn" => {
++            static PATHS: OnceLock<Vec<BezPath>> = OnceLock::new();
++            (&PATHS, &["M3 11a8 8 0 1 0 16 0a8 8 0 1 0 -16 0Z", "M21 21L16.65 16.65", "M11 8L11 14", "M8 11L14 11"])
++        }
++        _ => return,
++    };
++    for path in cache.get_or_init(|| source.iter().filter_map(|d| BezPath::from_svg(d).ok()).collect()) {
++        if label == "MousePointer2" {
++            super::paint_outlines(painter, rect, 24.0, &[(path, true)], color, 1.75);
++        }
++        super::paint_outlines(painter, rect, 24.0, &[(path, false)], color, 1.75);
++    }
++}
++
++pub(crate) fn panel_left(painter: &Painter, rect: Rect, color: Color32) {
++    glyph(painter, rect, color, "PanelLeft");
++}
++pub(crate) fn zoom_in(painter: &Painter, rect: Rect, color: Color32) {
++    glyph(painter, rect, color, "ZoomIn");
++}
++pub(super) fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) -> bool {
++    let label = match icon {
++        Icon::Move => "MousePointer2",
++        Icon::Scale => "Scaling",
++        Icon::Hand => "Hand",
++        Icon::Frame => "Frame",
++        Icon::Rectangle => "RectangleHorizontal",
++        Icon::Text => "Type",
++        Icon::Pen => "PenTool",
++        Icon::Pencil => "Pencil",
++        Icon::Ellipse => "Circle",
++        Icon::Search => "Search",
++        Icon::Page => "File",
++        Icon::Angle => "RotateCwSquare",
++        Icon::Opacity => "Blend",
++        Icon::LayoutV => "ArrowDown",
++        Icon::LayoutH => "ArrowRight",
++        Icon::PaddingH => "MoveHorizontal",
++        Icon::PaddingV => "MoveVertical",
++        Icon::CornerRadius => "SquareRoundCorner",
++        Icon::Chevron => "ChevronDown",
++        Icon::Panels => "PanelRight",
++        Icon::LinkOn => "Link",
++        Icon::LinkOff => "Unlink",
++        Icon::Lock => "LockKeyhole",
++        Icon::Unlock => "LockKeyholeOpen",
++        Icon::Image => "Image",
++        Icon::Vector => "Spline",
++        Icon::ComponentSet => "LayoutGrid",
++        Icon::Instance => "Diamond",
++        Icon::Boolean => "SquaresUnite",
++        Icon::Effects => "Blend",
++        Icon::FlipH => "FlipHorizontal2",
++        Icon::FlipV => "FlipVertical2",
++        Icon::Rotate => "RotateCw",
++        Icon::Arrow => "MoveUpRight",
++        Icon::Line => "Slash",
++        Icon::Section => "SquareDashed",
++        Icon::Slice => "Slice",
++        Icon::Plus => "Plus",
++        Icon::Minus => "Minus",
++        Icon::ChevronLeft => "ChevronLeft",
++        Icon::ChevronRight => "ChevronRight",
++        Icon::ChevronUp => "ChevronUp",
++        Icon::Eye => "Eye",
++        Icon::EyeOff => "EyeOff",
++        Icon::Component => "Component",
++        Icon::Layers => "Layers",
++        Icon::Group => "Group",
++        Icon::Star => "Star",
++        Icon::Play => "Play",
++        Icon::Check => "Check",
++        _ => return false,
++    };
++    glyph(painter, rect, color, label);
++    true
++}
 diff --git a/crates/ui-egui/src/menus.rs b/crates/ui-egui/src/menus.rs
 index 7bbd7be..4dcf6f9 100644
 --- a/crates/ui-egui/src/menus.rs
@@ -563,8 +1224,28 @@ index fb44ef7..645cb67 100644
              ui.painter().rect_filled(cell, CornerRadius::same(5), t.field);
              ui.painter().rect_stroke(cell, CornerRadius::same(5), Stroke::new(1.0, t.border), StrokeKind::Inside);
          } else if resp.hovered() {
+diff --git a/crates/ui-egui/src/panels/export_panel.rs b/crates/ui-egui/src/panels/export_panel.rs
+index be7faee..f382a43 100644
+--- a/crates/ui-egui/src/panels/export_panel.rs
++++ b/crates/ui-egui/src/panels/export_panel.rs
+@@ -60,7 +60,14 @@ pub fn section(app: &mut FigApp, ui: &mut Ui, doc: &Arc<Document>, sel: &[NodeId
+     let ids = sel.to_vec();
+     let Exports { list, mixed, text, layers, first, name } = crate::selection_cache::cached(ui.ctx(), "exports", doc, sel, &[], || exports(doc, sel));
+     let tip = if mixed { tr("Replace mixed export settings") } else { tr("Add export setting") };
+-    if widgets::section_header(ui, tr("Export"), &[(Icon::Plus, tip)], list.is_empty()).is_some() {
++    if widgets::section_header(
++        ui,
++        if cfg!(target_arch = "wasm32") { tr("Export settings") } else { tr("Export") },
++        &[(Icon::Plus, tip)],
++        list.is_empty(),
++    )
++    .is_some()
++    {
+         if mixed {
+             app.set_props(&ids, json!({"exports": [ExportSetting::default()]}));
+         } else {
 diff --git a/crates/ui-egui/src/panels/layers.rs b/crates/ui-egui/src/panels/layers.rs
-index f711441..7ffaa11 100644
+index f711441..6913a62 100644
 --- a/crates/ui-egui/src/panels/layers.rs
 +++ b/crates/ui-egui/src/panels/layers.rs
 @@ -13,7 +13,7 @@ use crate::icons::{self, Icon};
@@ -608,7 +1289,7 @@ index f711441..7ffaa11 100644
      let t = Tokens::get(ui.ctx());
      let full = ui.max_rect();
      // Header: file name (or "Assets") + branch menu + collapse.
-@@ -241,21 +266,46 @@ pub fn left_panel(app: &mut FigApp, ui: &mut Ui) {
+@@ -241,21 +266,51 @@ pub fn left_panel(app: &mut FigApp, ui: &mut Ui) {
          app.run("view.minimize", json!({}));
      }
      ui.painter().line_segment([head.left_bottom(), head.right_bottom()], Stroke::new(1.0, t.border));
@@ -621,6 +1302,11 @@ index f711441..7ffaa11 100644
 +
 +#[cfg(target_arch = "wasm32")]
 +fn workspace_header(app: &mut FigApp, ui: &mut Ui) -> bool {
++    // The list virtualizer uses item spacing as part of its pitch.
++    ui.spacing_mut().item_spacing.y = 0.0;
++    let edge = ui.max_rect();
++    let x = if app.ui.mirrored { edge.left() } else { edge.right() - 0.5 };
++    ui.painter().vline(x, edge.y_range(), Stroke::new(1.0, Tokens::get(ui.ctx()).border));
 +    let t = Tokens::get(ui.ctx());
 +    let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
 +    ui.painter().hline(head.x_range(), head.bottom(), Stroke::new(1.0, t.border));
@@ -668,7 +1354,7 @@ index f711441..7ffaa11 100644
  }
  
  /// Branch and version control trigger below the file name: shows Main or the active branch,
-@@ -310,7 +360,8 @@ fn branch_header(app: &mut FigApp, ui: &mut Ui, head: Rect, rtl: bool) {
+@@ -310,7 +365,8 @@ fn branch_header(app: &mut FigApp, ui: &mut Ui, head: Rect, rtl: bool) {
      let shown = crate::widgets::elide_font(ui, &label, max_label_w, font.clone());
      let galley = ui.painter().layout_no_wrap(shown, font, Color32::PLACEHOLDER);
      let pill_w = (PAD_X * 2.0 + ICON_W + GAP + galley.size().x + GAP + CHEV_W).min(max_pill_w);
@@ -678,7 +1364,162 @@ index f711441..7ffaa11 100644
      let pill = crate::widgets::flip_rect(rtl, head, pill_ltr);
  
      let tip = match current_branch {
-@@ -1442,7 +1493,7 @@ fn paint_row_bg(ui: &Ui, t: &Tokens, rr: Rect, state: [bool; 3], hovered: bool)
+@@ -438,22 +494,30 @@ fn pages(app: &mut FigApp, ui: &mut Ui) {
+     }
+     let w = ui.available_width();
+     let (hr, _) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
++    let center_y = hr.center().y + if cfg!(target_arch = "wasm32") { 2.0 } else { 0.0 };
++    let side = if cfg!(target_arch = "wasm32") { 28.0 } else { 24.0 };
+     let rtl = crate::widgets::rtl(ui);
+     let fx = |x: f32| crate::widgets::flip_x(rtl, hr, x);
+     let toggle = crate::widgets::flip_rect(rtl, hr, Rect::from_min_size(hr.min, vec2(w - 40.0, 40.0)));
+     let tresp = ui.interact(toggle, ui.scope_id().with("pages_toggle"), Sense::click());
+     a11y::toggle(&tresp, tr("Pages"), app.ui.pages_open);
+     let start = if rtl { Align2::RIGHT_CENTER } else { Align2::LEFT_CENTER };
+-    ui.painter().text(pos2(fx(hr.min.x + 16.0), hr.center().y), start, tr("Pages"), semibold(11.0), t.text);
++    ui.painter().text(pos2(fx(hr.min.x + 12.0), center_y), start, tr("Pages"), semibold(11.0), t.text);
+     if tresp.clicked() {
+         app.ui.pages_open = !app.ui.pages_open;
+     }
+-    let sr = Rect::from_center_size(pos2(fx(hr.max.x - 50.0), hr.center().y), vec2(24.0, 24.0));
++    let sr = Rect::from_center_size(pos2(fx(hr.max.x - 50.0), center_y), vec2(side, side));
+     let sresp = ui.interact(sr, ui.scope_id().with("lsearch"), Sense::click()).tip(tr("Search pages"));
+     if sresp.hovered() || app.ui.page_search {
+-        ui.painter().rect_filled(sr, CornerRadius::same(5), t.hover);
++        ui.painter().rect_filled(sr, CornerRadius::same(6), t.hover);
++    }
++    if !cfg!(target_arch = "wasm32")
++        || hr.contains(ui.input(|i| i.pointer.hover_pos()).unwrap_or_default())
++        || sresp.has_focus()
++        || app.ui.page_search
++    {
++        icons::paint(ui.painter(), Rect::from_center_size(sr.center(), vec2(16.0, 16.0)), Icon::Search, t.icon_secondary);
+     }
+-    icons::paint(ui.painter(), crate::widgets::icon_glyph_rect(sr), Icon::Search, t.icon);
+     let search_id = Id::unique("page_search_field");
+     if sresp.clicked() {
+         app.ui.page_search = !app.ui.page_search;
+@@ -462,12 +526,12 @@ fn pages(app: &mut FigApp, ui: &mut Ui) {
+             app.ui.pages_open = true;
+         }
+     }
+-    let ar = Rect::from_center_size(pos2(fx(hr.max.x - 22.0), hr.center().y), vec2(24.0, 24.0));
++    let ar = Rect::from_center_size(pos2(fx(hr.max.x - 20.0), center_y), vec2(side, side));
+     let aresp = ui.interact(ar, ui.scope_id().with("addpage"), Sense::click()).tip(tr("Add new page"));
+     if aresp.hovered() {
+-        ui.painter().rect_filled(ar, CornerRadius::same(5), t.hover);
++        ui.painter().rect_filled(ar, CornerRadius::same(6), t.hover);
+     }
+-    icons::paint(ui.painter(), crate::widgets::icon_glyph_rect(ar), Icon::Plus, t.icon);
++    icons::paint(ui.painter(), Rect::from_center_size(ar.center(), vec2(16.0, 16.0)), Icon::Plus, t.icon_secondary);
+     if aresp.clicked() {
+         app.ui.pages_focus = app.session.ds().ok().map(|d| d.uid);
+         if !crate::menus::dev_mode_refuses(app, "page.add") {
+@@ -507,7 +571,7 @@ fn pages(app: &mut FigApp, ui: &mut Ui) {
+                 continue;
+             }
+             let sense = if filtering { Sense::click() } else { Sense::click_and_drag() };
+-            let (r, resp) = ui.allocate_exact_size(vec2(w, 32.0), sense);
++            let (r, resp) = ui.allocate_exact_size(vec2(w, ROW), sense);
+             if dev && resp.drag_started() {
+                 crate::menus::dev_mode_refuses(app, "page.move");
+             }
+@@ -521,14 +585,14 @@ fn pages(app: &mut FigApp, ui: &mut Ui) {
+                 reorder.row_by(&resp, k, r, || if divider { tr("Divider").to_string() } else { name.clone() });
+             }
+             a11y::list_item(&resp, if divider { tr("Divider") } else { &name }, id == cur);
+-            let r = r.shrink2(vec2(8.0, 0.0));
++            let r = r.shrink2(vec2(if cfg!(target_arch = "wasm32") { 4.0 } else { 8.0 }, 0.0));
+             a11y::ring_around(ui, r, &resp);
+             let renaming = app.ui.rename_page.as_ref().is_some_and(|(i, _)| *i == id);
+             if divider && !renaming {
+                 // A divider is a line between pages: it opens nothing and takes no layers.
+-                ui.painter().line_segment([pos2(r.min.x + 10.0, r.center().y), pos2(r.max.x - 10.0, r.center().y)], Stroke::new(1.0, t.border));
++                ui.painter().line_segment([pos2(r.min.x + 8.0, r.center().y), pos2(r.max.x - 10.0, r.center().y)], Stroke::new(1.0, t.border));
+             } else if resp.hovered() || id == cur {
+-                ui.painter().rect_filled(r, CornerRadius::same(5), t.hover);
++                ui.painter().rect_filled(r, CornerRadius::same(6), t.hover);
+             }
+             if dragging.is_some()
+                 && id != cur
+@@ -538,7 +602,7 @@ fn pages(app: &mut FigApp, ui: &mut Ui) {
+             {
+                 ui.painter().rect_stroke(
+                     r,
+-                    CornerRadius::same(5),
++                    CornerRadius::same(6),
+                     Stroke::new(2.0, crate::theme::accent_over(&t, t.panel)),
+                     egui::StrokeKind::Inside,
+                 );
+@@ -561,7 +625,7 @@ fn pages(app: &mut FigApp, ui: &mut Ui) {
+                 }
+             } else if !divider {
+                 let font = if id == cur { semibold(11.0) } else { regular(11.0) };
+-                let at = pos2(crate::widgets::flip_x(rtl, r, r.min.x + 10.0), r.center().y);
++                let at = pos2(crate::widgets::flip_x(rtl, r, r.min.x + 8.0), r.center().y);
+                 crate::bidi::paint_name_from(ui.painter(), at, rtl, &name, font, t.text, r.width() - 14.0);
+             }
+             if resp.clicked() && !divider {
+@@ -653,6 +717,9 @@ fn pages(app: &mut FigApp, ui: &mut Ui) {
+         app.run("page.select", json!({"id": p}));
+     }
+     // `inner_rect` is the room the list was given; a short list shrinks to its rows.
++    if cfg!(target_arch = "wasm32") {
++        ui.add_space(12.0);
++    }
+     pages_edge(app, ui, moved.inner_rect.height().min(moved.content_size.y));
+ }
+ 
+@@ -820,6 +887,9 @@ fn row_name(n: &figcraft_doc::Node) -> &str {
+ 
+ /// The font a row's name is drawn in: top-level frames and sections stand out.
+ fn name_font(doc: &Document, page: NodeId, n: &figcraft_doc::Node) -> egui::FontId {
++    if cfg!(target_arch = "wasm32") {
++        return regular(12.0);
++    }
+     let top_level = doc.node(n.parent.unwrap_or(page)).is_some_and(|p| p.is_page());
+     if top_level && (n.kind.is_frame_like() || matches!(n.kind, NodeKind::Section { .. })) { semibold(11.0) } else { regular(11.0) }
+ }
+@@ -838,7 +908,7 @@ fn widest_row(ui: &Ui, doc: &Document, page: NodeId, rows: &[Row]) -> f32 {
+     const AROUND: f32 = 8.0 + 4.0 + 36.0 + 56.0 + 8.0;
+     // No glyph of the 11 pt fonts is wider than this: a name's byte count bounds its width.
+     const GLYPH: f32 = 12.0;
+-    let indent = |r: &Row| r.depth as f32 * 16.0;
++    let indent = |r: &Row| r.depth as f32 * if cfg!(target_arch = "wasm32") { 12.0 } else { 16.0 };
+     let mut bounds: Vec<(f32, usize)> =
+         rows.iter().enumerate().filter_map(|(i, r)| doc.node(r.id).map(|n| (indent(r) + row_name(n).len() as f32 * GLYPH, i))).collect();
+     bounds.sort_by(|a, b| b.0.total_cmp(&a.0));
+@@ -1033,14 +1103,17 @@ fn rename_id(id: NodeId) -> Id {
+ 
+ /// Left edge of a row's contents (disclosure triangle) in the row's inner rect `rr`.
+ fn row_x0(rr: Rect, depth: usize) -> f32 {
+-    rr.min.x + 4.0 + depth as f32 * 16.0
++    if cfg!(target_arch = "wasm32") { rr.min.x + 8.0 + depth as f32 * 12.0 } else { rr.min.x + 4.0 + depth as f32 * 16.0 }
+ }
+ 
+ /// The name field of the row being renamed (row rect `r`): the new name once committed. The
+ /// rename ends when the field lets go of the keyboard.
+ fn rename_field(app: &mut FigApp, ui: &mut Ui, id: NodeId, depth: usize, name: &str, r: Rect) -> Option<String> {
+-    let rr = r.shrink2(vec2(8.0, 0.0));
+-    let rect = Rect::from_min_max(pos2(row_x0(rr, depth) + 32.0, r.min.y + 4.0), pos2(rr.max.x - 4.0, r.max.y - 4.0));
++    let rr = r.shrink2(vec2(if cfg!(target_arch = "wasm32") { 4.0 } else { 8.0 }, 0.0));
++    let rect = Rect::from_min_max(
++        pos2(row_x0(rr, depth) + if cfg!(target_arch = "wasm32") { 40.0 } else { 32.0 }, r.min.y + 4.0),
++        pos2(rr.max.x - 4.0, r.max.y - 4.0),
++    );
+     let rect = crate::widgets::flip_rect(crate::widgets::rtl(ui), rr, rect);
+     let start = app.ui.rename.is_some_and(|x| x.start);
+     let (out, open) = crate::widgets::rename_field(ui, rename_id(id), name, rect, regular(11.0), start);
+@@ -1429,7 +1502,7 @@ fn hierarchy_bg(roots: &[Option<NodeId>], i: usize, mut rr: Rect, gap: f32) -> O
+ fn paint_row_bg(ui: &Ui, t: &Tokens, rr: Rect, state: [bool; 3], hovered: bool) {
+     let [selected, in_selected, is_comp] = state;
+     if selected {
+-        ui.painter().rect_filled(rr, CornerRadius::same(5), if is_comp { t.component_row } else { t.selected_row });
++        ui.painter().rect_filled(rr, CornerRadius::same(6), if is_comp && !cfg!(target_arch = "wasm32") { t.component_row } else { t.selected_row });
+     } else if !in_selected && hovered {
+         ui.painter().rect_stroke(
+             rr,
+@@ -1442,7 +1515,7 @@ fn paint_row_bg(ui: &Ui, t: &Tokens, rr: Rect, state: [bool; 3], hovered: bool)
  
  /// Draw the layer tree with search, cached rows, reveal-selection expansion and scrolling,
  /// rename/Tab navigation, selection and drag/drop, sweep toggles and Dev Mode restrictions.
@@ -687,7 +1528,7 @@ index f711441..7ffaa11 100644
      let t = Tokens::get(ui.ctx());
      // Dev Mode only inspects: rows select and expand, but don't rename, reorder, hide or lock.
      let dev = app.ui.right_tab == crate::RightTab::Inspect;
-@@ -1450,24 +1501,19 @@ fn layers(app: &mut FigApp, ui: &mut Ui) {
+@@ -1450,24 +1523,19 @@ fn layers(app: &mut FigApp, ui: &mut Ui) {
          app.ui.rename = None;
      }
      let w = ui.available_width();
@@ -708,7 +1549,7 @@ index f711441..7ffaa11 100644
 -        app.ui.layer_filter.clear();
 -    }
 +    let search = if cfg!(target_arch = "wasm32") {
-+        ui.add_space(6.0);
++        ui.add_space(8.0);
 +        search
 +    } else {
 +        let (hr, _) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
@@ -723,7 +1564,53 @@ index f711441..7ffaa11 100644
      }
      let Ok(ds) = app.session.ds() else { return };
      let doc = ds.doc.clone();
-@@ -1776,3 +1822,20 @@ fn layers(app: &mut FigApp, ui: &mut Ui) {
+@@ -1579,7 +1647,7 @@ fn layers(app: &mut FigApp, ui: &mut Ui) {
+             };
+             a11y::tree_item(&resp, if n.name.is_empty() { tr(n.kind.label()) } else { &n.name }, &info);
+             let is_comp = is_component(&n.kind);
+-            let rr = r.shrink2(vec2(8.0, 0.0));
++            let rr = r.shrink2(vec2(if cfg!(target_arch = "wasm32") { 4.0 } else { 8.0 }, 0.0));
+             let bg = hierarchy_bg(&roots, i - roots_start, rr, pitch - ROW);
+             let in_selected = !selected && bg.is_some();
+             if let Some((rect, corners)) = bg {
+@@ -1598,11 +1666,11 @@ fn layers(app: &mut FigApp, ui: &mut Ui) {
+             // Expand triangle.
+             let fx = |x: f32| crate::widgets::flip_x(rtl, rr, x);
+             if row.has_kids {
+-                let tri = Rect::from_center_size(pos2(fx(x0 + 6.0), r.center().y), vec2(14.0, 14.0));
++                let tri = Rect::from_center_size(pos2(fx(x0 + 8.0), r.center().y), vec2(16.0, 16.0));
+                 let tresp = ui.interact(tri, ui.scope_id().with(("tri", row.id)), Sense::click());
+                 let open = app.ui.expanded.contains(&row.id);
+                 a11y::button(&tresp, if open { tr("Collapse") } else { tr("Expand") });
+-                icons::paint(ui.painter(), tri.shrink(1.0), crate::widgets::disclosure_icon(open, rtl), t.icon_secondary);
++                icons::paint(ui.painter(), tri, crate::widgets::disclosure_icon(open, rtl), t.icon_secondary);
+                 if tresp.clicked() {
+                     if ui.input(|i| i.modifiers.alt) {
+                         deep = Some((row.id, !open));
+@@ -1613,10 +1681,10 @@ fn layers(app: &mut FigApp, ui: &mut Ui) {
+             }
+             let icon = node_icon(&doc, row.id);
+             let shown = n.visible && !row.dimmed;
+-            let icon_col = row_color(&t, is_comp || icon == Icon::Slot, shown, t.icon, t.text_tertiary);
+-            let icon_rect = Rect::from_center_size(pos2(fx(x0 + 22.0), r.center().y), vec2(14.0, 14.0));
++            let icon_col = row_color(&t, is_comp || icon == Icon::Slot, shown, t.icon_secondary, t.text_tertiary);
++            let icon_rect = Rect::from_center_size(pos2(fx(x0 + 28.0), r.center().y), vec2(16.0, 16.0));
+             icons::paint(ui.painter(), icon_rect, icon, icon_col);
+-            let name_x = x0 + 36.0;
++            let name_x = x0 + 40.0;
+             let (buttons_end, buttons) = row_buttons(rr, ui.clip_rect(), name_x, rtl);
+             let toggles = swept_state(ui, r, row, n, &mut sweep);
+             if app.ui.rename.is_some_and(|rn| rn.id == row.id) {
+@@ -1625,7 +1693,7 @@ fn layers(app: &mut FigApp, ui: &mut Ui) {
+                 }
+             } else {
+                 let col = row_color(&t, is_comp, shown, t.text, t.text_tertiary);
+-                let font = name_font(&doc, page, n);
++                let font = if selected && cfg!(target_arch = "wasm32") { semibold(12.0) } else { name_font(&doc, page, n) };
+                 let name = row_name(n).to_string();
+                 // Room before the lock and eye buttons (the row is wide enough for the whole
+                 // name, up to `NAME_ROOM`: a row widened by a deeper name gives no more).
+@@ -1776,3 +1844,20 @@ fn layers(app: &mut FigApp, ui: &mut Ui) {
      }
      let _ = Color32::TRANSPARENT;
  }
@@ -732,23 +1619,45 @@ index f711441..7ffaa11 100644
 +    let t = Tokens::get(ui.ctx());
 +    let rtl = crate::widgets::rtl(ui);
 +    let fx = |x: f32| crate::widgets::flip_x(rtl, hr, x);
-+    let sr = Rect::from_center_size(pos2(fx(hr.max.x - 22.0), hr.center().y), vec2(24.0, 24.0));
++    let sr = Rect::from_center_size(pos2(fx(hr.max.x - 20.0), hr.center().y), vec2(24.0, 24.0));
 +    let sresp = ui.interact(sr, ui.scope_id().with("layer_search_btn"), Sense::click()).tip(tr("Search layers"));
 +    if sresp.hovered() || app.ui.layer_search {
 +        ui.painter().rect_filled(sr, CornerRadius::same(5), t.hover);
 +    }
-+    icons::paint(ui.painter(), crate::widgets::icon_glyph_rect(sr), Icon::Search, t.icon);
++    icons::paint(ui.painter(), crate::widgets::icon_glyph_rect(sr), Icon::Search, t.icon_secondary);
 +    if sresp.clicked() {
 +        app.ui.layer_search = !app.ui.layer_search;
 +        app.ui.layer_filter.clear();
 +    }
 +    sresp.clicked()
 +}
+diff --git a/crates/ui-egui/src/panels/layout_panel.rs b/crates/ui-egui/src/panels/layout_panel.rs
+index 28ee2ea..87336a0 100644
+--- a/crates/ui-egui/src/panels/layout_panel.rs
++++ b/crates/ui-egui/src/panels/layout_panel.rs
+@@ -486,7 +486,7 @@ pub fn close_settings(app: &mut FigApp) -> bool {
+ 
+ /// Commit a padding field's edit: a value typed after a Cmd/Ctrl-click goes to all four sides
+ /// (Guide to auto layout); otherwise to the field's own side or axis.
+-fn padding_field(app: &mut FigApp, ui: &Ui, ids: &[NodeId], key: &str, id: Id, e: Option<FieldEdit>) {
++pub(crate) fn padding_field(app: &mut FigApp, ui: &Ui, ids: &[NodeId], key: &str, id: Id, e: Option<FieldEdit>) {
+     match e {
+         Some(FieldEdit::Set(v)) if widgets::edit_began_with_command(ui, id) => app.set_props(ids, json!({"padding": v.max(0.0)})),
+         e => app.field(ids, key, e, |v| json!(v.max(0.0))),
 diff --git a/crates/ui-egui/src/panels/right.rs b/crates/ui-egui/src/panels/right.rs
-index 7d3717e..499aec6 100644
+index 7d3717e..0596919 100644
 --- a/crates/ui-egui/src/panels/right.rs
 +++ b/crates/ui-egui/src/panels/right.rs
-@@ -175,6 +175,52 @@ pub fn right_panel(app: &mut FigApp, ui: &mut Ui) {
+@@ -26,6 +26,8 @@ mod inspect;
+ mod menu;
+ pub(crate) mod paints;
+ mod stroke;
++#[cfg(target_arch = "wasm32")]
++mod workspace;
+ 
+ pub(crate) use effects::effect_open;
+ use effects::{effects, grids};
+@@ -175,6 +177,53 @@ pub fn right_panel(app: &mut FigApp, ui: &mut Ui) {
      let x = if app.ui.mirrored { edge.max.x } else { edge.min.x };
      ui.painter().vline(x, edge.y_range(), Stroke::new(1.0, t.border));
      let w = ui.available_width();
@@ -756,6 +1665,7 @@ index 7d3717e..499aec6 100644
 +    native_header(app, ui, w, &t);
 +    #[cfg(target_arch = "wasm32")]
 +    {
++        ui.spacing_mut().item_spacing.y = 0.0;
 +        let (tabs, _) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
 +        ui.painter().hline(tabs.x_range(), tabs.bottom(), Stroke::new(1.0, t.border));
 +        let mut x = tabs.left() + 4.0;
@@ -801,7 +1711,7 @@ index 7d3717e..499aec6 100644
      // Top bar: people (you and the others in a live session), present, share.
      let (top, _) = ui.allocate_exact_size(vec2(w, 48.0), Sense::hover());
      // As wide as its label needs (longer in some languages).
-@@ -232,17 +278,34 @@ pub fn right_panel(app: &mut FigApp, ui: &mut Ui) {
+@@ -232,18 +281,43 @@ pub fn right_panel(app: &mut FigApp, ui: &mut Ui) {
          }
          x = r.max.x + 2.0;
      }
@@ -820,13 +1730,22 @@ index 7d3717e..499aec6 100644
      let value = if a11y::active(&zresp.ctx) { format!("{}%", (zoom * 100.0).round()) } else { String::new() };
      a11y::combo(&zresp, tr("Zoom"), &value, a11y::menu_open(&zresp));
 +    if cfg!(target_arch = "wasm32") {
-+        ui.painter().rect(zr, 8.0, t.panel, Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
++        ui.painter().rect(zr, 8.0, t.panel, Stroke::new(1.0, t.border), egui::StrokeKind::Outside);
 +        a11y::ring_around(ui, zr, &zresp);
 +    }
      if zresp.hovered() {
          ui.painter().rect_filled(zr, CornerRadius::same(5), t.hover);
      }
 -    ui.painter().text(pos2(zr.min.x + 6.0, zr.center().y), Align2::LEFT_CENTER, format!("{}%", (zoom * 100.0).round()), regular(11.0), t.text);
+-    icons::paint(ui.painter(), Rect::from_center_size(pos2(zr.max.x - 9.0, zr.center().y), vec2(10.0, 10.0)), Icon::Chevron, t.icon_secondary);
++    #[cfg(target_arch = "wasm32")]
++    let inset = if app.canvas.rect.width() > 365.0 {
++        icons::workspace::zoom_in(ui.painter(), Rect::from_center_size(pos2(zr.left() + 16.0, zr.center().y), vec2(16.0, 16.0)), t.icon);
++        30.0
++    } else {
++        8.0
++    };
++    #[cfg(not(target_arch = "wasm32"))]
 +    let inset = if zr.width() >= 78.0 {
 +        let r = Rect::from_center_size(pos2(zr.left() + 14.0, zr.center().y), vec2(16.0, 16.0));
 +        icons::paint(ui.painter(), r, Icon::Search, t.icon);
@@ -835,10 +1754,11 @@ index 7d3717e..499aec6 100644
 +        6.0
 +    };
 +    ui.painter().text(pos2(zr.min.x + inset, zr.center().y), Align2::LEFT_CENTER, format!("{}%", (zoom * 100.0).round()), regular(11.0), t.text);
-     icons::paint(ui.painter(), Rect::from_center_size(pos2(zr.max.x - 9.0, zr.center().y), vec2(10.0, 10.0)), Icon::Chevron, t.icon_secondary);
++    icons::paint(ui.painter(), Rect::from_center_size(pos2(zr.max.x - 12.0, zr.center().y), vec2(12.0, 12.0)), Icon::Chevron, t.icon_secondary);
      menu_popup(&zresp).width(200.0).show(|ui| {
          for (label, cmd) in [
-@@ -282,24 +345,6 @@ pub fn right_panel(app: &mut FigApp, ui: &mut Ui) {
+             (tr("Zoom in"), "view.zoomIn"),
+@@ -282,24 +356,6 @@ pub fn right_panel(app: &mut FigApp, ui: &mut Ui) {
              }
          }
      });
@@ -863,7 +1783,37 @@ index 7d3717e..499aec6 100644
  }
  
  /// Whether the widget with the keyboard is a field drawn inside `panel`.
-@@ -543,6 +588,10 @@ fn header_label(doc: &Document, sel: &[NodeId], named: Option<(&Node, Icon)>) ->
+@@ -324,6 +380,16 @@ fn design_selection(app: &mut FigApp, ctx: &egui::Context) -> Vec<NodeId> {
+     sel
+ }
+ 
++fn frame_summary(ui: &Ui, doc: &Document, sel: &[NodeId]) -> bool {
++    #[cfg(target_arch = "wasm32")]
++    return workspace::summary(ui, doc, sel);
++    #[cfg(not(target_arch = "wasm32"))]
++    {
++        let _ = (ui, doc, sel);
++        false
++    }
++}
++
+ fn design(app: &mut FigApp, ui: &mut Ui) {
+     let sel = design_selection(app, ui.ctx());
+     let Ok(ds) = app.session.ds() else { return };
+@@ -342,6 +408,12 @@ fn design(app: &mut FigApp, ui: &mut Ui) {
+     }
+     crate::selection_cache::show(&shown, &sel);
+     header(app, ui, &shown, &sel);
++    #[cfg(target_arch = "wasm32")]
++    if vector_edit.is_none() && workspace::summary(ui, &shown, &sel) && app.session.tool.tool != figcraft_engine::ToolId::Scale {
++        widgets::separator(ui);
++        workspace::properties(app, ui, &doc, &shown, &sel);
++        return;
++    }
+     widgets::separator(ui);
+     if crate::mind_outline::section(app, ui, &shown, &sel) {
+         widgets::separator(ui);
+@@ -543,6 +615,10 @@ fn header_label(doc: &Document, sel: &[NodeId], named: Option<(&Node, Icon)>) ->
  fn header(app: &mut FigApp, ui: &mut Ui, doc: &Document, sel: &[NodeId]) {
      let t = Tokens::get(ui.ctx());
      let named = named_component(doc, sel);
@@ -874,32 +1824,70 @@ index 7d3717e..499aec6 100644
      let label = header_label(doc, sel, named);
      let is_frame = sel.len() == 1 && sel.first().and_then(|i| doc.node(*i)).is_some_and(|n| matches!(n.kind, NodeKind::Frame));
      // Frames and groups convert into each other from the type menu.
-@@ -566,7 +615,9 @@ fn header(app: &mut FigApp, ui: &mut Ui, doc: &Document, sel: &[NodeId]) {
+@@ -557,8 +633,9 @@ fn header(app: &mut FigApp, ui: &mut Ui, doc: &Document, sel: &[NodeId]) {
+             }
+         }
+     };
++    let summary = frame_summary(ui, doc, sel);
+     let w = ui.available_width();
+-    let (r, _) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
++    let (r, _) = ui.allocate_exact_size(vec2(w, if cfg!(target_arch = "wasm32") { 43.0 } else { 40.0 }), Sense::hover());
+     // Laid out left to right, then mirrored inside the header in a right-to-left window.
+     let rtl = widgets::rtl(ui);
+     let flip = |rect: Rect| widgets::flip_rect(rtl, r, rect);
+@@ -566,7 +643,11 @@ fn header(app: &mut FigApp, ui: &mut Ui, doc: &Document, sel: &[NodeId]) {
      // the orientation icon floating in the middle of the header.
      // The handoff icon also fits beside the frame controls at the panel minimum.
      // A name keeps clear of the three quick actions on the right.
 -    let max_label_width = if is_frame {
-+    let max_label_width = if web_layer {
++    let max_label_width = if summary {
++        (w - 78.0).max(24.0)
++    } else if web_layer {
 +        (w - 134.0).max(24.0)
 +    } else if is_frame {
          (w - 202.0).clamp(40.0, 120.0)
      } else if named.is_some() {
          (w - 132.0).clamp(40.0, 200.0)
-@@ -592,7 +643,12 @@ fn header(app: &mut FigApp, ui: &mut Ui, doc: &Document, sel: &[NodeId]) {
+@@ -574,8 +655,12 @@ fn header(app: &mut FigApp, ui: &mut Ui, doc: &Document, sel: &[NodeId]) {
+         92.0
+     };
+     let elided = is_frame || is_group || named.is_some();
+-    let shown = if elided { widgets::elide_font(ui, &label, max_label_width, semibold(13.0)) } else { label.clone() };
+-    let text_width = || ui.painter().layout_no_wrap(shown.clone(), semibold(13.0), t.text).size().x;
++    let shown = if elided {
++        widgets::elide_font(ui, &label, max_label_width, semibold(if cfg!(target_arch = "wasm32") { 12.0 } else { 13.0 }))
++    } else {
++        label.clone()
++    };
++    let text_width = || ui.painter().layout_no_wrap(shown.clone(), semibold(if cfg!(target_arch = "wasm32") { 12.0 } else { 13.0 }), t.text).size().x;
+     let label_width = match named {
+         Some(_) => text_width() + 38.0,
+         None if elided => text_width() + 28.0,
+@@ -592,14 +677,20 @@ fn header(app: &mut FigApp, ui: &mut Ui, doc: &Document, sel: &[NodeId]) {
      let fx = |x: f32| widgets::flip_x(rtl, lr, x);
      let text_x = match named {
          Some((_, icon)) => {
 -            icons::paint(ui.painter(), Rect::from_center_size(pos2(fx(lr.min.x + 14.0), lr.center().y), vec2(14.0, 14.0)), icon, COMPONENT);
 +            icons::paint(
 +                ui.painter(),
-+                Rect::from_center_size(pos2(fx(lr.min.x + 14.0), lr.center().y), vec2(14.0, 14.0)),
++                Rect::from_center_size(pos2(fx(lr.min.x + 12.0), lr.center().y), vec2(16.0, 16.0)),
 +                icon,
 +                if web_layer { t.icon_secondary } else { COMPONENT },
 +            );
              lr.min.x + 26.0
          }
          None => lr.min.x + 8.0,
-@@ -607,29 +663,43 @@ fn header(app: &mut FigApp, ui: &mut Ui, doc: &Document, sel: &[NodeId]) {
+     };
+     let align = if rtl { Align2::RIGHT_CENTER } else { Align2::LEFT_CENTER };
+-    let label_rect = ui.painter().text(pos2(fx(text_x), lr.center().y), align, &shown, semibold(13.0), t.text);
+-    if is_frame || is_group {
++    let label_rect =
++        ui.painter().text(pos2(fx(text_x), lr.center().y), align, &shown, semibold(if cfg!(target_arch = "wasm32") { 12.0 } else { 13.0 }), t.text);
++    if (is_frame || is_group) && !summary {
+         let chevron_x = if rtl { label_rect.left() - 8.0 } else { label_rect.right() + 8.0 };
+         icons::paint(ui.painter(), Rect::from_center_size(pos2(chevron_x, lr.center().y), vec2(10.0, 10.0)), Icon::Chevron, t.icon_secondary);
+     }
+@@ -607,29 +698,45 @@ fn header(app: &mut FigApp, ui: &mut Ui, doc: &Document, sel: &[NodeId]) {
          menu_popup(&resp).width(180.0).show(|ui| kind_items(app, ui, false));
      }
      if is_frame {
@@ -947,6 +1935,8 @@ index 7d3717e..499aec6 100644
              egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
                  kind_items(app, ui, true);
 +                if web_layer {
++                    #[cfg(target_arch = "wasm32")]
++                    workspace::advanced(ui);
 +                    for (label, command) in [(tr("Swap orientation"), "frame.swapOrientation"), (tr("Fit to contents"), "object.resizeToFit")] {
 +                        if menu_item(ui, label, crate::shortcuts::shortcut(command).unwrap_or("")) {
 +                            app.run(command, json!({"ids": sel}));
@@ -961,6 +1951,387 @@ index 7d3717e..499aec6 100644
                  ui.separator();
                  let mut cat = "";
                  for (c, name, pw, ph) in figcraft_engine::cmd::create::FRAME_PRESETS {
+@@ -646,7 +753,7 @@ fn header(app: &mut FigApp, ui: &mut Ui, doc: &Document, sel: &[NodeId]) {
+         });
+     }
+     // Quick actions on the right.
+-    let mut x = r.max.x - 8.0;
++    let mut x = r.max.x - if cfg!(target_arch = "wasm32") { 6.0 } else { 8.0 };
+     let (mask_label, mask_cmd) = mask_action(doc, sel);
+     let actions = [
+         (Icon::Component, tr("Create component"), "component.create"),
+@@ -658,10 +765,20 @@ fn header(app: &mut FigApp, ui: &mut Ui, doc: &Document, sel: &[NodeId]) {
+     // A component or component set already selected has nothing to create (#892).
+     let can_create = figcraft_engine::cmd::component::can_create(doc, sel);
+     for (icon, label, cmd) in actions.into_iter().rev().filter(|a| a.2 != "component.create" || can_create) {
++        if summary && cmd != "component.create" {
++            continue;
++        }
+         // With several layers the component button is a dropdown: a small chevron sits beside its icon.
+         let dropdown = cmd == "component.create" && sel.len() > 1;
+-        let bw = if dropdown { 34.0 } else { 24.0 };
+-        let br = flip(Rect::from_min_size(pos2(x - bw, r.center().y - 12.0), vec2(bw, 24.0)));
++        let bw = if dropdown {
++            34.0
++        } else if cfg!(target_arch = "wasm32") {
++            28.0
++        } else {
++            24.0
++        };
++        let bh = if cfg!(target_arch = "wasm32") { 28.0 } else { 24.0 };
++        let br = flip(Rect::from_min_size(pos2(x - bw, r.center().y - bh / 2.0), vec2(bw, bh)));
+         // The release mask label already names its key (see `mask_action`).
+         let tip = if matches!(cmd, "bool.union" | "object.releaseMask") { label } else { crate::shortcuts::tip(label, cmd) };
+         let bresp = ui.interact(br, ui.scope_id().with(("qa", cmd)), Sense::click()).tip(tip);
+@@ -671,7 +788,12 @@ fn header(app: &mut FigApp, ui: &mut Ui, doc: &Document, sel: &[NodeId]) {
+             ("bool.union", Some(op)) => crate::layers::op_icon(op),
+             _ => icon,
+         };
+-        icons::paint(ui.painter(), crate::widgets::icon_glyph_rect(br), icon, t.icon);
++        icons::paint(
++            ui.painter(),
++            Rect::from_center_size(br.center(), vec2(16.0, 16.0)),
++            icon,
++            if cfg!(target_arch = "wasm32") { t.icon_secondary } else { t.icon },
++        );
+         if dropdown {
+             icons::paint(ui.painter(), Rect::from_center_size(pos2(br.max.x - 6.0, br.center().y), vec2(8.0, 8.0)), Icon::Chevron, t.icon_secondary);
+         }
+diff --git a/crates/ui-egui/src/panels/right/effects.rs b/crates/ui-egui/src/panels/right/effects.rs
+index d6b2748..550a551 100644
+--- a/crates/ui-egui/src/panels/right/effects.rs
++++ b/crates/ui-egui/src/panels/right/effects.rs
+@@ -13,9 +13,11 @@ pub(crate) fn effects(app: &mut FigApp, ui: &mut Ui, doc: &Document, sel: &[Node
+     let ids = sel.to_vec();
+     let list = common(doc, sel, |n| n.effects.clone());
+     let empty = list.as_ref().is_none_or(|l| l.is_empty());
+-    let (clicked, header) = widgets::section_header_resp(ui, tr("Effects"), &[(Icon::Styles, tr("Styles")), (Icon::Plus, tr("Add effect"))], empty);
++    let buttons = [(Icon::Styles, tr("Styles")), (Icon::Plus, tr("Add effect"))];
++    let start = usize::from(super::frame_summary(ui, doc, sel));
++    let (clicked, header) = widgets::section_header_resp(ui, tr("Effects"), &buttons[start..], empty);
+     if let Some(i) = clicked {
+-        if i == 1 {
++        if i + start == 1 {
+             app.run("effect.add", json!({"ids": ids, "type": "dropShadow"}));
+         } else {
+             style_picker::open(app, ui, &ids, StyleSlot::Effect);
+diff --git a/crates/ui-egui/src/panels/right/menu.rs b/crates/ui-egui/src/panels/right/menu.rs
+index cc16ac6..80d7fa2 100644
+--- a/crates/ui-egui/src/panels/right/menu.rs
++++ b/crates/ui-egui/src/panels/right/menu.rs
+@@ -335,6 +335,7 @@ pub(crate) fn row(ui: &mut Ui, h: f32, add: impl FnOnce(&mut Ui)) {
+ 
+ /// [`row`], returning the area the row takes.
+ pub(crate) fn row_rect(ui: &mut Ui, h: f32, add: impl FnOnce(&mut Ui)) -> Rect {
++    let h = if cfg!(target_arch = "wasm32") && h == 32.0 { 36.0 } else { h };
+     block(ui, h, (h - FIELD_H) / 2.0, add)
+ }
+ 
+@@ -353,6 +354,7 @@ pub(crate) fn block(ui: &mut Ui, h: f32, inset_y: f32, add: impl FnOnce(&mut Ui)
+ /// controls (a highlighted fill, stroke or effect row).
+ pub(crate) fn row_target(ui: &mut Ui, h: f32, fill: Option<Color32>, add: impl FnOnce(&mut Ui)) -> egui::Response {
+     let w = ui.available_width();
++    let h = if cfg!(target_arch = "wasm32") && h == 32.0 { 36.0 } else { h };
+     let (r, resp) = ui.allocate_exact_size(vec2(w, h), Sense::CLICK);
+     if let Some(fill) = fill {
+         ui.painter().rect_filled(r, CornerRadius::ZERO, fill);
+diff --git a/crates/ui-egui/src/panels/right/paints.rs b/crates/ui-egui/src/panels/right/paints.rs
+index 235bd72..5c79740 100644
+--- a/crates/ui-egui/src/panels/right/paints.rs
++++ b/crates/ui-egui/src/panels/right/paints.rs
+@@ -555,7 +555,8 @@ pub(crate) fn paints(app: &mut FigApp, ui: &mut Ui, doc: &Document, sel: &[NodeI
+     // The section's right-click menu adds the copied paint (`fill.paste` / `stroke.paste`).
+     let paste = if fills { tr("Paste fill") } else { tr("Paste stroke") };
+     let add = (Icon::Plus, if fills { tr("Add fill") } else { tr("Add stroke") });
+-    let buttons = if region { vec![add] } else { vec![(Icon::Styles, tr("Styles")), add] };
++    let summary = keyframe.is_none() && super::frame_summary(ui, doc, sel);
++    let buttons = if region || summary { vec![add] } else { vec![(Icon::Styles, tr("Styles")), add] };
+     let (clicked, header) = widgets::section_header_resp(ui, title, &buttons, empty);
+     if let Some(i) = clicked {
+         if buttons.get(i).is_some_and(|(icon, _)| *icon == Icon::Plus) {
+@@ -607,7 +608,7 @@ pub(crate) fn paints(app: &mut FigApp, ui: &mut Ui, doc: &Document, sel: &[NodeI
+             let first_solid = l.iter().position(|p| matches!(p.kind, PaintKind::Solid { .. }));
+             for (i, p) in l.iter().enumerate().rev() {
+                 let animated = keyframe.is_some() && first_solid == Some(i);
+-                let r = paint_row(app, ui, &ids, i, p, fills, source, keyframe, animated, linked.as_deref());
++                let r = paint_row(app, ui, &ids, i, p, fills, source, keyframe, animated, linked.as_deref(), summary);
+                 if drag.row_clicked(ui, i, r, r, || paint_label(p)) {
+                     crate::property_rows::click(app, if fills { PropertyKind::Fill } else { PropertyKind::Stroke }, i, &ids, r);
+                 }
+@@ -628,6 +629,11 @@ pub(crate) fn paints(app: &mut FigApp, ui: &mut Ui, doc: &Document, sel: &[NodeI
+         let weight = common(doc, sel, |n| n.stroke.weight);
+         let align = common(doc, sel, |n| n.stroke.align);
+         row(ui, 32.0, |ui| {
++            #[cfg(target_arch = "wasm32")]
++            if summary {
++                super::workspace::stroke(app, ui, &ids, weight, align);
++                return;
++            }
+             // The row is the panel's width: the two fields split what the buttons at its end leave,
+             // so the align field and the weight field are the same column (76 at the default width
+             // with two buttons, 88 with one). The buttons are 24 pt each, 4 apart on the icon grid.
+@@ -814,6 +820,7 @@ fn paint_row(
+     keyframe: Option<NodeId>,
+     animated: bool,
+     style: Option<&str>,
++    summary: bool,
+ ) -> Rect {
+     let t = Tokens::get(ui.ctx());
+     let ids = ids.to_vec();
+@@ -850,7 +857,11 @@ fn paint_row(
+     };
+     let resp = row_target(ui, 32.0, highlight, |ui| {
+         // A fill row has a third button (hide from exports), 28 more with its gap.
+-        let w = ui.available_width() - 60.0 - if fills { 28.0 } else { 0.0 } - if animated { 32.0 } else { 0.0 };
++        let w = if summary {
++            ui.available_width() - 54.0
++        } else {
++            ui.available_width() - 60.0 - if fills { 28.0 } else { 0.0 } - if animated { 32.0 } else { 0.0 }
++        };
+         let (sresp, e) = widgets::paint_field(ui, Id::unique(("swatch", fills, i)), Id::unique(("pop", fills, i)), &display, w, |child, text_r| {
+             let r = child.max_rect();
+             // The variable bound to this paint's colour (its key on the layers: `fill` or `fills/<i>/color`).
+@@ -942,19 +953,38 @@ fn paint_row(
+         }
+         // The row's buttons are one group on the grid: 24 each, 4 between them. A fill's first
+         // one keeps it on the canvas but out of exports: pressed while it is.
+-        let (export, toggle, remove) = widgets::tight_end_n(ui, if fills { 3 } else { 2 }, |ui| {
+-            let export = fills.then(|| {
+-                let label = tr("Hide from exports");
+-                let r = icons::button(ui, Icon::Export, 24.0, !p.show_in_export, label);
+-                crate::a11y::toggle(&r, label, !p.show_in_export);
+-                r.clicked()
+-            });
+-            (
+-                export.unwrap_or(false),
+-                icons::button(ui, if p.visible { Icon::Eye } else { Icon::EyeOff }, 24.0, false, tr("Toggle visibility")).clicked(),
+-                icons::button(ui, Icon::Minus, 24.0, false, tr("Remove")).clicked(),
+-            )
+-        });
++        let show_export = fills && !summary;
++        let (export, toggle, remove) = if summary {
++            let rtl = widgets::rtl(ui);
++            let row = ui.max_rect();
++            let action = |offset: f32, icon, title: &'static str| {
++                let center = pos2(row.right() + 6.0 - offset, row.center().y);
++                let r = widgets::flip_rect(rtl, row, Rect::from_center_size(center, vec2(28.0, 28.0)));
++                let resp = ui.interact(r, ui.scope_id().with(("ws_paint", fills, i, title)), egui::Sense::click()).tip(title);
++                if resp.hovered() {
++                    ui.painter().rect_filled(r, egui::CornerRadius::same(6), t.hover);
++                }
++                icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(16.0, 16.0)), icon, t.icon_secondary);
++                resp.clicked()
++            };
++            let toggle = action(42.0, if p.visible { Icon::Eye } else { Icon::EyeOff }, tr("Toggle visibility"));
++            let remove = action(14.0, Icon::Minus, tr("Remove"));
++            (false, toggle, remove)
++        } else {
++            widgets::tight_end_n(ui, if show_export { 3 } else { 2 }, |ui| {
++                let export = show_export.then(|| {
++                    let label = tr("Hide from exports");
++                    let r = icons::button(ui, Icon::Export, 24.0, !p.show_in_export, label);
++                    crate::a11y::toggle(&r, label, !p.show_in_export);
++                    r.clicked()
++                });
++                (
++                    export.unwrap_or(false),
++                    icons::button(ui, if p.visible { Icon::Eye } else { Icon::EyeOff }, 24.0, false, tr("Toggle visibility")).clicked(),
++                    icons::button(ui, Icon::Minus, 24.0, false, tr("Remove")).clicked(),
++                )
++            })
++        };
+         if export {
+             app.run(cmd, json!({"ids": ids, "index": i, "showInExport": !p.show_in_export}));
+         }
+diff --git a/crates/ui-egui/src/panels/right/workspace.rs b/crates/ui-egui/src/panels/right/workspace.rs
+new file mode 100644
+index 0000000..5929de7
+--- /dev/null
++++ b/crates/ui-egui/src/panels/right/workspace.rs
+@@ -0,0 +1,183 @@
++//! Short frame inspector for the hosted editor. Use the same commands,
++//! variable pickers, scrub interactions and undo grouping as the full panel.
++use super::*;
++use figcraft_doc::{LayoutMode, Sizing};
++
++fn expanded(ui: &Ui) -> bool {
++    ui.data(|data| data.get_temp::<bool>(Id::unique("ws_full_frame"))).unwrap_or(false)
++}
++
++pub(super) fn summary(ui: &Ui, doc: &Document, sel: &[NodeId]) -> bool {
++    sel.len() == 1 && doc.node(sel[0]).is_some_and(|n| matches!(n.kind, NodeKind::Frame)) && !figcraft_engine::board::is_board(doc) && !expanded(ui)
++}
++
++// The existing layer menu retains access to the complete editor, including
++// grids, per-side controls, constraints, visibility, style and layout settings.
++pub(super) fn advanced(ui: &mut Ui) {
++    let all = expanded(ui);
++    if menu_check(ui, all, tr("All frame properties"), "") {
++        ui.data_mut(|d| d.insert_temp(Id::unique("ws_full_frame"), !all));
++        ui.close();
++    }
++}
++
++fn col(ui: &Ui) -> f32 {
++    ((ui.available_width() - widgets::GUTTER) / 2.0).max(40.0)
++}
++fn end(ui: &mut Ui, content: bool) {
++    if content {
++        ui.add_space(8.0);
++    }
++    widgets::separator(ui);
++}
++
++pub(super) fn properties(app: &mut FigApp, ui: &mut Ui, doc: &Arc<Document>, shown: &Arc<Document>, ids: &[NodeId]) {
++    let Some(n) = shown.node(ids[0]) else {
++        return;
++    };
++    let facts = in_instance(ui.ctx(), shown, ids);
++    let pv = position_values(ui.ctx(), doc, ids);
++    widgets::section_header(ui, tr("Position"), &[], false);
++    ui.add_enabled_ui(!facts.nested, |ui| {
++        row(ui, 36.0, |ui| {
++            let width = col(ui);
++            let x = widgets::number_field_mixed(ui, Id::unique("pos_x"), Lead::Text("X"), pv.x, "", width, 1.0);
++            app.field_of(ids, "x", x, x_of, |v| json!(v));
++            let y = widgets::number_field_mixed(ui, Id::unique("pos_y"), Lead::Text("Y"), pv.y, "", width, 1.0);
++            app.field_of(ids, "y", y, y_of, |v| json!(v));
++        });
++        row(ui, 36.0, |ui| {
++            let e = widgets::number_field_mixed(ui, Id::unique("pos_rot"), Lead::Icon(Icon::Angle, tr("Rotation")), pv.rot, "°", col(ui), 1.0);
++            app.field_of(ids, "absoluteRotation", e, rot_of, |v| json!(v));
++        });
++    });
++    end(ui, true);
++    let auto = n.layout.is_some();
++    let button = if auto { (Icon::Minus, tr("Remove auto layout")) } else { (Icon::Plus, tr("Add auto layout")) };
++    let list = if facts.any { &[][..] } else { std::slice::from_ref(&button) };
++    if widgets::section_header(ui, if auto { tr("Auto layout") } else { tr("Layout") }, list, false).is_some() {
++        app.run(if auto { "layout.remove" } else { "layout.add" }, json!({"ids":ids}));
++    }
++    row(ui, 36.0, |ui| {
++        let w = col(ui);
++        for (field, label, id, value, sizing) in
++            [("width", "W", "lay_w", n.width, n.child_layout.sizing_h), ("height", "H", "lay_h", n.height, n.child_layout.sizing_v)]
++        {
++            let start = ui.available_rect_before_wrap().min;
++            let e = crate::variable_ui::number_field_mixed(
++                app,
++                ui,
++                ids,
++                field,
++                Id::unique(id),
++                Lead::Text(label),
++                Some((value * 100.0).round() / 100.0),
++                "",
++                w,
++            );
++            app.field_of(ids, field, e, |_, node| if field == "width" { node.width } else { node.height }, |v| json!(v.max(0.0)));
++            let rect = Rect::from_min_size(start, vec2(w, FIELD_H));
++            if sizing != Sizing::Fixed
++                && !ui.rect_contains_pointer(rect)
++                && !a11y::field_focused(ui.ctx())
++                && crate::variable_ui::bound_name(shown, ids, field).is_none()
++            {
++                let ink = Tokens::get(ui.ctx()).text_secondary;
++                let tag = crate::layout_panel::sizing_name(sizing);
++                let value_width = ui.painter().layout_no_wrap(widgets::fmt_num(value), regular(12.0), ink).size().x;
++                if value_width < w - 66.0 {
++                    ui.painter().text(rect.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, tag, regular(12.0), ink);
++                }
++            }
++        }
++    });
++    if let Some(layout) = &n.layout {
++        row(ui, 36.0, |ui| {
++            let w = col(ui);
++            let vertical = layout.mode == LayoutMode::Vertical;
++            let modes = [(Icon::LayoutV, tr("Vertical")), (Icon::LayoutH, tr("Horizontal")), (Icon::LayoutGrid, tr("Grid"))];
++            let count = if layout.mode == LayoutMode::Grid { 3 } else { 2 };
++            let active = if count == 3 { 2 } else { usize::from(!vertical) };
++            ui.add_enabled_ui(!facts.any, |ui| {
++                if let Some(i) = widgets::segmented(ui, &modes[..count], Some(active), w / count as f32) {
++                    let mode = ["vertical", "horizontal", "grid"][i];
++                    app.set_props(ids, json!({"layout":mode}));
++                }
++            });
++            let gap = (!layout.main_align.is_auto_gap()).then_some(layout.gap);
++            let e = crate::variable_ui::number_field_or(app, ui, ids, "gap", Id::unique("al_gap"), gap, w, tr("Auto"), Lead::Text(tr("Gap")), "");
++            app.field(ids, "gap", e, |v| json!(v));
++        });
++        row(ui, 36.0, |ui| {
++            let w = col(ui);
++            let [top, right, bottom, left] = layout.padding;
++            for (key, id, icon, tip, value) in [
++                ("paddingHorizontal", "al_padh", Icon::PaddingH, tr("Horizontal padding"), (left == right).then_some(left)),
++                ("paddingVertical", "al_padv", Icon::PaddingV, tr("Vertical padding"), (top == bottom).then_some(top)),
++            ] {
++                let id = Id::unique(id);
++                let e = crate::variable_ui::number_field(app, ui, ids, key, id, Lead::Icon(icon, tip), value, "", w);
++                crate::layout_panel::padding_field(app, ui, ids, key, id, e);
++            }
++        });
++    }
++    end(ui, true);
++    widgets::section_header(ui, tr("Appearance"), &[], false);
++    row(ui, 36.0, |ui| {
++        let w = col(ui);
++        let e = crate::variable_ui::number_field_mixed(
++            app,
++            ui,
++            ids,
++            "opacity",
++            Id::unique("ap_op"),
++            Lead::Icon(Icon::Opacity, tr("Opacity")),
++            Some((f64::from(n.opacity) * 100.0).round()),
++            "%",
++            w,
++        );
++        app.field_of(ids, "opacity", e, |_, n| f64::from(n.opacity) * 100.0, |v| json!((v / 100.0).clamp(0.0, 1.0)));
++        let e = crate::variable_ui::number_field_mixed(
++            app,
++            ui,
++            ids,
++            "cornerRadius",
++            Id::unique("ap_rad"),
++            Lead::Icon(Icon::CornerRadius, tr("Corner radius")),
++            n.corners.uniform(),
++            "",
++            w,
++        );
++        app.field_of(ids, "cornerRadius", e, |_, n| n.corners.radii.into_iter().fold(0.0, f64::max), |v| json!(v.max(0.0)));
++    });
++    end(ui, true);
++    paints(app, ui, shown, ids, true, None);
++    end(ui, !n.fills.is_empty());
++    paints(app, ui, shown, ids, false, None);
++    end(ui, !n.strokes.is_empty());
++    effects(app, ui, shown, ids);
++    end(ui, !n.effects.is_empty());
++    crate::export_panel::section(app, ui, shown, ids);
++    end(ui, !n.exports.is_empty());
++}
++
++pub(super) fn stroke(app: &mut FigApp, ui: &mut Ui, ids: &[NodeId], weight: Option<f64>, align: Option<StrokeAlign>) {
++    let w = col(ui);
++    let e = crate::variable_ui::number_field_mixed(app, ui, ids, "strokeWeight", Id::unique("stroke_w"), Lead::Text(tr("Weight")), weight, "", w);
++    app.field_of(ids, "strokeWeight", e, |_, n| n.stroke.weight, |v| json!(v.max(0.0)));
++    let options = [
++        (StrokeAlign::Inside, tr("Inside"), "inside"),
++        (StrokeAlign::Center, tr("Center"), "center"),
++        (StrokeAlign::Outside, tr("Outside"), "outside"),
++    ];
++    let label = options.iter().find(|(a, _, _)| Some(*a) == align).map_or(tr("Mixed"), |(_, l, _)| *l);
++    let resp = widgets::dropdown(ui, label, w, None);
++    menu_popup(&resp).show(|ui| {
++        for (_, label, value) in options {
++            if menu_item(ui, label, "") {
++                app.set_props(ids, json!({"strokeAlign":value}));
++                ui.close();
++            }
++        }
++    });
++}
 diff --git a/crates/ui-egui/src/panels/versions.rs b/crates/ui-egui/src/panels/versions.rs
 index 2c98b80..c46def0 100644
 --- a/crates/ui-egui/src/panels/versions.rs
@@ -1012,6 +2383,62 @@ index eab56b3..b9ba768 100644
                      ui.painter().rect_filled(r, CornerRadius::same(5), if dark { Color32::from_white_alpha(20) } else { t.hover });
                  }
                  let color = if resp.hovered() || dark { header_text(t, dark) } else { t.text_secondary };
+diff --git a/crates/ui-egui/src/theme.rs b/crates/ui-egui/src/theme.rs
+index dbd1ffc..00682a1 100644
+--- a/crates/ui-egui/src/theme.rs
++++ b/crates/ui-egui/src/theme.rs
+@@ -535,6 +535,12 @@ pub fn apply_with(ctx: &Context, t: Tokens, reduce_motion: bool) {
+             (TextStyle::Monospace, FontId::new(11.0, FontFamily::Monospace)),
+         ]
+         .into();
++        #[cfg(target_arch = "wasm32")]
++        for style in [TextStyle::Small, TextStyle::Button, TextStyle::Body, TextStyle::Monospace] {
++            if let Some(font) = s.text_styles.get_mut(&style) {
++                font.size = 12.0;
++            }
++        }
+         s.interaction.tooltip_delay = 0.4;
+         s.animation_time = if reduce_motion { 0.0 } else { ANIMATION_TIME };
+         s.scroll_animation = if reduce_motion { egui::style::ScrollAnimation::none() } else { egui::style::ScrollAnimation::default() };
+@@ -639,6 +645,20 @@ pub fn install_fonts(ctx: &Context, system: bool, cjk: u8) {
+     // Figtree first; Inter after it draws the letters Figtree lacks (Cyrillic, Greek, Vietnamese)
+     // and the whole UI with a craft-fonts checkout that has no Figtree.
+     let (mut regular, mut semi) = (Vec::new(), Vec::new());
++    // Interface faces only. Never register these as design resources.
++    #[cfg(target_arch = "wasm32")]
++    {
++        for (name, bytes) in [
++            ("Geist", include_bytes!(concat!(env!("WS_DESIGN_FONT_DIR"), "Geist-Regular.ttf")).as_slice()),
++            ("Geist Medium", include_bytes!(concat!(env!("WS_DESIGN_FONT_DIR"), "Geist-Medium.ttf")).as_slice()),
++            ("Geist Mono", include_bytes!(concat!(env!("WS_DESIGN_FONT_DIR"), "GeistMono-Regular.ttf")).as_slice()),
++        ] {
++            fonts.font_data.insert(name.into(), Arc::new(FontData::from_static(bytes)));
++        }
++        regular.push("Geist".into());
++        semi.push("Geist Medium".into());
++        fonts.families.entry(FontFamily::Monospace).or_default().insert(0, "Geist Mono".into());
++    }
+     for family in ["Figtree", "Inter"] {
+         let Some(r) = find(family, "Regular") else { continue };
+         let key = family.to_lowercase();
+@@ -801,6 +821,8 @@ pub fn font_data(face: &figcraft_text::Face) -> FontData {
+ }
+ 
+ pub fn semibold(size: f32) -> FontId {
++    #[cfg(target_arch = "wasm32")]
++    let size = if (10.0..12.0).contains(&size) { 12.0 } else { size };
+     FontId::new(size, FontFamily::Name("semibold".into()))
+ }
+ 
+@@ -839,6 +861,8 @@ pub fn paint_app_icon(ui: &egui::Ui, rect: egui::Rect) {
+ }
+ 
+ pub fn regular(size: f32) -> FontId {
++    #[cfg(target_arch = "wasm32")]
++    let size = if (10.0..12.0).contains(&size) { 12.0 } else { size };
+     FontId::new(size, FontFamily::Proportional)
+ }
+ 
 diff --git a/crates/ui-egui/src/toolbar.rs b/crates/ui-egui/src/toolbar.rs
 index 771f93f..b6a4a85 100644
 --- a/crates/ui-egui/src/toolbar.rs
@@ -1046,10 +2473,10 @@ index 771f93f..b6a4a85 100644
      if ink_bar || app.ui.tool_flyout.is_some() || !app.session.can_return_to_instance() {
 diff --git a/crates/ui-egui/src/toolbar/workspace.rs b/crates/ui-egui/src/toolbar/workspace.rs
 new file mode 100644
-index 0000000..ebb177b
+index 0000000..c5674a2
 --- /dev/null
 +++ b/crates/ui-egui/src/toolbar/workspace.rs
-@@ -0,0 +1,346 @@
+@@ -0,0 +1,373 @@
 +//! The web port edits the one archive Work System attached. All document UI
 +//! remains local to egui. The header can ask for a named action, never a
 +//! command string, script, path or arbitrary engine parameters.
@@ -1072,17 +2499,22 @@ index 0000000..ebb177b
 +    let neutral = |light, dark| Color32::from_gray(if t.dark { dark } else { light });
 +    t.panel = neutral(255, 10);
 +    t.bg = t.panel;
-+    t.canvas = neutral(245, 24);
-+    t.text = neutral(10, 250);
++    t.canvas = neutral(245, 23);
++    t.text = neutral(0, 255);
 +    t.icon = t.text;
-+    t.text_secondary = neutral(110, 163);
++    t.text_secondary = neutral(115, 163);
 +    t.icon_secondary = t.text_secondary;
-+    t.border = neutral(232, 41);
-+    t.field = neutral(245, 38);
++    t.border = neutral(242, 22);
++    t.field = neutral(245, 23);
++    t.border_strong = neutral(229, 64);
++    t.field_hover_border = t.border_strong;
 +    t.hover = t.field;
 +    t.pressed = neutral(229, 56);
-+    let accent = if accent == theme::BRAND { Color32::from_rgb(25, 91, 239) } else { accent };
++    let accent = if accent == theme::BRAND { if t.dark { Color32::from_rgb(96, 165, 250) } else { Color32::from_rgb(37, 99, 235) } } else { accent };
 +    t = t.with_accent(accent);
++    if accent == Color32::from_rgb(96, 165, 250) || accent == Color32::from_rgb(37, 99, 235) {
++        t.accent_strong = accent;
++    }
 +    t.selected_row = t.field;
 +    t.selected_row_child = t.panel;
 +    t
@@ -1217,13 +2649,19 @@ index 0000000..ebb177b
 +        a11y::toggle(&resp, label, on);
 +        a11y::area(&mut app.ui.nav, Region::Toolbar, r);
 +        let fill = if on || resp.hovered() { t.hover } else { t.panel };
-+        ui.painter().rect(r, 8.0, fill, Stroke::new(1.0, t.border), StrokeKind::Inside);
++        ui.painter().rect(r, 8.0, fill, Stroke::new(1.0, t.border), StrokeKind::Outside);
 +        a11y::ring_around(ui, r, &resp);
-+        let center = if r.width() > 36.0 { pos2(r.left() + 15.0, r.center().y) } else { r.center() };
-+        icons::paint(ui.painter(), Rect::from_center_size(center, vec2(16.0, 16.0)), icon, t.icon_secondary);
++        let small = r.width() <= 66.0;
++        let center = if r.width() > 36.0 { pos2(r.left() + if small { 12.0 } else { 16.0 }, r.center().y) } else { r.center() };
++        let glyph = Rect::from_center_size(center, vec2(16.0, 16.0));
++        if side == MobilePanel::Left {
++            icons::workspace::panel_left(ui.painter(), glyph, t.icon_secondary);
++        } else {
++            icons::paint(ui.painter(), glyph, icon, t.icon_secondary);
++        }
 +        if r.width() > 36.0 {
-+            let shown = crate::widgets::elide_font(ui, label, r.width() - 33.0, semibold(12.0));
-+            ui.painter().text(center + vec2(13.0, 0.0), Align2::LEFT_CENTER, shown, semibold(12.0), t.text);
++            let shown = crate::widgets::elide_font(ui, label, r.width() - if small { 26.0 } else { 38.0 }, semibold(12.0));
++            ui.painter().text(center + vec2(if small { 10.0 } else { 14.0 }, 0.0), Align2::LEFT_CENTER, shown, semibold(12.0), t.text);
 +        }
 +        if resp.clicked() {
 +            if side == MobilePanel::Left && !on {
@@ -1242,13 +2680,13 @@ index 0000000..ebb177b
 +        let t = Tokens::get(ctx);
 +        let toolbar = ui.max_rect();
 +        a11y::region(&mut app.ui.nav, ui, Region::Toolbar, egui::accesskit::Role::Toolbar, tr("Design tools"));
-+        ui.painter().rect(toolbar, 8.0, t.panel, Stroke::new(1.0, t.border), StrokeKind::Inside);
-+        let step = toolbar.width() / groups.len() as f32;
++        ui.painter().rect(toolbar, 8.0, t.panel, Stroke::new(1.0, t.border), StrokeKind::Outside);
++        let step = (toolbar.width() + 2.0) / groups.len() as f32;
 +        for (i, group) in groups.iter().enumerate() {
 +            let current = app.session.tool.tool;
 +            let active = group.tools.iter().find(|(id, _)| *id == current);
 +            let (tool, icon) = active.copied().unwrap_or(group.tools[0]);
-+            let pos = pos2(toolbar.left() + (i as f32 + 0.5) * step, toolbar.center().y);
++            let pos = pos2(toolbar.left() - 1.0 + (i as f32 + 0.5) * step, toolbar.center().y);
 +            let r = Rect::from_center_size(pos, vec2((step - 2.0).max(1.0), 28.0));
 +            let resp = ui.interact(r, ui.scope_id().with(group.key), Sense::click()).tip(format!(
 +                "{}  {} · {}",
@@ -1332,17 +2770,22 @@ index 0000000..ebb177b
 +        let label_ink = theme::text_ink(t.text, background);
 +        let r = ui.max_rect();
 +        let step = r.width() / parts.len() as f32;
-+        let mut x = r.left();
++        let mut x = r.left() + 4.0;
 +        for (i, &(icon, name)) in parts.iter().enumerate() {
 +            if i > 0 {
-+                icons::paint(ui.painter(), Rect::from_center_size(pos2(x + 9.0, r.center().y), vec2(14.0, 14.0)), Icon::ChevronRight, icon_ink);
-+                x += 18.0;
++                x += 3.0;
++                icons::paint(ui.painter(), Rect::from_center_size(pos2(x + 9.0, r.center().y), vec2(12.0, 12.0)), Icon::ChevronRight, icon_ink);
++                x += 24.0;
 +            }
-+            icons::paint(ui.painter(), Rect::from_center_size(pos2(x + 9.0, r.center().y), vec2(16.0, 16.0)), icon, icon_ink);
-+            x += 20.0;
-+            let w = if i + 1 == parts.len() { r.right() - x } else { step - 22.0 };
-+            let text = crate::widgets::elide_font(ui, name, w.max(1.0), regular(12.0));
-+            let painted = ui.painter().text(pos2(x, r.center().y), Align2::LEFT_CENTER, text, regular(12.0), label_ink);
++            if i > 0 || icon != Icon::Page || app.canvas.rect.width() > 365.0 {
++                icons::paint(ui.painter(), Rect::from_center_size(pos2(x + 8.0, r.center().y), vec2(16.0, 16.0)), icon, icon_ink);
++                x += 22.0;
++            }
++            let w = if i + 1 == parts.len() { r.right() - x } else { step - 32.0 };
++            let page = icon == Icon::Page && compact && i == 0;
++            let font = if page { regular(12.0) } else { semibold(12.0) };
++            let text = crate::widgets::elide_font(ui, name, w.max(1.0), font.clone());
++            let painted = ui.painter().text(pos2(x, r.center().y), Align2::LEFT_CENTER, text, font, if page { icon_ink } else { label_ink });
 +            ui.interact(painted, ui.scope_id().with(i), Sense::hover()).on_hover_text(name);
 +            x = painted.right();
 +        }
@@ -1362,7 +2805,9 @@ index 0000000..ebb177b
 +    // The host measures CSS pixels. Its compact header can change independently
 +    // of egui's interface scale, so use the width decision from the adapter.
 +    let show_dock = ctx.data(|d| d.get_temp::<(u64, bool, bool)>(Id::unique("ws_header"))) == Some((uid, true, true));
-+    let zoom_w = if bounds.width() < 350.0 { 64.0 } else { 86.0 };
++    let pct = (app.session.ds().map_or(1.0, |ds| ds.view.zoom) * 100.0).round();
++    let label_w = ctx.fonts_mut(|f| f.layout_no_wrap(format!("{pct}%"), regular(12.0), Color32::WHITE).size().x);
++    let zoom_w = label_w.ceil() + if bounds.width() < 350.0 { 32.0 } else { 54.0 };
 +    let y = bounds.bottom() - if design { 28.0 } else { 92.0 };
 +    let zoom = Rect::from_min_size(pos2(bounds.right() - zoom_w, y), vec2(zoom_w, 28.0));
 +    area(ctx, "ws_zoom", zoom, |ui| {
@@ -1373,7 +2818,16 @@ index 0000000..ebb177b
 +        context(app, ctx, Rect::from_min_max(pos2(bounds.left(), y), pos2(zoom.left() - 8.0, y + 28.0)), compact);
 +    }
 +    if app.ui.narrow || app.ui.left_collapsed {
-+        let size = vec2(if bounds.width() >= 330.0 { 78.0 } else { 28.0 }, 28.0);
++        let size = vec2(
++            if canvas.width() > 365.0 {
++                78.0
++            } else if bounds.width() >= 304.0 {
++                66.0
++            } else {
++                28.0
++            },
++            28.0,
++        );
 +        if compact || app.ui.left_collapsed {
 +            toggle(app, ctx, Rect::from_min_size(bounds.min, size), MobilePanel::Left, tr("Layers"), Icon::Layers);
 +        }
@@ -1391,8 +2845,231 @@ index 0000000..ebb177b
 +        }
 +    }
 +    if design && edit && show_dock {
-+        let width = (bounds.width() - 72.0).clamp(80.0, 150.0);
++        let width = (bounds.width() - 72.0).clamp(80.0, 148.0);
 +        let dy = if bounds.width() < 208.0 { 50.0 } else { 14.0 };
-+        dock(app, ctx, Rect::from_center_size(pos2(bounds.center().x, bounds.top() + dy), vec2(width, 30.0)));
++        dock(app, ctx, Rect::from_center_size(pos2(bounds.center().x, bounds.top() + dy), vec2(width, 28.0)));
 +    }
 +}
+diff --git a/crates/ui-egui/src/widgets.rs b/crates/ui-egui/src/widgets.rs
+index 12b5fc2..dc6a7ce 100644
+--- a/crates/ui-egui/src/widgets.rs
++++ b/crates/ui-egui/src/widgets.rs
+@@ -18,13 +18,13 @@ pub mod style_picker;
+ pub mod video_fill;
+ 
+ pub const ROW_H: f32 = 32.0;
+-pub const FIELD_H: f32 = 24.0;
+-pub const PAD: f32 = 16.0;
++pub const FIELD_H: f32 = if cfg!(target_arch = "wasm32") { 28.0 } else { 24.0 };
++pub const PAD: f32 = if cfg!(target_arch = "wasm32") { 12.0 } else { 16.0 };
+ /// A section's right margin: 8. The panel's grid is `16 | 88 | 8 | 88 | 8 | 24 | 8`: a 240 pt
+ /// panel, its content 16 in from the left and 8 from the right, two 88 pt columns, an 8 pt gutter
+ /// between them and 8 + 24 + 8 for the buttons at a row's end. FigCraft's own: the columns are
+ /// equal, and the buttons sit on the same 24 pt rhythm as the icon buttons the panel already has.
+-pub const PAD_RIGHT: f32 = 8.0;
++pub const PAD_RIGHT: f32 = if cfg!(target_arch = "wasm32") { 12.0 } else { 8.0 };
+ /// Between the panel's grid columns.
+ pub const GUTTER: f32 = 8.0;
+ 
+@@ -649,10 +649,17 @@ fn paint_number_field_lead(ui: &mut Ui, lead: &Lead, lead_rect: Rect, rect: Rect
+             if galley.elided {
+                 lead_resp.clone().on_hover_text(*s);
+             }
+-            ui.painter().galley(pos2(lead_rect.min.x + 8.0, rect.center().y - galley.size().y / 2.0), galley, t.text_secondary);
++            ui.painter().galley(
++                pos2(
++                    lead_rect.min.x + 8.0 + if cfg!(target_arch = "wasm32") { ((16.0 - galley.size().x) / 2.0).max(0.0) } else { 0.0 },
++                    rect.center().y - galley.size().y / 2.0,
++                ),
++                galley,
++                t.text_secondary,
++            );
+         }
+         Lead::Icon(i, _) => {
+-            icons::paint(ui.painter(), Rect::from_center_size(lead_rect.center() + vec2(1.0, 0.0), vec2(14.0, 14.0)), *i, t.icon_secondary);
++            icons::paint(ui.painter(), Rect::from_center_size(lead_rect.center() + vec2(1.0, 0.0), vec2(16.0, 16.0)), *i, t.icon_secondary);
+         }
+         Lead::None | Lead::Named(_) => {}
+     }
+@@ -682,7 +689,13 @@ fn number_field_impl(
+     let lead_w = match lead {
+         Lead::None | Lead::Named(_) => 6.0,
+         Lead::Text(s) => text_lead_width(ui, s, width),
+-        Lead::Icon(..) => 24.0,
++        Lead::Icon(..) => {
++            if cfg!(target_arch = "wasm32") {
++                30.0
++            } else {
++                24.0
++            }
++        }
+     };
+     let lead_rect = Rect::from_min_size(rect.min, vec2(lead_w, FIELD_H));
+     let edit_rect = Rect::from_min_max(pos2(rect.min.x + lead_w, rect.min.y), rect.max);
+@@ -708,7 +721,7 @@ fn number_field_impl(
+     // The label scrubs with the pointer; the keyboard stops at the value only.
+     let lead_resp = ui.interact(lead_rect, id.with("lead"), Sense::CLICK | Sense::DRAG);
+     let hovered = field_resp.hovered() || lead_resp.hovered() || editing.is_some();
+-    ui.painter().rect_filled(rect, CornerRadius::same(5), t.field);
++    ui.painter().rect_filled(rect, CornerRadius::same(if cfg!(target_arch = "wasm32") { 6 } else { 5 }), t.field);
+     if editing.is_some() {
+         ui.painter().rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, t.focus), StrokeKind::Inside);
+     } else if hovered {
+@@ -883,7 +896,7 @@ fn number_field_impl(
+ /// its padding, leaving the value room for a few characters (a longer label ends in an ellipsis).
+ pub(crate) fn text_lead_width(ui: &Ui, label: &str, field_w: f32) -> f32 {
+     let text = ui.painter().layout_no_wrap(label.to_string(), regular(11.0), Color32::PLACEHOLDER).size().x;
+-    (12.0 + text).min(field_w - 32.0).max(24.0)
++    if cfg!(target_arch = "wasm32") { (14.0 + text.max(16.0)).min(field_w - 32.0).max(24.0) } else { (12.0 + text).min(field_w - 32.0).max(24.0) }
+ }
+ 
+ /// A field bound to a variable: the lead, then the variable's name in a chip; the chip opens the
+@@ -893,7 +906,7 @@ pub fn bound_field(ui: &mut Ui, id: Id, lead: Lead, rect: Rect, name: &str) -> O
+     let t = Tokens::get(ui.ctx());
+     let resp = ui.interact(rect, id.with("bound"), Sense::click());
+     a11y::combo(&resp, lead.name(), name, false);
+-    ui.painter().rect_filled(rect, CornerRadius::same(5), t.field);
++    ui.painter().rect_filled(rect, CornerRadius::same(if cfg!(target_arch = "wasm32") { 6 } else { 5 }), t.field);
+     if resp.hovered() {
+         ui.painter().rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, t.field_hover_border), StrokeKind::Inside);
+     }
+@@ -1182,7 +1195,7 @@ fn text_field_in(ui: &mut Ui, id: Id, value: &str, rect: Rect, placeholder: &str
+     let resp = ui.interact(rect, id.with("click"), field_sense(editing.is_some()));
+     let shown = if secret { std::borrow::Cow::Owned("•".repeat(value.chars().count())) } else { std::borrow::Cow::Borrowed(value) };
+     a11y::text(&resp, name, &shown);
+-    ui.painter().rect_filled(rect, CornerRadius::same(5), t.field);
++    ui.painter().rect_filled(rect, CornerRadius::same(if cfg!(target_arch = "wasm32") { 6 } else { 5 }), t.field);
+     if editing.is_some() {
+         ui.painter().rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, t.focus), StrokeKind::Inside);
+     } else if resp.hovered() {
+@@ -1271,7 +1284,7 @@ fn field_editor_aligned(ui: &mut Ui, rect: Rect, id: Id, text: &mut String, hint
+ pub(crate) fn search_box(ui: &mut Ui, field: Rect, id: Id, text: &mut String, hint: &str) -> Response {
+     let t = Tokens::get(ui.ctx());
+     let rtl = rtl(ui);
+-    ui.painter().rect_filled(field, CornerRadius::same(5), t.field);
++    ui.painter().rect_filled(field, CornerRadius::same(if cfg!(target_arch = "wasm32") { 6 } else { 5 }), t.field);
+     let glass = Rect::from_center_size(pos2(flip_x(rtl, field, field.min.x + 12.0), field.center().y), vec2(12.0, 12.0));
+     icons::paint(ui.painter(), glass, Icon::Search, t.icon_secondary);
+     let editor = flip_rect(rtl, field, Rect::from_min_max(pos2(field.min.x + 16.0, field.min.y), field.max));
+@@ -1289,7 +1302,7 @@ pub(crate) fn search_box(ui: &mut Ui, field: Rect, id: Id, text: &mut String, hi
+ pub fn text_input(ui: &mut Ui, id: Id, text: &mut String, width: f32, hint: &str) -> Response {
+     let t = Tokens::get(ui.ctx());
+     let (rect, _) = ui.allocate_exact_size(vec2(width, FIELD_H), Sense::hover());
+-    ui.painter().rect_filled(rect, CornerRadius::same(5), t.field);
++    ui.painter().rect_filled(rect, CornerRadius::same(if cfg!(target_arch = "wasm32") { 6 } else { 5 }), t.field);
+     let r = field_editor(ui, rect, id, text, hint, false);
+     if r.has_focus() {
+         ui.painter().rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, t.focus), StrokeKind::Inside);
+@@ -1459,7 +1472,7 @@ fn dropdown_frame(ui: &mut Ui, label: &str, width: f32, rtl: bool) -> (Rect, Res
+     let t = Tokens::get(ui.ctx());
+     let (rect, resp) = ui.allocate_exact_size(vec2(width, FIELD_H), Sense::click());
+     a11y::combo(&resp, "", label, a11y::menu_open(&resp));
+-    ui.painter().rect_filled(rect, CornerRadius::same(5), t.field);
++    ui.painter().rect_filled(rect, CornerRadius::same(if cfg!(target_arch = "wasm32") { 6 } else { 5 }), t.field);
+     if resp.hovered() {
+         ui.painter().rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, t.field_hover_border), StrokeKind::Inside);
+     }
+@@ -1524,7 +1537,8 @@ fn segmented_in(ui: &mut Ui, items: &[(Icon, &str)], active: Option<usize>, cell
+     let names: Vec<&str> = items.iter().map(|(_, tip)| *tip).collect();
+     segments(ui, &names, active, cell, true, rtl, |ui, r, i, on, t| {
+         if let Some((icon, _)) = items.get(i) {
+-            icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(14.0, 14.0)), *icon, if on { t.icon } else { t.icon_secondary });
++            let side = if cfg!(target_arch = "wasm32") { 16.0 } else { 14.0 };
++            icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(side, side)), *icon, if on { t.icon } else { t.icon_secondary });
+         }
+     })
+ }
+@@ -1566,7 +1580,7 @@ fn segments(
+     let t = Tokens::get(ui.ctx());
+     let w = cell * names.len() as f32;
+     let (rect, _) = ui.allocate_exact_size(vec2(w, FIELD_H), Sense::hover());
+-    ui.painter().rect_filled(rect, CornerRadius::same(5), t.field);
++    ui.painter().rect_filled(rect, CornerRadius::same(if cfg!(target_arch = "wasm32") { 6 } else { 5 }), t.field);
+     let mut out = None;
+     for (i, name) in names.iter().enumerate() {
+         let r = flip_rect(rtl, rect, Rect::from_min_size(pos2(rect.min.x + i as f32 * cell, rect.min.y), vec2(cell, FIELD_H)));
+@@ -1577,7 +1591,9 @@ fn segments(
+         a11y::toggle(&resp, name, active == Some(i));
+         if active == Some(i) {
+             ui.painter().rect_filled(r.shrink(2.0), CornerRadius::same(4), t.panel);
+-            ui.painter().rect_stroke(r.shrink(2.0), CornerRadius::same(4), Stroke::new(1.0, t.border), StrokeKind::Inside);
++            if !cfg!(target_arch = "wasm32") {
++                ui.painter().rect_stroke(r.shrink(2.0), CornerRadius::same(4), Stroke::new(1.0, t.border), StrokeKind::Inside);
++            }
+         } else if resp.hovered() {
+             ui.painter().rect_filled(r.shrink(2.0), CornerRadius::same(4), t.hover);
+         }
+@@ -1670,28 +1686,32 @@ pub fn section_header_resp(ui: &mut Ui, title: &str, buttons: &[(Icon, &str)], d
+     let t = Tokens::get(ui.ctx());
+     let rtl = rtl(ui);
+     let w = ui.available_width();
+-    let (rect, resp) = ui.allocate_exact_size(vec2(w, 40.0), Sense::click());
++    let web = cfg!(target_arch = "wasm32");
++    let height = if web { if dim { 44.0 } else { 36.0 } } else { 40.0 };
++    let (rect, resp) = ui.allocate_exact_size(vec2(w, height), Sense::click());
++    let cy = rect.top() + if web { 22.0 } else { 20.0 };
++    let size = if web { 28.0 } else { 24.0 };
+     // Only an empty section's header acts as its `+` button; elsewhere it is a right-click target
+     // alone, so it keeps the normal cursor.
+     if resp.hovered() && !dim {
+         ui.ctx().set_cursor_icon(egui::CursorIcon::Default);
+     }
+     ui.painter().text(
+-        pos2(flip_x(rtl, rect, rect.min.x + PAD), rect.center().y),
++        pos2(flip_x(rtl, rect, rect.min.x + PAD), cy),
+         if rtl { Align2::RIGHT_CENTER } else { Align2::LEFT_CENTER },
+         title,
+         semibold(11.0),
+-        if dim { t.text_secondary } else { t.text },
++        if dim && !web { t.text_secondary } else { t.text },
+     );
+     let mut out = None;
+-    let mut x = rect.max.x - PAD_RIGHT;
++    let mut x = rect.max.x - if web { 6.0 } else { PAD_RIGHT };
+     for (i, (icon, tip)) in buttons.iter().enumerate().rev() {
+-        let r = flip_rect(rtl, rect, Rect::from_min_size(pos2(x - 24.0, rect.center().y - 12.0), vec2(24.0, 24.0)));
++        let r = flip_rect(rtl, rect, Rect::from_min_size(pos2(x - size, cy - size / 2.0), vec2(size, size)));
+         let resp = ui.interact(r, ui.scope_id().with(("hdr", title, i)), Sense::click()).tip(*tip);
+         if resp.hovered() {
+             ui.painter().rect_filled(r, CornerRadius::same(5), t.hover);
+         }
+-        icons::paint(ui.painter(), icon_glyph_rect(r), *icon, t.icon);
++        icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(16.0, 16.0)), *icon, if web { t.icon_secondary } else { t.icon });
+         if resp.clicked() {
+             out = Some(i);
+         }
+@@ -1855,8 +1875,12 @@ pub fn paint_field_of(
+ ) -> (Response, Option<Edit>) {
+     let t = Tokens::get(ui.ctx());
+     let (r, _) = ui.allocate_exact_size(vec2(width, FIELD_H), Sense::hover());
+-    ui.painter().rect_filled(r, CornerRadius::same(5), t.field);
+-    let sw = Rect::from_min_size(pos2(r.min.x + 4.0, r.center().y - 8.0), vec2(16.0, 16.0));
++    ui.painter().rect_filled(r, CornerRadius::same(if cfg!(target_arch = "wasm32") { 6 } else { 5 }), t.field);
++    let sw = if cfg!(target_arch = "wasm32") {
++        Rect::from_center_size(pos2(r.min.x + 15.0, r.center().y), vec2(14.0, 14.0))
++    } else {
++        Rect::from_min_size(pos2(r.min.x + 4.0, r.center().y - 8.0), vec2(16.0, 16.0))
++    };
+     match paint {
+         Some(p) => paint_swatch(ui.painter(), sw, p),
+         None => {
+@@ -1874,7 +1898,9 @@ pub fn paint_field_of(
+     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(text_r));
+     content(&mut child, text_r);
+     let op_r = Rect::from_min_max(pos2(r.max.x - 48.0, r.min.y), r.max);
+-    ui.painter().line_segment([pos2(op_r.min.x, r.min.y + 4.0), pos2(op_r.min.x, r.max.y - 4.0)], Stroke::new(1.0, t.panel));
++    if !cfg!(target_arch = "wasm32") {
++        ui.painter().line_segment([pos2(op_r.min.x, r.min.y + 4.0), pos2(op_r.min.x, r.max.y - 4.0)], Stroke::new(1.0, t.panel));
++    }
+     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(op_r));
+     let (value, off) = opacity;
+     let field = child.add_enabled_ui(off.is_none(), |ui| number_field_mixed(ui, opacity_id, Lead::Named(tr("Opacity")), value, "%", 48.0, 1.0));
+@@ -2305,7 +2331,7 @@ pub fn note(ui: &mut Ui, text: &str, color: Color32) {
+ pub fn sublabels(ui: &mut Ui, a: &str, b: Option<&str>) {
+     let t = Tokens::get(ui.ctx());
+     let w = ui.available_width();
+-    let (r, _) = ui.allocate_exact_size(vec2(w, 12.0), Sense::hover());
++    let (r, _) = ui.allocate_exact_size(vec2(w, if cfg!(target_arch = "wasm32") { 16.0 } else { 12.0 }), Sense::hover());
+     let col = col_width(w);
+     // Each label fits its column on one line (long translations end with an ellipsis, in full on hover).
+     let a_w = if b.is_some() { col } else { w - PAD - PAD_RIGHT };

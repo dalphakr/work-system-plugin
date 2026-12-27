@@ -104,8 +104,9 @@ export function attachTools(
   let exporting = false;
   let disposed = false;
   let board = false;
-  let compact = window.innerWidth < 900;
+  let compact = window.innerWidth <= 720;
   let selected = 0;
+  let tool: string | undefined;
   const available = () => !disposed && current();
   let modal: HTMLDialogElement | undefined;
   let writable = false;
@@ -355,6 +356,7 @@ export function attachTools(
     // Keep keyboard actions in the document after a Work System menu closes.
     document.getElementById("figcraft_canvas")?.focus({ preventScroll: true });
     await page.request("ui.set", { workSystem: { source: source.id, action } });
+    syncSelection();
   }
   function bindEditor() {
     if (available()) {
@@ -375,6 +377,7 @@ export function attachTools(
       writable,
       compact,
       invoke,
+      tool,
     );
     if (writable && host && assets) {
       actions.splice(
@@ -387,7 +390,7 @@ export function attachTools(
           id: "add-asset",
           label: "Add asset",
           placement: "toolbar",
-          icon: "plus",
+          icon: "imagePlus",
           run: () => writable && show(picker),
         },
       );
@@ -427,6 +430,11 @@ export function attachTools(
     }
     unregister = setFileActions("figcraft", actions);
   }
+  function updateTool(next: string | undefined) {
+    if (!available() || !next || next === tool) return;
+    tool = next;
+    if (!board && !compact && writable) render();
+  }
   function selection(doc: Active) {
     if (!available() || doc.id !== source.id) return;
     const count = Math.min(2, doc.selection.length);
@@ -440,11 +448,12 @@ export function attachTools(
   window.addEventListener(
     "resize",
     () => {
-      const narrow = window.innerWidth < 900;
+      const narrow = window.innerWidth <= 720;
       if (compact !== narrow) {
         compact = narrow;
         bindEditor();
         render();
+        if (!compact && writable) syncSelection();
       }
     },
     { signal: abort.signal },
@@ -473,10 +482,7 @@ export function attachTools(
   const syncSelection = () => {
     clearTimeout(timer);
     timer = setTimeout(() => {
-      if (available() && !modal?.open)
-        void linked()
-          .then(selection)
-          .catch(() => {});
+      if (available() && !modal?.open) void refreshSelection();
     }, 80);
   };
   for (const type of ["pointerup", "keyup"])
@@ -484,15 +490,27 @@ export function attachTools(
       capture: true,
       signal: abort.signal,
     });
-  void linked()
-    .then(selection)
-    .catch(() => {});
+  async function refreshSelection() {
+    try {
+      const doc = await linked();
+      selection(doc);
+      if (board || compact || !writable || !available()) return;
+      const state = z
+        .object({ status: z.object({ tool: z.string() }) })
+        .safeParse(await page.uiInspect({}));
+      if (state.success) updateTool(state.data.status.tool);
+    } catch {
+      // A tab switch can retire the document during either query.
+    }
+  }
+  void refreshSelection();
   const onReturn = () => void refresh(true);
   window.addEventListener("focus", onReturn, { signal: abort.signal });
   document.addEventListener("visibilitychange", onReturn, {
     signal: abort.signal,
   });
   return {
+    updateTool,
     protect(value: boolean) {
       if (guardSet && writable === !value) return;
       guardSet = true;
@@ -501,6 +519,7 @@ export function attachTools(
       assets?.setWritable(writable);
       bindEditor();
       render();
+      if (writable) syncSelection();
       if (first && writable) {
         first = false;
         setTimeout(onReturn, 0);

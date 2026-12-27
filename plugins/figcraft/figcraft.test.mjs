@@ -600,14 +600,14 @@ test("the workspace keeps one design command surface and preserves board-specifi
   const { editorActions } = await import("./actions.ts");
   const calls = [];
   const run = async (...args) => calls.push(args);
-  const wide = editorActions(false, true, false, run);
+  const wide = editorActions(false, true, false, run, "ellipse");
   const narrow = editorActions(false, true, true, run);
   const board = editorActions(true, true, true, run);
   const readOnly = editorActions(false, false, false, run);
   const toolbar = (items) => [
     ...new Set(
       items
-        .filter((item) => item.placement === "toolbar")
+        .filter((item) => item.placement)
         .map((item) => item.menu?.toLowerCase() ?? item.id),
     ),
   ];
@@ -619,6 +619,16 @@ test("the workspace keeps one design command surface and preserves board-specifi
     "text",
     "present",
   ]);
+  const centered = wide.filter((a) => a.placement === "center");
+  assert.equal(centered.length, 16);
+  assert.deepEqual(
+    [...new Set(centered.map((a) => a.icon))],
+    ["cursor", "frame", "rectangleHorizontal", "path", "type"],
+  );
+  assert.deepEqual(
+    centered.filter((a) => a.checked).map((a) => a.id),
+    ["ellipse"],
+  );
   assert.deepEqual(toolbar(narrow), ["present"]);
   assert.deepEqual(toolbar(readOnly), ["present"]);
   assert.ok(board.some((item) => item.id === "timer"));
@@ -702,6 +712,23 @@ test("stale, revoked and disposed header commands cannot dispatch to a new docum
   tools.protect(false);
   const actions = fileActions();
   assert.equal(actions.find((a) => a.id === "add-asset").placement, "toolbar");
+  assert.equal(actions.find((a) => a.id === "add-asset").icon, "imagePlus");
+  const checked = () =>
+    fileActions()
+      .filter((a) => a.checked)
+      .map((a) => a.id);
+  tools.updateTool("move");
+  assert.deepEqual(checked(), ["move"]);
+  tools.updateTool("star");
+  assert.deepEqual(checked(), ["star"]);
+  window.innerWidth = 721;
+  window.dispatchEvent(new Event("resize"));
+  assert.deepEqual(checked(), ["star"]);
+  window.innerWidth = 720;
+  window.dispatchEvent(new Event("resize"));
+  assert.deepEqual(checked(), []);
+  window.innerWidth = 1118;
+  window.dispatchEvent(new Event("resize"));
   const pen = actions.find((a) => a.id === "pen");
   const history = actions.find((a) => a.id === "history");
   await pen.run();
@@ -725,6 +752,33 @@ test("stale, revoked and disposed header commands cannot dispatch to a new docum
   await history.run();
   assert.equal(requests.length, after);
   assert.equal(fileActions().length, 0);
+});
+
+test("frame previews use real portrait and landscape roots without losing other content", async () => {
+  const { detailFrame, frameOverview } = await import("./preview.ts");
+  const frame = (id, width, height) => ({
+    id,
+    type: "FRAME",
+    name: "Repeated",
+    width,
+    height,
+  });
+  const wide = frame(1, 1280, 720);
+  const small = frame(2, 320, 480);
+  const tall = frame(3, 420, 880);
+  const roots = [small, wide, tall];
+  const detail = detailFrame(roots);
+  assert.equal(detail, wide);
+  assert.deepEqual(frameOverview(roots, detail), {
+    frames: [wide, small, tall],
+    mobile: tall,
+  });
+  assert.equal(
+    frameOverview([...roots, frame(4, 300, 300)], detail),
+    undefined,
+  );
+  assert.equal(frameOverview([wide, small, layer], wide), undefined);
+  assert.equal(frameOverview([tall, small], tall).mobile, undefined);
 });
 
 test("a board preview renders all visible content without any editing action or file write", async () => {

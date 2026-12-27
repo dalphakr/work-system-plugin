@@ -45,6 +45,7 @@ export function editorActions(
   writable: boolean,
   compact: boolean,
   run: (action: string, needsEdit: boolean) => Promise<void>,
+  tool?: string,
 ) {
   const actions: FileAction[] = [];
   function add(
@@ -52,7 +53,7 @@ export function editorActions(
     label: string,
     options: Pick<
       FileAction,
-      "icon" | "menu" | "placement" | "presentation"
+      "icon" | "menu" | "placement" | "presentation" | "menuIcon" | "checked"
     > = {},
     needsEdit = false,
   ) {
@@ -73,14 +74,15 @@ export function editorActions(
             id,
             label,
             {
-              placement: "toolbar",
+              placement: "center",
+              checked: tool === id,
               menu,
               presentation: "icon",
               icon: (
                 {
                   Move: "cursor",
                   Frame: "frame",
-                  Rectangle: "rectangle",
+                  Rectangle: "rectangleHorizontal",
                   Pen: "path",
                 } as const
               )[menu],
@@ -92,7 +94,12 @@ export function editorActions(
       add(
         "text",
         "Text",
-        { placement: "toolbar", icon: "type", presentation: "icon" },
+        {
+          placement: "center",
+          checked: tool === "text",
+          icon: "type",
+          presentation: "icon",
+        },
         true,
       );
       add(
@@ -105,7 +112,11 @@ export function editorActions(
     }
     add("present", "Present prototype", { placement: "toolbar", icon: "play" });
     add("preview", "Toggle prototype preview", { icon: "play" });
-    add("design", "Design mode", { menu: "Mode" });
+    add("design", "Design mode", {
+      menu: "Mode",
+      menuIcon: "appWindow",
+      icon: "shapes",
+    });
     add("draw", "Draw mode", { menu: "Mode", icon: "pencil" }, true);
     add("prototype", "Prototype mode", { menu: "Mode" });
     add(
@@ -114,19 +125,19 @@ export function editorActions(
       { menu: "Mode", icon: "video" },
       true,
     );
-    add("dev", "Dev mode", { menu: "Mode" });
+    add("dev", "Dev mode", { menu: "Mode", icon: "codeXml" });
     add("comment", "Add canvas comment", { menu: "Design tools" }, true);
     add("annotation", "Annotation", { menu: "Design tools" }, true);
   } else {
-    add("timer", "Timer", {}, true);
+    add("timer", "Timer", { icon: "timer" }, true);
   }
   add("commands", "Editor commands");
-  add("quick", "Quick actions", { icon: "find" });
-  add("history", "Version history");
-  add("variables", "Local variables");
-  add("check", "Find hard-coded values", { icon: "find" });
-  add("comments", "Show or hide canvas comments");
+  add("quick", "Quick actions", { icon: "zap" });
+  add("history", "Version history", { icon: "history" });
+  add("variables", "Local variables", { icon: "variable" });
+  add("check", "Find hard-coded values", { icon: "scanSearch" });
+  add("comments", "Show or hide canvas comments", { icon: "messagesSquare" });
   if (!compact) add("minimize", "Toggle side panels");
-  add("preferences", "Preferences…", { icon: "settings" });
+  add("preferences", "Preferences…", { icon: "slidersHorizontal" });
   return actions;
 }

@@ -40,7 +40,7 @@ const tabs = z.array(z.object({ id, index: id, active: z.boolean() }));
 const branches = z.array(z.object({ index: id.nullish() }));
 const state = z.object({
   pendingOpens: id,
-  status: z.object({ undo: id.optional() }),
+  status: z.object({ undo: id.optional(), tool: z.string().optional() }),
   lastError: z.string().nullish(),
   tool: z.object({ busy: z.boolean() }),
   comments: z.object({ draft: z.unknown(), editing: z.unknown() }),
@@ -577,6 +577,9 @@ export const figcraft: CraftAdapter = {
     ]);
     // document.inspect only reports the last 20 undo labels. ui.inspect
     // has the complete depth, including repeated actions with the same label.
+    const current = session(page);
+    if (current.source?.id === doc.id)
+      current.tools?.updateTool(ui.status.tool);
     const undo = ui.status.undo ?? doc.history.undo.length;
     return {
       token: JSON.stringify([doc.id, undo, doc.history]),

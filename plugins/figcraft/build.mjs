@@ -1,10 +1,30 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import { buildCraftPlugin } from "@work-system/craft-plugin-kit/build";
 
 import fonts from "./licenses/document-fonts.json" with { type: "json" };
 
-for (const [path, digest] of Object.entries(fonts.sha256)) {
+// Static Latin instances of @fontsource-variable/geist and geist-mono 5.3.0.
+// These are embedded only into egui's interface font registry.
+process.env.WS_DESIGN_FONT_DIR = fileURLToPath(
+  new URL("./fonts/", import.meta.url),
+);
+for (const [path, digest] of Object.entries({
+  ...fonts.sha256,
+  "fonts/Geist-Regular.ttf":
+    "54a0bb58f34f8c1a423ea2079816ac9bcc145ab1a5721a39c59c0cd4d9448a0d",
+  "fonts/Geist-Medium.ttf":
+    "3aebc245ea49bd6dd1ab5487e47c4dc90d5c54a143cbbbd11aaae741e274af4b",
+  "fonts/GeistMono-Regular.ttf":
+    "b9b2e2ec9cd7d141bbb05ff2925259f9bf6527e637e84d0985096b66e5d670dc",
+  "licenses/Geist-OFL.txt":
+    "71609cbb5c78b5870d712eab73a31d76622635c6ed034ab5cee3b9ecbda8685f",
+  "licenses/GeistMono-OFL.txt":
+    "cc815ed4fc045f0e991abb10395b7932bd028c6a067deb13316d6002105074e6",
+  "licenses/Lucide.txt":
+    "b495047bd93a9b06913511076f504daba17d5bbeb3e0650f3bb53a4220329c57",
+})) {
   const bytes = await readFile(new URL(path, import.meta.url));
   if (createHash("sha256").update(bytes).digest("hex") !== digest)
     throw Error(`Unexpected FigCraft font: ${path}`);
