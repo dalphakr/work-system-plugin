@@ -125,7 +125,8 @@ export interface CraftAdapter {
   inspect(page: CraftPage): Promise<CraftDocument>;
   /** True while the app holds a save to ask the member something. */
   holdsSave(page: CraftPage): Promise<boolean>;
-  undo(page: CraftPage): Promise<void>;
+  /** For a refused save, check the expected edit token at the point of mutation. */
+  undo(page: CraftPage, expected?: string): Promise<void>;
   redo(page: CraftPage): Promise<void>;
   /** Shortcuts of the app's file commands, which belong to the host. */
   fileShortcuts(page: CraftPage): Promise<string[]>;

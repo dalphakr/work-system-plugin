@@ -176,6 +176,7 @@ test("an unsafe save keeps the edit and never acknowledges the original on blur 
 test("Undo accepts only the exact refusal and refreshes clean or still-edited state", async (t) => {
   const f = await refused(t, { undo: async () => f.undoTo("v1") });
   assert.equal(await f.sync.undoRefusal(f.refusal), true);
+  assert.deepEqual(f.recovery.undo.mock.calls[0].arguments, [f.refusal.token]);
   assert.equal(f.shown(), "v1");
   assert.equal(f.state().refusal, undefined);
   assert.equal(f.state().dirty, false);

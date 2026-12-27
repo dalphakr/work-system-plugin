@@ -224,3 +224,35 @@ test("File does not commit a replacement after a rejected host write", {
   assert.equal(f.screen.snapshot().doc.problem, "conflict");
   assert.equal(window.workSystemCraft.resourceUri, first.resourceUri);
 });
+
+test("refusal Undo carries the captured token into adapter dispatch and never retries unguarded", {
+  timeout: 5000,
+}, async (t) => {
+  const f = await frame(t);
+  const token = "1:0:0:0:14:0";
+  f.screen.adapter.inspect = async () => ({ token, busy: false, undo: 1 });
+  f.setRefusal(true);
+  assert.equal((await f.request("work-system/save")).result.saved, false);
+  const refusal = f.screen.snapshot().doc.refusal;
+  const dispatch = Promise.withResolvers();
+  const entered = Promise.withResolvers();
+  const calls = [];
+  let mutations = 0;
+  f.screen.adapter.undo = async (page, expected) => {
+    calls.push([page, expected]);
+    entered.resolve();
+    const current = await dispatch.promise;
+    if (expected !== undefined && current !== expected)
+      throw Error("Changed during dispatch.");
+    mutations++;
+  };
+  const pending = f.screen.undoRefusal(refusal);
+  await entered.promise;
+  dispatch.resolve("1:0:0:0:15:0");
+  await pending;
+  assert.deepEqual(calls, [[f.screen.page, token]]);
+  assert.equal(mutations, 0);
+  assert.equal(f.screen.snapshot().doc.dirty, true);
+  assert.equal(f.screen.snapshot().doc.refusal, refusal);
+  assert.ok(!f.calls.some(([method]) => method === "openai/resources/write"));
+});

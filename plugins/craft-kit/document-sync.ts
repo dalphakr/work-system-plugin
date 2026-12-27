@@ -69,7 +69,7 @@ export type DocumentView = {
   recovery?: {
     current: () => boolean;
     inspect: () => Promise<CraftDocument>;
-    undo: () => Promise<void>;
+    undo: (expected: string) => Promise<void>;
   };
 };
 
@@ -270,7 +270,7 @@ export class DocumentSync {
       // An undo to the engine's last clean state can emit dirty=false.
       // If it emits nothing, record an edit instead of assuming a clean file.
       this.appDirtyNow = true;
-      await recovery.undo();
+      await recovery.undo(refusal.token);
       if (current()) this.appEdited();
       return true;
     } catch {

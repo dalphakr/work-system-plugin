@@ -515,9 +515,9 @@ class CraftFileScreen {
             this.file?.resourceUri === uri &&
             this.canWrite(this.file),
           inspect: async () => this.adapter.inspect(await this.ready()),
-          undo: async () => {
+          undo: async (expected) => {
             if (!this.page) throw new EngineFailure("Not started.");
-            await this.adapter.undo(this.page);
+            await this.adapter.undo(this.page, expected);
           },
         },
       },
