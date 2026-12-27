@@ -4,6 +4,7 @@ import formatPolicy from "../../formats/project-export.json" with {
 };
 import { fromBase64 } from "./bytes.ts";
 import type { HostConnection } from "./host.ts";
+import { watchJobs } from "./jobs.ts";
 import type { CraftWorkspace } from "./types.ts";
 
 const snapshot = z.object({ values: z.record(z.string(), z.string()) });
@@ -66,6 +67,8 @@ export async function attachWorkspace(
   options: {
     print?: boolean;
     background?: boolean;
+    jobChanges?: EventTarget;
+    jobsEnabled?: () => boolean;
     uri: () => string | undefined;
     preview: boolean;
     project: boolean;
@@ -167,6 +170,24 @@ export async function attachWorkspace(
       const file = new File([data], outputName(name), { type });
       return ok.parse(
         await host.request("work-system/files/print", { file }, signal),
+      ).accepted;
+    },
+    observeJobs(show) {
+      const uri = options.uri();
+      if (!options.jobChanges || !usable() || !options.jobsEnabled?.())
+        return () => {};
+      return watchJobs(
+        host,
+        options.jobChanges,
+        () => usable() && options.uri() === uri && !!options.jobsEnabled?.(),
+        signal,
+        show,
+      );
+    },
+    async jobAction(id, action) {
+      if (!usable() || !options.jobsEnabled?.()) return false;
+      return ok.parse(
+        await host.request("work-system/jobs/action", { id, action }, signal),
       ).accepted;
     },
     async background(name, task, payload) {

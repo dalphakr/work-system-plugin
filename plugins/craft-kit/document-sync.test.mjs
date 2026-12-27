@@ -3,6 +3,7 @@ import test from "node:test";
 import { Busy, DocumentSync } from "./document-sync.ts";
 import { OpenFailure } from "./errors.ts";
 import { HostError } from "./host.ts";
+import { saveLinked } from "./unsafe-overwrite.ts";
 
 const hostError = (code) =>
   new HostError({ code: -32000, message: code, data: { code } });
@@ -47,6 +48,7 @@ function fixture(t, options = {}) {
       canSaveOpened: options.canSaveOpened,
       canOverwrite: options.canOverwrite,
       canFlushSeparate: options.canFlushSeparate,
+      recovery: options.recovery,
       flushSeparate: options.flushSeparate,
       show: async (blob) => {
         if (blob === "broken") throw new OpenFailure("Not a workbook");
@@ -103,6 +105,219 @@ function fixture(t, options = {}) {
     },
   };
 }
+
+const unsafe = () =>
+  Object.assign(new Error("Not saved. The edit would flatten a layer."), {
+    name: "UnsafeOverwriteError",
+  });
+
+async function refused(t, { inspect, undo, current } = {}) {
+  const page = { token: "drawing-1", busy: false, undo: 2 };
+  let reject = true;
+  const adapter = {
+    save: t.mock.fn(async () => {
+      if (reject) throw unsafe();
+    }),
+  };
+  const recovery = {
+    current: current ?? (() => true),
+    inspect: inspect ?? (async () => page),
+    undo: t.mock.fn(undo ?? (async () => {})),
+  };
+  const f = fixture(t, {
+    recovery,
+    capture: async (sync, blob) => {
+      await saveLinked(adapter, page, page.token);
+      sync.appSaved();
+      return blob;
+    },
+  });
+  await f.sync.load();
+  f.edit("changed");
+  assert.equal(await f.sync.flush(true), false);
+  const { refusal, dirty, problem } = f.state();
+  assert.equal(dirty, true);
+  assert.equal(problem, null);
+  assert.equal(refusal.message, unsafe().message);
+  assert.equal(refusal.token, page.token);
+  assert.equal(f.shown(), "changed");
+  assert.deepEqual(f.writes, []);
+  return {
+    ...f,
+    refusal,
+    page,
+    recovery,
+    adapter,
+    allow: () => {
+      reject = false;
+    },
+  };
+}
+
+test("an unsafe save keeps the edit and never acknowledges the original on blur or dismissal", async (t) => {
+  const f = await refused(t);
+  f.sync.appDirty(false);
+  assert.equal(await f.sync.flush(), false);
+  f.sync.dismissRefusal(f.refusal);
+  assert.equal(f.state().refusal, undefined);
+  assert.equal(await f.sync.undoRefusal(f.refusal), false);
+  assert.equal(await f.sync.flush(), false);
+  assert.equal(f.adapter.save.mock.callCount(), 1);
+  assert.equal(f.recovery.undo.mock.callCount(), 0);
+  assert.deepEqual(f.writes, []);
+  assert.deepEqual(f.kept, []);
+  assert.equal(f.state().dirty, true);
+  f.allow();
+  assert.equal(await f.sync.flush(true), true);
+  assert.deepEqual(f.writes, [{ blob: "changed", revision: 5, ifMatch: "e1" }]);
+  assert.equal(f.state().dirty, false);
+});
+
+test("Undo accepts only the exact refusal and refreshes clean or still-edited state", async (t) => {
+  const f = await refused(t, { undo: async () => f.undoTo("v1") });
+  assert.equal(await f.sync.undoRefusal(f.refusal), true);
+  assert.equal(f.shown(), "v1");
+  assert.equal(f.state().refusal, undefined);
+  assert.equal(f.state().dirty, false);
+  assert.equal(await f.sync.flush(), true);
+  assert.equal(await f.sync.undoRefusal(f.refusal), false);
+  assert.deepEqual(f.writes, []);
+  const g = await refused(t);
+  assert.equal(await g.sync.undoRefusal(g.refusal), true);
+  assert.equal(g.state().refusal, undefined);
+  assert.equal(g.state().dirty, true);
+  assert.deepEqual(g.editing.at(-1), { dirty: true, revision: 6 });
+  assert.deepEqual(g.writes, []);
+});
+
+test("busy, empty history, changed token and a later edit cannot undo an earlier refusal", async (t) => {
+  const f = await refused(t);
+  for (const change of [
+    { busy: true },
+    { busy: false, undo: 0 },
+    { undo: 2, token: "drawing-2" },
+  ]) {
+    Object.assign(f.page, change);
+    assert.equal(await f.sync.undoRefusal(f.refusal), false);
+  }
+  assert.equal(f.state().refusal, undefined);
+  assert.equal(f.recovery.undo.mock.callCount(), 0);
+  assert.deepEqual(f.writes, []);
+  const g = await refused(t);
+  g.edit("newer");
+  assert.equal(g.state().refusal, undefined);
+  assert.equal(await g.sync.undoRefusal(g.refusal), false);
+  assert.deepEqual(g.writes, []);
+  g.allow();
+  assert.equal(await g.sync.flush(true), true);
+  assert.equal(g.writes[0].blob, "newer");
+});
+
+test("only one Undo can run, and async inspection cannot outlive the file or its permissions", async (t) => {
+  for (const reason of [
+    "replace",
+    "revoke",
+    "edit",
+    "dismiss",
+    "conflict",
+    "dispose",
+    "undo",
+  ]) {
+    let current = true;
+    const { promise, resolve } = Promise.withResolvers();
+    const f = await refused(t, {
+      current: () => current,
+      inspect: () => promise,
+    });
+    const action = f.sync.undoRefusal(f.refusal);
+    assert.equal(await f.sync.undoRefusal(f.refusal), false);
+    assert.equal(await f.sync.flush(true), false);
+    if (reason === "replace") current = false;
+    if (reason === "revoke") f.sync.setWritable(false);
+    if (reason === "edit") f.edit("later");
+    if (reason === "dismiss") f.sync.dismissRefusal(f.refusal);
+    if (reason === "conflict") await f.sync.changed("changed", "different");
+    if (reason === "dispose") f.sync.dispose();
+    resolve(f.page);
+    assert.equal(await action, reason === "undo", reason);
+    assert.equal(f.recovery.undo.mock.callCount(), reason === "undo" ? 1 : 0);
+    assert.deepEqual(f.writes, []);
+    if (reason === "revoke") {
+      assert.equal(f.state().editable, false);
+      assert.equal(f.state().refusal, undefined);
+    }
+    if (reason === "conflict") assert.equal(f.state().problem, "conflict");
+  }
+});
+
+test("a replaced file cannot retry a refusal even on a forced flush", async (t) => {
+  let current = true;
+  const f = await refused(t, { current: () => current });
+  current = false;
+  f.allow();
+  assert.equal(await f.sync.flush(true), false);
+  assert.equal(f.adapter.save.mock.callCount(), 1);
+  assert.deepEqual(f.writes, []);
+});
+
+test("a refused replacement leaves the conflict unresolved and does not reuse consent", async (t) => {
+  for (const reason of ["changed", "deleted"]) {
+    const f = await refused(t);
+    await f.sync.changed(reason, "newer");
+    const expected = reason === "changed" ? "conflict" : "deleted";
+    assert.equal(f.state().problem, expected);
+    assert.equal(f.state().refusal, undefined);
+    assert.equal(
+      await f.sync.resolve(
+        reason === "changed" ? "overwrite" : "recreate",
+        "e1",
+      ),
+      false,
+    );
+    assert.equal(f.state().problem, expected);
+    assert.equal(await f.sync.undoRefusal(f.refusal), false);
+    f.allow();
+    assert.equal(await f.sync.flush(true), false);
+    assert.deepEqual(f.writes, []);
+    assert.equal(f.state().dirty, true);
+  }
+});
+
+test("an ordinary error or a transport error with the same name still uses the save failure banner", async (t) => {
+  for (const reason of [
+    new Error("Save failed"),
+    Object.assign(unsafe(), { message: "  " }),
+    { name: "UnsafeOverwriteError", message: "plain object" },
+  ]) {
+    const f = fixture(t, {
+      capture: async () =>
+        saveLinked(
+          {
+            save: async () => {
+              throw reason;
+            },
+          },
+          {},
+          "t",
+        ),
+    });
+    await f.sync.load();
+    f.edit("edit");
+    assert.equal(await f.sync.flush(true), false);
+    assert.equal(f.state().problem, "save-failed");
+    assert.equal(f.state().refusal, undefined);
+  }
+  const f = fixture(t, {
+    write: async () => {
+      throw unsafe();
+    },
+  });
+  await f.sync.load();
+  f.edit("edit");
+  assert.equal(await f.sync.flush(true), false);
+  assert.equal(f.state().problem, "save-failed");
+  assert.equal(f.state().dirty, true);
+});
 
 test("loads the file into the app and allows editing", async (t) => {
   const f = fixture(t);

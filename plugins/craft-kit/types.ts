@@ -47,6 +47,13 @@ export type CraftContext = {
  * A Craft app's web build, described for the kit. Everything that names an
  * app command lives here, so another Craft app is another adapter.
  */
+export type CraftJob = {
+  id: string;
+  task: string;
+  name: string;
+  status: "pending" | "running" | "ready" | "saving" | "failed";
+  progress?: number;
+};
 export type BackgroundKind = "render" | "proxy";
 
 export interface CraftAdapter {
@@ -64,7 +71,7 @@ export interface CraftAdapter {
     page: CraftPage,
     task: BackgroundKind,
     payload: unknown,
-    progress: (message: string) => void,
+    progress: (message: string, fraction?: number) => void,
     signal: AbortSignal,
   ): Promise<Uint8Array | Blob>;
   /**
@@ -157,6 +164,8 @@ export interface CraftWorkspace {
     name: string,
     bytes: Uint8Array | Blob | ArrayBuffer,
   ): Promise<boolean>;
+  observeJobs?(show: (jobs: readonly CraftJob[]) => void): () => void;
+  jobAction?(id: string, action: "save" | "cancel" | "open"): Promise<boolean>;
   background(
     name: string,
     task: BackgroundKind,

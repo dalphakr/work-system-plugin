@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { fileActions } from "../craft-kit/menu.ts";
+import { watchJobs } from "../craft-kit/jobs.ts";
+import { describeFileAction, fileActions } from "../craft-kit/menu.ts";
 import { parseJob } from "./background.ts";
 import { availableCommands, editingActions } from "./commands.ts";
 import { threadBindings, visiblePins } from "./comments.ts";
 import { contactTimes, filmcraft } from "./filmcraft.ts";
 import { openTimeline } from "./foreign.ts";
+import { jobRows, watchQueue } from "./job-rows.ts";
 import { digest, MediaLinks, mapPaths, relativePath } from "./links.ts";
 import { movie } from "./mp4.ts";
 import { savedProject } from "./project.ts";
@@ -637,6 +639,24 @@ test("header maps the four editing groups to menu dispatch, including the one-wa
   assert.equal(
     rows.find((row) => row.id === "media-attachproxies").label,
     "Attach proxy to first Project selection…",
+  );
+  assert.equal(rows[0].icon, "import");
+  assert.deepEqual(
+    rows
+      .filter((row) => row.menu === "Markers")
+      .map((row) => {
+        const action = describeFileAction(row);
+        return [action.menuIcon, action.icon, action.placement];
+      }),
+    ["next", "previous", "pen", "cancel"].map((icon) => [
+      "bookmark",
+      icon,
+      undefined,
+    ]),
+  );
+  assert.equal(
+    rows.find((row) => row.id === "graphics-newrectangle").icon,
+    "square",
   );
   const expected = {
     Clip: [
@@ -1380,4 +1400,128 @@ test("Background render pins the saved timeline inside a Video folder", async (t
   assert.deepEqual(reads, [`${root}/timeline.fcproj`]);
   source.snapshot = "stale";
   await assert.rejects(prepare, /project changed/);
+});
+
+test("job rows use measured progress and the current ticket action only", async (t) => {
+  const row = {
+    id: crypto.randomUUID(),
+    task: "render",
+    status: "running",
+    name: "cut.mov",
+  };
+  assert.equal(jobRows([row])[0].progress, undefined);
+  assert.equal(jobRows([row])[0].detail, "MOV · Running");
+  assert.deepEqual(jobRows([{ ...row, task: "other" }]), []);
+  assert.equal(
+    jobRows([{ ...row, status: "saving", progress: 0.9 }])[0].action,
+    undefined,
+  );
+  let update;
+  const actions = [];
+  globalThis.window = {
+    workSystemCraft: {
+      observeJobs(fn) {
+        update = fn;
+        return () => {};
+      },
+      async jobAction(...args) {
+        actions.push(args);
+        return true;
+      },
+    },
+  };
+  t.after(() => {
+    delete globalThis.window;
+  });
+  const frames = [];
+  const canvas = new EventTarget();
+  let live = true;
+  const stop = watchQueue(
+    {
+      async request(method, data) {
+        frames.push([method, data]);
+      },
+    },
+    canvas,
+    "/projects/edit",
+    () => live,
+  );
+  update([{ ...row, progress: 0.375 }]);
+  const [method, first] = frames[0];
+  assert.equal(method, "ui.timeline.jobs");
+  assert.equal(first.rows[0].detail, "MOV · 37%");
+  assert.equal(first.rows[0].action, "cancel");
+  const click = (action, id = row.id, epoch = first.epoch) =>
+    canvas.dispatchEvent(
+      new CustomEvent("filmcraft:job-action", {
+        detail: JSON.stringify({ action, id, epoch }),
+      }),
+    );
+  click("cancel", crypto.randomUUID());
+  click("save");
+  click("open", row.id, first.epoch + 1);
+  click("open");
+  click("cancel");
+  update([{ ...row, status: "ready", task: "proxy" }]);
+  click("cancel");
+  click("save");
+  live = false;
+  click("save");
+  stop();
+  click("open");
+  update([row]);
+  assert.deepEqual(actions, [
+    [row.id, "open"],
+    [row.id, "cancel"],
+    [row.id, "save"],
+  ]);
+  assert.deepEqual(frames.at(-1)[1].rows, []);
+});
+
+test("job invalidations coalesce and late replies cannot populate a new document", async (t) => {
+  const changes = new EventTarget();
+  const calls = [];
+  const rows = [];
+  const host = {
+    request(method, params) {
+      return new Promise((resolve) => calls.push({ method, params, resolve }));
+    },
+  };
+  globalThis.document = new EventTarget();
+  globalThis.window = new EventTarget();
+  t.after(() => {
+    delete globalThis.document;
+    delete globalThis.window;
+  });
+  const controller = new AbortController();
+  let active = true;
+  const stop = watchJobs(
+    host,
+    changes,
+    () => active,
+    controller.signal,
+    (value) => rows.push(value),
+  );
+  const row = {
+    id: crypto.randomUUID(),
+    task: "proxy",
+    name: "half.mp4",
+    status: "ready",
+  };
+  assert.equal(calls[0].method, "work-system/jobs/list");
+  assert.deepEqual(calls[0].params, {});
+  calls[0].resolve({ jobs: [row] });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(rows, [[row]]);
+  for (let i = 0; i < 8; i++) changes.dispatchEvent(new Event("change"));
+  await new Promise((resolve) => setTimeout(resolve, 240));
+  assert.equal(calls.length, 2);
+  active = false;
+  calls[1].resolve({ jobs: [row] });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(rows.at(-1), []);
+  stop();
+  active = true;
+  changes.dispatchEvent(new Event("change"));
+  assert.equal(calls.length, 2);
 });

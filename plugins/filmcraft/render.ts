@@ -20,7 +20,7 @@ export type Render = {
   scale?: number;
   scratch: string;
   signal: AbortSignal;
-  progress: (label: string) => void;
+  progress: (label: string, fraction?: number) => void;
   check: () => Promise<void>;
 };
 
@@ -245,7 +245,7 @@ export async function render(page: CraftPage, job: Render) {
       job.signal.throwIfAborted();
       if (failure) throw failure;
       if (i % 8 === 0) await job.check();
-      job.progress(`Frame ${i + 1} of ${durationFrames}`);
+      job.progress(`Frame ${i + 1} of ${durationFrames}`, i / durationFrames);
       const image = await programFrame(
         page,
         job,

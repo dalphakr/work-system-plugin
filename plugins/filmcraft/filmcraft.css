@@ -193,12 +193,12 @@
   width: 100%;
   height: 100%;
   object-fit: contain;
-  border-radius: var(--radius-lg);
+  border-radius: 8px;
 }
 .film-preview figcaption {
   position: absolute;
   inset: auto 8px 8px auto;
-  border-radius: var(--radius-sm);
+  border-radius: 4px;
   color: white;
   background: rgb(0 0 0 / 60%);
   padding: 2px 6px;
@@ -209,9 +209,6 @@
   display: none;
 }
 @container film-preview (min-width: 761px) {
-  .film-preview:has(.film-samples) > figure {
-    max-width: 70cqw;
-  }
   .film-samples {
     display: grid;
     flex: 1;
@@ -225,7 +222,7 @@
     width: 100%;
     height: 100%;
     object-fit: cover;
-    border-radius: var(--radius-md);
+    border-radius: 6px;
   }
 }
 
@@ -244,9 +241,9 @@
   width: 20px;
   height: 20px;
   padding: 2px;
-  border-radius: var(--radius-sm);
+  border-radius: 4px;
   color: var(--foreground);
-  background: var(--background);
+  background: transparent;
   pointer-events: auto;
   cursor: pointer;
 }
@@ -263,6 +260,7 @@
   width: 16px;
   height: 16px;
   stroke: currentColor;
-  stroke-width: 1.35;
+  stroke-width: 1.75;
+  stroke-linecap: round;
   stroke-linejoin: round;
 }

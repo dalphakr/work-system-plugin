@@ -14,7 +14,7 @@
   },
   "scripts": {
     "check": "tsc -p tsconfig.json && biome check *.ts *.tsx *.mjs *.json style.css && pnpm test",
-    "test": "node --disable-warning=ExperimentalWarning --experimental-transform-types --test --test-concurrency=1 document-sync.test.mjs source-save.test.mjs opc.test.mjs read-only.test.mjs host-keys.test.mjs menu.test.mjs build.test.mjs workspace.test.mjs"
+    "test": "node --disable-warning=ExperimentalWarning --experimental-transform-types --test --test-concurrency=1 document-sync.test.mjs file-screen.test.mjs source-save.test.mjs opc.test.mjs read-only.test.mjs host-keys.test.mjs menu.test.mjs build.test.mjs workspace.test.mjs"
   },
   "dependencies": {
     "@work-system/protocol": "link:../../packages/protocol",

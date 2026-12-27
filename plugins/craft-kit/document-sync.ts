@@ -1,5 +1,7 @@
 import { OpenFailure } from "./errors.ts";
 import { errorCode } from "./host.ts";
+import type { CraftDocument } from "./types.ts";
+import { SaveRefusal } from "./unsafe-overwrite.ts";
 
 // 07 PB-10 for a file an app holds as a whole, such as a workbook. It follows
 // the Markdown plugin's MarkdownFileSync. The app owns the content, so the
@@ -28,6 +30,7 @@ export type DocumentState = {
   editable: boolean;
   reopening: boolean;
   problem: SaveProblem | null;
+  refusal?: SaveRefusal;
   /** Why the app couldn't read the file, in its words. */
   openError?: string;
   /** The read that failed, for the screen's message. */
@@ -62,6 +65,12 @@ export type DocumentView = {
    * as an edit yet, such as an open cell editor.
    */
   busy?: () => Promise<boolean>;
+  /** Bound to the original live file, including across async inspection. */
+  recovery?: {
+    current: () => boolean;
+    inspect: () => Promise<CraftDocument>;
+    undo: () => Promise<void>;
+  };
 };
 
 /** The member is in the middle of an input; the save waits for it. */
@@ -77,6 +86,9 @@ export class DocumentSync {
   /** The version the app counts as saved. */
   private clean = 0;
   private capturing?: Capture;
+  private refusal?: SaveRefusal;
+  private dismissed = false;
+  private undoing = false;
   private versions = 0;
   private appDirtyNow = false;
   private showing = false;
@@ -194,6 +206,7 @@ export class DocumentSync {
   appEdited() {
     if (this.disposed || this.showing || this.reopening || !this.editable)
       return;
+    this.refusal = undefined;
     this.content = ++this.versions;
     ++this.revision;
     if (this.problem === "save-failed") this.problem = null;
@@ -217,6 +230,55 @@ export class DocumentSync {
   /** The member is still working: autosave waits a second after the last input. */
   activity() {
     if (this.dirty) this.schedule();
+  }
+
+  dismissRefusal(refusal: SaveRefusal) {
+    if (this.refusal !== refusal || this.disposed) return;
+    // Keep the rejected token so blur and pointer activity cannot immediately
+    // redisplay the same notice. Explicit Save is always allowed to retry.
+    this.dismissed = true;
+    this.publish();
+  }
+
+  async undoRefusal(refusal: SaveRefusal) {
+    const recovery = this.view.recovery;
+    const epoch = this.epoch;
+    const current = () =>
+      !this.disposed &&
+      this.epoch === epoch &&
+      this.editable &&
+      !this.problem &&
+      !this.writing &&
+      this.refusal === refusal &&
+      !this.dismissed &&
+      recovery?.current();
+    if (!recovery || this.undoing || !current()) return false;
+    this.undoing = true;
+    try {
+      const state = await recovery.inspect();
+      if (
+        !current() ||
+        state.busy !== false ||
+        !Number.isSafeInteger(state.undo) ||
+        state.undo <= 0
+      )
+        return false;
+      if (state.token !== refusal.token) {
+        this.appEdited();
+        return false;
+      }
+      // An undo to the engine's last clean state can emit dirty=false.
+      // If it emits nothing, record an edit instead of assuming a clean file.
+      this.appDirtyNow = true;
+      await recovery.undo();
+      if (current()) this.appEdited();
+      return true;
+    } catch {
+      if (current()) this.appDirtyNow = false;
+      return false;
+    } finally {
+      this.undoing = false;
+    }
   }
 
   setWritable(writable: boolean) {
@@ -244,7 +306,7 @@ export class DocumentSync {
 
   async flush(force = false): Promise<boolean> {
     clearTimeout(this.timer);
-    if (this.disposed) return false;
+    if (this.disposed || this.undoing) return false;
     // A key the app hasn't applied yet, such as the Enter before Save, reports
     // its edit by the time the app answers.
     if (!this.dirty && this.view.busy) {
@@ -397,6 +459,8 @@ export class DocumentSync {
   private publish(revisionChanged = false) {
     if (this.disposed) return;
     const dirty = this.dirty;
+    const editable = this.editable;
+    if (!dirty || !editable || this.problem) this.refusal = undefined;
     if (dirty !== this.reportedDirty || revisionChanged) {
       this.reportedDirty = dirty;
       void Promise.resolve(this.transport.editing(dirty, this.revision)).catch(
@@ -406,9 +470,10 @@ export class DocumentSync {
     this.onState({
       shown: this.content !== 0,
       dirty,
-      editable: this.editable,
+      editable,
       reopening: this.reopening,
       problem: this.problem,
+      ...(this.refusal && !this.dismissed && { refusal: this.refusal }),
       openError: this.openError,
       loadError: this.loadError,
     });
@@ -585,7 +650,29 @@ export class DocumentSync {
   private async save(force: boolean): Promise<boolean> {
     const saved = this.saved;
     if (!saved || !this.editable) return false;
+    // A forced flush during file replacement cannot retry a rejected edit
+    // against an adapter that has already switched to another document.
+    if (this.refusal && !this.view.recovery?.current()) return false;
     const epoch = this.epoch;
+    if (!force && this.refusal) {
+      const refused = this.refusal;
+      const recovery = this.view.recovery;
+      if (!recovery) return false;
+      const state = await recovery.inspect().catch(() => undefined);
+      if (
+        epoch !== this.epoch ||
+        this.disposed ||
+        !this.editable ||
+        this.refusal !== refused ||
+        !recovery.current() ||
+        !state ||
+        state.busy ||
+        state.token === refused.token
+      )
+        return false;
+      // Some engines announce only the first dirty transition.
+      this.appEdited();
+    }
     const replacement = this.pendingWrite
       ? this.pendingWrite.ifMatch
       : this.restoredDraft && this.restoredDraft.blob !== saved.blob
@@ -609,6 +696,7 @@ export class DocumentSync {
       }
     }
     const capture: Capture = {};
+    const version = this.content;
     this.capturing = capture;
     let blob: string;
     try {
@@ -617,7 +705,26 @@ export class DocumentSync {
     } catch (error) {
       if (epoch !== this.epoch || this.disposed) return false;
       if (error instanceof Busy) this.schedule();
-      else {
+      else if (
+        error instanceof SaveRefusal &&
+        !this.keepOriginal &&
+        this.editable
+      ) {
+        // Undo must never reuse a previous overwrite or recreate decision.
+        if (this.pendingWrite) {
+          this.problem =
+            this.pendingWrite.ifMatch === null ? "deleted" : "conflict";
+          this.pendingWrite = undefined;
+          this.publish();
+          return false;
+        }
+        if (version !== this.content) return false;
+        this.refusal = error;
+        this.dismissed = false;
+        this.appDirtyNow = false;
+        clearTimeout(this.timer);
+        this.publish();
+      } else {
         // A late dirty=false after a failed request is not an undo.
         if (!capture.saved) this.appDirtyNow = false;
         this.problem = this.keepOriginal ? "source-changed" : "save-failed";
@@ -629,6 +736,7 @@ export class DocumentSync {
     }
     if (epoch !== this.epoch || this.disposed || !this.editable) return false;
     const { content, revision } = capture.saved;
+    this.refusal = undefined;
     this.savingContent = content;
     try {
       if (this.keepOriginal) {

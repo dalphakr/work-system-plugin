@@ -282,7 +282,7 @@ export function queueActions(page: CraftPage, current: Current): FileAction[] {
       id: task === "render" ? "background-render" : "create-proxy",
       label: task === "render" ? "Background render" : "Create proxy",
       placement: "toolbar",
-      icon: task === "render" ? "play" : "video",
+      icon: task === "render" ? "filePlay" : "shrink",
       run: async () => {
         const source = current();
         if (preparing || submitting || panel.open) return;

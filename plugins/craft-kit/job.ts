@@ -36,7 +36,8 @@ export function startJob(adapter: CraftAdapter) {
         page,
         task,
         payload,
-        (message) => port.postMessage({ type: "progress", message }),
+        (message, fraction) =>
+          port.postMessage({ type: "progress", message, fraction }),
         control.signal,
       );
       control.signal.throwIfAborted();

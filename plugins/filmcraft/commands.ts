@@ -6,22 +6,27 @@ import { notice } from "./links.ts";
 // Menu invocation, not engine.execute, preserves parameter dialogs and the
 // Source/Program target. Embedded IDs are implemented by ui-egui/work_system.rs.
 const quick = [
-  ["Clip", "Speed/Duration…", "clip.speedDuration"],
-  ["Clip", "Audio gain…", "clip.audioGain"],
-  ["Clip", "Attach proxy to first Project selection…", "media.attachProxies"],
-  ["Clip", "Nest…", "clip.nest"],
-  ["Clip", "Unlink audio", "embedded.unlink"],
-  ["Sequence", "Sequence settings…", "sequence.settings"],
-  ["Sequence", "Add edit", "sequence.addEdit"],
-  ["Sequence", "Ripple delete", "edit.rippleDelete"],
-  ["Sequence", "Match frame", "sequence.matchFrame"],
-  ["Markers", "Next marker", "markers.goNext"],
-  ["Markers", "Previous marker", "markers.goPrev"],
-  ["Markers", "Edit marker…", "embedded.marker"],
-  ["Markers", "Clear all markers", "markers.clearAll"],
-  ["Graphics", "New text", "graphics.newText"],
-  ["Graphics", "New shape", "graphics.newRectangle"],
-  ["Graphics", "Captions…", "embedded.captions"],
+  ["Clip", "Speed/Duration…", "clip.speedDuration", "gauge"],
+  ["Clip", "Audio gain…", "clip.audioGain", "volume2"],
+  [
+    "Clip",
+    "Attach proxy to first Project selection…",
+    "media.attachProxies",
+    "link",
+  ],
+  ["Clip", "Nest…", "clip.nest", "layers"],
+  ["Clip", "Unlink audio", "embedded.unlink", "unlink"],
+  ["Sequence", "Sequence settings…", "sequence.settings", "settings2"],
+  ["Sequence", "Add edit", "sequence.addEdit", "scissors"],
+  ["Sequence", "Ripple delete", "edit.rippleDelete", "trash2"],
+  ["Sequence", "Match frame", "sequence.matchFrame", "frame"],
+  ["Markers", "Next marker", "markers.goNext", "next"],
+  ["Markers", "Previous marker", "markers.goPrev", "previous"],
+  ["Markers", "Edit marker…", "embedded.marker", "pen"],
+  ["Markers", "Clear all markers", "markers.clearAll", "cancel"],
+  ["Graphics", "New text", "graphics.newText", "type"],
+  ["Graphics", "New shape", "graphics.newRectangle", "square"],
+  ["Graphics", "Captions…", "embedded.captions", "captions"],
 ] as const;
 
 const menu = z.array(
@@ -186,11 +191,29 @@ export function editingActions(
     run: () => invoke(id),
   });
   return [
-    { ...command("Import", "file.import", "plus"), placement: "toolbar" },
+    { ...command("Import", "file.import", "import"), placement: "toolbar" },
     ...jobs,
-    ...quick.map(([menu, label, id]) => ({ ...command(label, id), menu })),
-    command("Relink media…", "media.linkMedia", "link"),
-    command("Keyboard shortcuts", "app.keyboardShortcuts", "settings"),
+    ...quick.map(([menu, label, id, icon]) => {
+      // The shared navigation override moves actions to the center. These
+      // chevrons belong to ordinary marker rows in the More menu.
+      const glyph:
+        | FileAction["icon"]
+        | Extract<FileAction["navigation"], string> = icon;
+      return {
+        ...command(label, id, glyph as FileAction["icon"]),
+        menu,
+        menuIcon: (
+          {
+            Clip: "film",
+            Sequence: "listVideo",
+            Markers: "bookmark",
+            Graphics: "type",
+          } as const
+        )[menu],
+      };
+    }),
+    command("Relink media…", "media.linkMedia", "fileSearch"),
+    command("Keyboard shortcuts", "app.keyboardShortcuts", "keyboard"),
     command("Settings…", "app.settings.general", "settings"),
     {
       id: "commands",

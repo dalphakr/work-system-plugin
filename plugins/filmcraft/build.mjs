@@ -1,7 +1,36 @@
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { buildCraftPlugin } from "@work-system/craft-plugin-kit/build";
+
 import { version } from "./skills/filmcraft/scripts/filmcraft-cli.mjs";
 
+// Static Latin instances from @fontsource-variable/{geist,geist-mono} 5.3.0.
+// Only Video's interface uses these faces. Document fonts are independent.
+for (const [path, sha256] of Object.entries({
+  "fonts/Geist-Regular.ttf":
+    "54a0bb58f34f8c1a423ea2079816ac9bcc145ab1a5721a39c59c0cd4d9448a0d",
+  "fonts/Geist-Medium.ttf":
+    "3aebc245ea49bd6dd1ab5487e47c4dc90d5c54a143cbbbd11aaae741e274af4b",
+  "fonts/GeistMono-Regular.ttf":
+    "b9b2e2ec9cd7d141bbb05ff2925259f9bf6527e637e84d0985096b66e5d670dc",
+  "licenses/Geist-OFL.txt":
+    "71609cbb5c78b5870d712eab73a31d76622635c6ed034ab5cee3b9ecbda8685f",
+  "licenses/GeistMono-OFL.txt":
+    "cc815ed4fc045f0e991abb10395b7932bd028c6a067deb13316d6002105074e6",
+  "licenses/Lucide.txt":
+    "b495047bd93a9b06913511076f504daba17d5bbeb3e0650f3bb53a4220329c57",
+  "fonts/lucide.alpha":
+    "3d09534920e82700b940d0e64d435efc03d58167c633fad676a7320ff26ebf75",
+})) {
+  const bytes = await readFile(new URL(path, import.meta.url));
+  if (createHash("sha256").update(bytes).digest("hex") !== sha256)
+    throw Error(`Unexpected Video asset: ${path}`);
+}
+
+process.env.WS_VIDEO_FONT_DIR = fileURLToPath(
+  new URL("./fonts/", import.meta.url),
+);
 const entry = { glue: "filmcraft_web.js", wasm: "filmcraft_web_bg.wasm" };
 const licenses = {
   "LICENSE-MIT": "filmcraft-LICENSE-MIT.txt",
@@ -10,7 +39,7 @@ const licenses = {
 };
 
 const { zip } = await buildCraftPlugin({
-  copy: ["plugin.json", "assets", "template", "skills"],
+  copy: ["plugin.json", "assets", "template", "skills", "licenses"],
   root: new URL(".", import.meta.url),
   id: "filmcraft",
   title: "Video",

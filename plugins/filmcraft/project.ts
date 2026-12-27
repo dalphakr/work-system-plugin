@@ -8,6 +8,7 @@ import { type FileAction, setFileActions } from "../craft-kit/menu.ts";
 import { closeCommands, editingActions } from "./commands.ts";
 import { type OpenThreads, watchThreads } from "./comments.ts";
 import { openTimeline } from "./foreign.ts";
+import { watchQueue } from "./job-rows.ts";
 import { digest, MediaLinks, notice } from "./links.ts";
 import { importingMedia, useMedia } from "./media.ts";
 import { queueActions } from "./queue.ts";
@@ -322,17 +323,29 @@ function installActions(
       ? session.source
       : undefined;
   const jobs = queueActions(page, current);
+  let unwatch: (() => void) | undefined;
   let clear: (() => void) | undefined;
   let status = "";
   let last = 0;
   function refresh() {
     const source = session.source;
     if (session.blocked || !source || canvas.dataset.readOnly === "true") {
+      unwatch?.();
+      unwatch = undefined;
       closeCommands();
       clear?.();
       clear = undefined;
       return;
     }
+    unwatch ??= watchQueue(
+      page,
+      canvas,
+      source.path,
+      () =>
+        session.source === source &&
+        !session.blocked &&
+        canvas.dataset.readOnly !== "true",
+    );
     const control = session.rendering;
     const actions: FileAction[] = control
       ? [

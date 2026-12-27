@@ -69,12 +69,12 @@ function bubble(pin: Pin) {
   button.title = `${pin.ids.length} ${pin.ids.length === 1 ? "comment" : "comments"} at ${time}`;
   button.setAttribute("aria-label", button.title);
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("viewBox", "0 0 24 24");
   svg.setAttribute("aria-hidden", "true");
   const path = document.createElementNS(svg.namespaceURI, "path");
   path.setAttribute(
     "d",
-    "M2 13.75V4A1.75 1.75 0 0 1 3.75 2.25h8.5A1.75 1.75 0 0 1 14 4v6a1.75 1.75 0 0 1-1.75 1.75H5Z",
+    "M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z",
   );
   svg.append(path);
   button.append(svg);

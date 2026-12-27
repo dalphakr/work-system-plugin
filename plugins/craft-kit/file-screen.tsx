@@ -29,6 +29,7 @@ import { AttachmentPreview } from "./preview.ts";
 import { editsOnKey, ReadOnlyGuard, shortcutMatcher } from "./read-only.ts";
 import { sourceSave } from "./source-save.ts";
 import type { CraftAdapter, CraftStart, Json } from "./types.ts";
+import { type SaveRefusal, saveLinked } from "./unsafe-overwrite.ts";
 import { attachWorkspace } from "./workspace.ts";
 
 const linkedFile = z.object({
@@ -106,6 +107,7 @@ class CraftFileScreen {
     preview: false,
   };
   private readonly listeners = new Set<() => void>();
+  private readonly jobChanges = new EventTarget();
   private readonly host;
   private readonly guard: ReadOnlyGuard;
   private scope?: FrameContext;
@@ -265,6 +267,13 @@ class CraftFileScreen {
       await attachWorkspace(this.host, {
         print: this.scope?.printPdf === true,
         background: this.scope?.backgroundJobs === true,
+        jobChanges: this.jobChanges,
+        jobsEnabled: () =>
+          !!this.file &&
+          this.hostWrites(this.file) &&
+          !this.file.ref &&
+          !this.file.attachment &&
+          this.scope?.backgroundJobs === true,
         uri: () => this.file?.resourceUri ?? this.scope?.file?.resourceUri,
         preview: this.preview,
         project: !this.scope?.attachment && !this.scope?.file?.ref,
@@ -401,43 +410,46 @@ class CraftFileScreen {
     return this.hostWrites(file) && this.saves(file);
   }
 
-  private async show(next: LinkedFile) {
+  private async show(next: LinkedFile, context?: FrameContext) {
     if (this.closed) return;
-    const current = this.file;
-    if (current?.resourceUri === next.resourceUri) {
+    // Apply permission changes to the live document even during a pending save.
+    const refresh = () => {
+      const current = this.file;
+      if (current?.resourceUri !== next.resourceUri) return false;
+      if (context) this.scope = context;
       this.file = { ...current, ...next };
       this.set({ file: this.file, unsaved: this.unsavedOf(this.file) });
       this.sync?.setWritable(this.canWrite(this.file));
       this.updateGuard();
-      return;
-    }
-    // A companion must finish against the old root before navigation changes
-    // the URI exposed to the adapter. A failed save keeps the old session.
-    if (this.sync?.separateDirty) {
-      const pending = this.sync;
-      if (!(await pending.flush(true)) || pending.dirty)
-        throw new Error("The current changes could not be saved.");
-      if (this.closed || pending !== this.sync) return;
-    }
-    this.previewSurface?.clear();
-    this.clearMarkers();
-    this.file = next;
-    const previous = this.sync;
-    this.sync = undefined;
-    this.resource = undefined;
-    this.commentsAvailable = false;
-    this.lastOutdated = undefined;
-    this.lastContext = undefined;
+      return true;
+    };
+    if (refresh()) return;
     const switched = this.switching.then(async () => {
+      if (this.closed || refresh()) return;
+      const previous = this.sync;
+      const current = this.file;
+      // A linked save, companion or refusal retry must see the original
+      // scope and URI through capture, validation and host acknowledgement.
       if (previous) {
-        await previous.flush(true).catch(() => false);
+        const saved = await previous.flush(true).catch(() => false);
+        if (this.closed || this.sync !== previous) return;
+        if (!saved || previous.dirty)
+          throw new Error("The current changes could not be saved.");
         previous.dispose();
       }
+      this.previewSurface?.clear();
+      this.clearMarkers();
+      this.sync = undefined;
+      this.resource = undefined;
+      this.commentsAvailable = false;
+      this.lastOutdated = undefined;
+      this.lastContext = undefined;
       if (current)
         void this.host
           .request("resources/unsubscribe", { uri: current.resourceUri })
           .catch(() => {});
-      if (this.closed || this.file !== next) return;
+      if (context) this.scope = context;
+      this.file = next;
       await this.load(next);
     });
     this.switching = switched.catch(() => {});
@@ -496,6 +508,18 @@ class CraftFileScreen {
         show: (blob) => this.open(file, blob),
         capture: (force) => this.capture(sync, file, force),
         busy: async () => (await this.adapter.inspect(await this.ready())).busy,
+        recovery: {
+          current: () =>
+            !this.closed &&
+            this.sync === sync &&
+            this.file?.resourceUri === uri &&
+            this.canWrite(this.file),
+          inspect: async () => this.adapter.inspect(await this.ready()),
+          undo: async () => {
+            if (!this.page) throw new EngineFailure("Not started.");
+            await this.adapter.undo(this.page);
+          },
+        },
       },
       this.canWrite(file),
       (doc) => {
@@ -541,7 +565,7 @@ class CraftFileScreen {
     const asked = this.pendingSave;
     let bytes: Uint8Array | undefined;
     try {
-      await adapter.save(page);
+      await saveLinked(adapter, page, before.token);
       // The app may hold the request for a decision in its own dialog.
       while (!bytes) {
         bytes = await Promise.race([
@@ -731,7 +755,17 @@ class CraftFileScreen {
     return { accepted: true };
   }
 
-  dismissNotice() {
+  async undoRefusal(refusal: SaveRefusal) {
+    const sync = this.sync;
+    if (sync && (await sync.undoRefusal(refusal)) && this.sync === sync)
+      this.contextLater();
+  }
+
+  dismissNotice(refusal?: SaveRefusal) {
+    if (refusal) {
+      this.sync?.dismissRefusal(refusal);
+      return;
+    }
     this.set({ notice: undefined });
   }
 
@@ -928,11 +962,13 @@ class CraftFileScreen {
         this.applyTheme(context.data.theme);
         const updated = context.data["work-system/context"];
         if (updated) {
-          this.scope = updated;
-          if (updated.file) await this.show(updated.file);
-          else if (this.file) {
-            this.sync?.setWritable(this.canWrite(this.file));
-            this.updateGuard();
+          if (updated.file) await this.show(updated.file, updated);
+          else {
+            this.scope = updated;
+            if (this.file) {
+              this.sync?.setWritable(this.canWrite(this.file));
+              this.updateGuard();
+            }
           }
         }
         this.refreshOutdated();
@@ -963,6 +999,9 @@ class CraftFileScreen {
         return pluginBridgeResults[method].parse({
           selection: await this.commentSelection(),
         });
+      case "work-system/notifications/jobs-changed":
+        this.jobChanges.dispatchEvent(new Event("change"));
+        return {};
       case "work-system/notifications/comments-changed":
         this.refreshOutdated();
         return {};
@@ -1115,21 +1154,34 @@ function Banners({
 }) {
   const state = useSyncExternalStore(screen.subscribe, screen.snapshot);
   const { doc, preview, unsaved } = state;
+  const refusal = doc?.refusal;
+  const notice = refusal?.message ?? state.notice;
   return (
     <>
-      {!preview && state.notice && (
+      {!preview && notice && (
         <div
           role="status"
           className="flex items-center justify-between gap-3 border-b bg-muted px-3 py-1 text-sm"
         >
-          <span className="wrap-anywhere">{state.notice}</span>
-          <Button
-            size="xs"
-            variant="ghost"
-            onClick={() => screen.dismissNotice()}
-          >
-            Dismiss
-          </Button>
+          <span className="wrap-anywhere">{notice}</span>
+          <span className="flex shrink-0 gap-1">
+            {refusal && (
+              <Button
+                size="xs"
+                variant="ghost"
+                onClick={() => void screen.undoRefusal(refusal)}
+              >
+                Undo
+              </Button>
+            )}
+            <Button
+              size="xs"
+              variant="ghost"
+              onClick={() => screen.dismissNotice(refusal)}
+            >
+              Dismiss
+            </Button>
+          </span>
         </div>
       )}
       {!preview && doc?.problem === "save-failed" && (

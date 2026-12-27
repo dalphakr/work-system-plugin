@@ -147,7 +147,10 @@ async function mov(page: CraftPage, job: Render) {
       }
       if (previous !== current.done) {
         previous = current.done;
-        job.progress(`Encoding frame ${current.done} of ${current.total}`);
+        job.progress(
+          `Encoding frame ${current.done} of ${current.total}`,
+          current.total > 0 ? current.done / current.total : undefined,
+        );
       }
       await new Promise((resolve) => setTimeout(resolve, 75));
     }
