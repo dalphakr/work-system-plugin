@@ -586,6 +586,15 @@ test("the file menu dispatches only enabled native commands on the current edita
       ],
       ["Import", "New layer", "Render queue"],
     );
+    assert.deepEqual(
+      [
+        item("project-media").icon,
+        item("new-text").menuIcon,
+        item("queue-show").menuIcon,
+      ],
+      ["import", "squarePlus", "listVideo"],
+    );
+    assert.equal(item("anim-expression").icon, "braces");
     assert.equal(item("layer-parent").disabled, true);
     await item("layer-parent").run();
     assert.deepEqual(calls, []);

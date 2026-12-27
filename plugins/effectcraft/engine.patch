@@ -195,18 +195,21 @@ index 32bc6ba..29d105a 100644
              Ratio(0.55),
              hsplit(
 diff --git a/crates/ui-egui/src/dock_ui.rs b/crates/ui-egui/src/dock_ui.rs
-index d21e790..2dea1be 100644
+index d21e790..a814962 100644
 --- a/crates/ui-egui/src/dock_ui.rs
 +++ b/crates/ui-egui/src/dock_ui.rs
-@@ -338,7 +338,7 @@ impl EffectcraftApp {
+@@ -338,9 +338,9 @@ impl EffectcraftApp {
  
      /// Draw panel `p`'s body in `rect`: register its automation region, put the Composition Navigator above an active
      /// viewer when a nested-comp flow exists, then call the panel's `show` and (for a viewer) the sketch overlay.
 -    fn panel_body(&mut self, ui: &mut egui::Ui, p: PanelKind, rect: Rect) {
 +    pub(crate) fn panel_body(&mut self, ui: &mut egui::Ui, p: PanelKind, rect: Rect) {
          self.auto.add(&format!("panel.{}", p.id()), rect, p.title());
-         let mut content = rect.shrink(1.0);
+-        let mut content = rect.shrink(1.0);
++        let mut content = if cfg!(target_arch = "wasm32") && self.ui.workspace == "Default" { rect } else { rect.shrink(1.0) };
          let viewer = p == panels::viewers::active_panel(self);
+         if viewer && !self.ui.start_screen && panels::precomp::has_flow(self) {
+             // Composition Navigator: the flow of nested comps above the viewer.
 @@ -487,6 +487,18 @@ impl EffectcraftApp {
              ctx.request_repaint();
          }
@@ -276,10 +279,10 @@ index 5057ac0..382d7f0 100644
          FrameInput::new(root).commands(CommandInput::new().overrides(command_overrides())).host(Arc::clone(&self.framework_host)).app_modal(app_modal)
      }
 diff --git a/crates/ui-egui/src/header.rs b/crates/ui-egui/src/header.rs
-index 205c6b1..dfc473c 100644
+index 205c6b1..ab43d3b 100644
 --- a/crates/ui-egui/src/header.rs
 +++ b/crates/ui-egui/src/header.rs
-@@ -79,7 +79,7 @@ fn tool_slots(app: &mut EffectcraftApp, ui: &mut egui::Ui, p: &egui::Painter, mu
+@@ -79,17 +79,23 @@ fn tool_slots(app: &mut EffectcraftApp, ui: &mut egui::Ui, p: &egui::Painter, mu
  }
  
  /// One tool slot button in `r`: select on click, Ctrl+double-click Pan Behind, and the fly-out.
@@ -288,7 +291,10 @@ index 205c6b1..dfc473c 100644
      let t = app.tokens;
      let cur = app.ui.slot_tools.get(si).copied().unwrap_or(slot[0]);
      let active = slot.contains(&app.ui.tool);
-@@ -89,7 +89,13 @@ fn tool_slot(app: &mut EffectcraftApp, ui: &mut egui::Ui, p: &egui::Painter, si:
+     let id = egui::Id::unique(("tool-slot", si));
+     let resp = widgets::icon_button(ui, r, cur.icon(), active, &t, id);
+-    if slot.len() > 1 {
++    if !cfg!(target_arch = "wasm32") && slot.len() > 1 {
          // Flyout corner triangle.
          p.add(egui::Shape::convex_polygon(
              vec![pos2(r.max.x - 2.0, r.max.y - 6.0), pos2(r.max.x - 2.0, r.max.y - 2.0), pos2(r.max.x - 6.0, r.max.y - 2.0)],
@@ -330,11 +336,35 @@ index 205c6b1..dfc473c 100644
      let t = app.tokens;
      let pop = egui::Id::unique("snap-options");
      if widgets::icon_button(ui, r, Icon::ChevronDown, false, &t, egui::Id::unique("snap-options-button")).on_hover_text(tr("Snapping options")).clicked() {
+diff --git a/crates/ui-egui/src/icons.rs b/crates/ui-egui/src/icons.rs
+index 3f6a224..5073a8b 100644
+--- a/crates/ui-egui/src/icons.rs
++++ b/crates/ui-egui/src/icons.rs
+@@ -242,6 +242,11 @@ const CONCAVE: [Pieces; 3] = [SELECTION_ARROW, SPEAKER, SPARKLE];
+ 
+ /// Paint `icon` centred in `rect`.
+ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
++    #[cfg(target_arch = "wasm32")]
++    if let Some(symbol) = crate::motion_icons::mapped(icon) {
++        crate::motion_icons::paint(painter, rect.center(), rect.width().min(rect.height()), symbol, color);
++        return;
++    }
+     let pen = Pen16 { painter, rect, color, width: 1.25 };
+     use Icon::*;
+     match icon {
 diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
-index 3e1e7ec..e03c52c 100644
+index 3e1e7ec..612bcd0 100644
 --- a/crates/ui-egui/src/lib.rs
 +++ b/crates/ui-egui/src/lib.rs
-@@ -48,6 +48,8 @@ pub mod state;
+@@ -39,6 +39,7 @@ pub mod i18n;
+ pub mod icons;
+ pub mod menu_keys;
+ pub mod menus;
++mod motion_icons;
+ pub mod native_menu;
+ pub mod num_math;
+ pub mod panels;
+@@ -48,6 +49,8 @@ pub mod state;
  pub mod theme;
  pub mod updates_ui;
  pub mod widgets;
@@ -432,6 +462,142 @@ index 55cf251..4d90b7f 100644
      if matches!(id, "effects.copyPresetsFolderPath" | "mediaBrowser.copySourcePath") {
          return frontend(app, ctx, id, params);
      }
+diff --git a/crates/ui-egui/src/motion_icons.rs b/crates/ui-egui/src/motion_icons.rs
+new file mode 100644
+index 0000000..43839ef
+--- /dev/null
++++ b/crates/ui-egui/src/motion_icons.rs
+@@ -0,0 +1,130 @@
++//! Lucide stroke masks from the approved Motion icon set (24-unit view box,
++//! 1.75 stroke, 2x sampling). See licenses/Lucide.txt in the plugin package.
++use crate::icons::Icon;
++use egui::{Color32, Painter, Pos2, Rect, pos2, vec2};
++
++#[derive(Clone, Copy)]
++pub(crate) enum Glyph {
++    MousePointer2,
++    Hand,
++    ZoomIn,
++    Rotate3d,
++    RotateCw,
++    Anchor,
++    Square,
++    Circle,
++    Pentagon,
++    Star,
++    PenTool,
++    Type,
++    Paintbrush,
++    Eraser,
++    Pin,
++    Eye,
++    Volume2,
++    Lock,
++    LockOpen,
++    Sparkles,
++    ChartSpline,
++    Folder,
++    Film,
++    Image,
++    AudioLines,
++    Shapes,
++    Search,
++    ChevronDown,
++    ChevronRight,
++    ChevronLeft,
++    Play,
++    Pause,
++    StepBack,
++    StepForward,
++    ArrowLeftToLine,
++    ArrowRightToLine,
++    Grid3x3,
++    Plus,
++    ZoomOut,
++    PanelLeft,
++    PanelRight,
++    Scan,
++    Magnet,
++    Ellipsis,
++    Diamond,
++    EyeOff,
++    VolumeX,
++    AlignStartVertical,
++    AlignCenterVertical,
++    AlignEndVertical,
++    AlignStartHorizontal,
++    AlignCenterHorizontal,
++    AlignEndHorizontal,
++}
++
++pub(crate) fn mapped(icon: Icon) -> Option<Glyph> {
++    Some(match icon {
++        Icon::Selection => Glyph::MousePointer2,
++        Icon::Hand => Glyph::Hand,
++        Icon::Zoom => Glyph::ZoomIn,
++        Icon::Orbit => Glyph::Rotate3d,
++        Icon::Rotate => Glyph::RotateCw,
++        Icon::PanBehind => Glyph::Anchor,
++        Icon::Rectangle => Glyph::Square,
++        Icon::Ellipse => Glyph::Circle,
++        Icon::Polygon => Glyph::Pentagon,
++        Icon::Star => Glyph::Star,
++        Icon::Pen => Glyph::PenTool,
++        Icon::Type => Glyph::Type,
++        Icon::Brush => Glyph::Paintbrush,
++        Icon::Eraser => Glyph::Eraser,
++        Icon::Puppet => Glyph::Pin,
++        Icon::Eye => Glyph::Eye,
++        Icon::Speaker => Glyph::Volume2,
++        Icon::Lock => Glyph::Lock,
++        Icon::LockOpen => Glyph::LockOpen,
++        Icon::Fx => Glyph::Sparkles,
++        Icon::Graph => Glyph::ChartSpline,
++        Icon::Folder => Glyph::Folder,
++        Icon::Comp => Glyph::Film,
++        Icon::Footage => Glyph::Film,
++        Icon::Image => Glyph::Image,
++        Icon::Audio => Glyph::AudioLines,
++        Icon::TextLayer => Glyph::Type,
++        Icon::ShapeLayer => Glyph::Shapes,
++        Icon::Search => Glyph::Search,
++        Icon::ChevronDown => Glyph::ChevronDown,
++        Icon::ChevronRight => Glyph::ChevronRight,
++        Icon::ChevronLeft => Glyph::ChevronLeft,
++        Icon::Play => Glyph::Play,
++        Icon::Pause => Glyph::Pause,
++        Icon::StepBack => Glyph::StepBack,
++        Icon::StepFwd => Glyph::StepForward,
++        Icon::First => Glyph::ArrowLeftToLine,
++        Icon::Last => Glyph::ArrowRightToLine,
++        Icon::Grid => Glyph::Grid3x3,
++        Icon::Plus => Glyph::Plus,
++        Icon::MountainSmall => Glyph::ZoomOut,
++        Icon::MountainLarge => Glyph::ZoomIn,
++        _ => return None,
++    })
++}
++
++pub(crate) fn paint(p: &Painter, center: Pos2, size: f32, glyph: Glyph, color: Color32) {
++    #[cfg(target_arch = "wasm32")]
++    {
++        const ALPHA: &[u8] = include_bytes!(concat!(env!("WS_MOTION_ASSETS"), "lucide.alpha"));
++        const H: usize = ALPHA.len() / 32;
++        let id = egui::Id::unique("motion-lucide");
++        let cached = p.ctx().data(|d| d.get_temp::<egui::TextureHandle>(id));
++        let texture = cached.unwrap_or_else(|| {
++            let image = egui::ColorImage::new([32, H], ALPHA.iter().copied().map(Color32::from_white_alpha).collect());
++            let tex = p.ctx().load_texture("Motion icons", image, egui::TextureOptions::LINEAR);
++            p.ctx().data_mut(|d| d.insert_temp(id, tex.clone()));
++            tex
++        });
++        let top = (glyph as usize * 32) as f32;
++        let uv = Rect::from_min_max(pos2(0.0, top / H as f32), pos2(1.0, (top + 32.0) / H as f32));
++        p.image(texture.id(), Rect::from_center_size(center, vec2(size, size)), uv, color);
++    }
++    #[cfg(not(target_arch = "wasm32"))]
++    let _ = (p, center, size, glyph, color);
++}
 diff --git a/crates/ui-egui/src/panels/dialogs.rs b/crates/ui-egui/src/panels/dialogs.rs
 index e3bb98c..4753b33 100644
 --- a/crates/ui-egui/src/panels/dialogs.rs
@@ -459,8 +625,23 @@ index fcb98cc..b3b8c0c 100644
      p.text(
          pos2(x, y + 26.0),
          Align2::LEFT_CENTER,
+diff --git a/crates/ui-egui/src/panels/markers_ui.rs b/crates/ui-egui/src/panels/markers_ui.rs
+index d4d8bb2..509c0a8 100644
+--- a/crates/ui-egui/src/panels/markers_ui.rs
++++ b/crates/ui-egui/src/panels/markers_ui.rs
+@@ -445,7 +445,9 @@ pub(crate) fn marker_bin(app: &mut EffectcraftApp, ui: &mut egui::Ui, comp: &Com
+     if hot {
+         ui.ctx().set_cursor_icon(if resp.dragged() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab });
+     }
+-    icons::paint(ui.painter(), bin, Icon::MarkerBin, if hot { t.icon_active } else { t.icon });
++    if !cfg!(target_arch = "wasm32") || hot || bin.width() > 12.0 {
++        icons::paint(ui.painter(), bin, Icon::MarkerBin, if hot { t.icon_active } else { t.icon });
++    }
+     // A drag ends where its button came up: a later press in the same pass (one press per pass
+     // follows a release) has moved the pointer on.
+     let released_at = ui.input(|i| {
 diff --git a/crates/ui-egui/src/panels/project.rs b/crates/ui-egui/src/panels/project.rs
-index d22ec7d..46eeec6 100644
+index d22ec7d..dd50202 100644
 --- a/crates/ui-egui/src/panels/project.rs
 +++ b/crates/ui-egui/src/panels/project.rs
 @@ -21,7 +21,7 @@ use crate::theme::Tokens;
@@ -472,23 +653,54 @@ index d22ec7d..46eeec6 100644
  
  fn item_icon(it: &Item) -> Icon {
      match &it.kind {
-@@ -468,9 +468,13 @@ pub(crate) fn reveal(app: &mut EffectcraftApp, ctx: &egui::Context, items: &[Ite
+@@ -468,9 +468,14 @@ pub(crate) fn reveal(app: &mut EffectcraftApp, ctx: &egui::Context, items: &[Ite
  /// The selected item's thumbnail and details (with the comps that use it), or a hint.
  fn details_header(app: &mut EffectcraftApp, ui: &mut egui::Ui, p: &egui::Painter, ctx: &egui::Context, head: Rect) {
      let t = app.tokens;
 -    let sel = app.session.state.project_selection.first().copied();
++    let web = cfg!(target_arch = "wasm32");
 +    let sel = app.session.state.project_selection.first().copied().or_else(|| if cfg!(target_arch = "wasm32") { app.session.active_comp_id() } else { None });
      if let Some(it) = sel.and_then(|i| app.session.project.item(i)).cloned() {
 -        let thumb = Rect::from_min_size(head.min + vec2(10.0, 10.0), vec2(96.0, 54.0));
 +        let thumb = if cfg!(target_arch = "wasm32") {
-+            Rect::from_min_size(head.min + vec2(12.0, 12.0), vec2(64.0, 40.0))
++            Rect::from_min_size(head.min + vec2(16.0, 21.0), vec2(64.0, 36.0))
 +        } else {
 +            Rect::from_min_size(head.min + vec2(10.0, 10.0), vec2(96.0, 54.0))
 +        };
          p.rect_filled(thumb, 3.0, Color32::from_rgb(0x15, 0x15, 0x15));
          match &it.kind {
              ItemKind::Solid(s) => {
-@@ -536,15 +540,22 @@ fn details_header(app: &mut EffectcraftApp, ui: &mut egui::Ui, p: &egui::Painter
+@@ -486,15 +491,16 @@ fn details_header(app: &mut EffectcraftApp, ui: &mut egui::Ui, p: &egui::Painter
+         }
+         app.auto.add("project.thumbnail", thumb, &it.name);
+         // The details stay inside the panel (a margin on the right), cut short with "…".
+-        let tx = thumb.max.x + 10.0;
+-        let max_w = head.max.x - 10.0 - tx;
++        let tx = thumb.max.x + if web { 12.0 } else { 10.0 };
++        let max_w = head.max.x - if web { 16.0 } else { 10.0 } - tx;
+         // "Name ▾, used 3 times" (After Effects): the layers in every comp whose source the item
+         // is; the ▾ lists those comps and opens the one picked. Nothing for an unused item.
+         let users = app.session.project.item_users(it.id);
+         let count = users.iter().fold(0usize, |n, (_, k)| n.saturating_add(*k));
+-        let name_y = thumb.min.y + 6.0;
++        let name_y = thumb.min.y + if web { 2.0 } else { 6.0 };
++        let font = if web { Tokens::medium(14.0) } else { Tokens::semibold(12.0) };
+         if count == 0 {
+-            let r = widgets::text_fit(p, pos2(tx, name_y), Align2::LEFT_CENTER, &it.name, Tokens::semibold(12.0), max_w, t.text);
++            let r = widgets::text_fit(p, pos2(tx, name_y), Align2::LEFT_CENTER, &it.name, font.clone(), max_w, t.text);
+             app.auto.add("project.details.name", r, &it.name);
+         } else {
+             let used = if count == 1 { crate::i18n::tr("used once").to_owned() } else { crate::i18n::tr_args("used {} times", &[&count]) };
+@@ -503,7 +509,7 @@ fn details_header(app: &mut EffectcraftApp, ui: &mut egui::Ui, p: &egui::Painter
+             let arrow_w = 14.0;
+             // The name gives way first, but keeps at least half the room; the count is cut after it.
+             let name_max = (max_w - arrow_w - used_w).max(max_w * 0.5);
+-            let r = widgets::text_fit(p, pos2(tx, name_y), Align2::LEFT_CENTER, &it.name, Tokens::semibold(12.0), name_max, t.text);
++            let r = widgets::text_fit(p, pos2(tx, name_y), Align2::LEFT_CENTER, &it.name, font, name_max, t.text);
+             app.auto.add("project.details.name", r, &it.name);
+             let ar = Rect::from_min_size(pos2(r.max.x + 1.0, name_y - 7.0), vec2(arrow_w, 14.0));
+             let tip = crate::i18n::tr("Compositions that use this item");
+@@ -536,18 +542,34 @@ fn details_header(app: &mut EffectcraftApp, ui: &mut egui::Ui, p: &egui::Painter
              }
          }
          let mut lines = vec![];
@@ -504,8 +716,9 @@ index d22ec7d..46eeec6 100644
 +        if cfg!(target_arch = "wasm32")
 +            && let ItemKind::Comp(c) = &it.kind
 +        {
-+            lines.push(format!("{}×{} · {} fps", c.width, c.height, c.frame_rate.as_f64()));
-+            lines.push(format!("{:.2}s · {} layers", c.duration.seconds(), c.layers.len()));
++            let short = |v: f64| format!("{v:.3}").trim_end_matches('0').trim_end_matches('.').to_owned();
++            lines.push(format!("{}×{} · {} fps", c.width, c.height, short(c.frame_rate.as_f64())));
++            lines.push(format!("{}s · {} {}", short(c.duration.seconds()), c.layers.len(), if c.layers.len() == 1 { "layer" } else { "layers" }));
 +        } else {
 +            if let Some((w, h)) = it.dimensions() {
 +                lines.push(format!("{w} x {h} (1.00)"));
@@ -519,8 +732,42 @@ index d22ec7d..46eeec6 100644
 +            }
          }
          for (i, l) in lines.iter().enumerate() {
-             let r = widgets::text_fit(p, pos2(tx, thumb.min.y + 22.0 + 13.0 * i as f32), Align2::LEFT_CENTER, l, Tokens::ui(11.0), max_w, t.text_dim);
-@@ -1291,37 +1302,62 @@ pub fn show(app: &mut EffectcraftApp, ui: &mut egui::Ui, rect: Rect) {
+-            let r = widgets::text_fit(p, pos2(tx, thumb.min.y + 22.0 + 13.0 * i as f32), Align2::LEFT_CENTER, l, Tokens::ui(11.0), max_w, t.text_dim);
++            let r = widgets::text_fit(
++                p,
++                pos2(tx, thumb.min.y + if web { 20.0 + 16.0 * i as f32 } else { 22.0 + 13.0 * i as f32 }),
++                Align2::LEFT_CENTER,
++                l,
++                Tokens::ui(if web { 12.0 } else { 11.0 }),
++                max_w,
++                t.text_dim,
++            );
+             app.auto.add(&format!("project.details.{i}"), r, l);
+         }
+     } else {
+@@ -1157,7 +1179,7 @@ struct RowGeom<'a> {
+ /// thousands of items costs what one screenful does. Returns the scroll offset and its maximum.
+ fn update_scroll(app: &mut EffectcraftApp, ui: &egui::Ui, ctx: &egui::Context, list: Rect, rows: &[(ItemId, usize)], moved: Option<ItemId>) -> (f32, f32) {
+     let content_h = rows.len() as f32 * ROW_H;
+-    let max_scroll = (content_h - list.height() + ROW_H).max(0.0);
++    let max_scroll = (content_h - list.height() + if cfg!(target_arch = "wasm32") { 0.0 } else { ROW_H }).max(0.0);
+     if ui.rect_contains_pointer(list) {
+         let (dy, shift) = ui.input(|i| (i.smooth_scroll_delta.y, i.modifiers.shift));
+         if !shift && dy != 0.0 {
+@@ -1193,7 +1215,11 @@ fn folder_twirl(app: &mut EffectcraftApp, ui: &mut egui::Ui, g: &RowGeom, it: &e
+     let t = app.tokens;
+     let RowGeom { r, x0, .. } = *g;
+     let open = app.ui.project_open_folders.contains(&it.id.0);
+-    let tw = Rect::from_center_size(pos2(x0 + 4.0, r.center().y), vec2(12.0, 12.0));
++    let tw = if cfg!(target_arch = "wasm32") && x0 >= r.min.x + 24.0 {
++        Rect::from_center_size(pos2(x0 - 4.0, r.center().y), vec2(16.0, 16.0))
++    } else {
++        Rect::from_center_size(pos2(x0 + 4.0, r.center().y), vec2(12.0, 12.0))
++    };
+     let tresp = widgets::twirl(ui, tw, open, egui::Id::unique(("pf", it.id.0)), &t);
+     tresp.widget_info(|| {
+         let name = crate::i18n::tr_args(if open { "Close folder {}" } else { "Open folder {}" }, &[&it.name]);
+@@ -1291,37 +1317,63 @@ pub fn show(app: &mut EffectcraftApp, ui: &mut egui::Ui, rect: Rect) {
      let t = app.tokens;
      let p = ui.painter().clone();
      let ctx = ui.ctx().clone();
@@ -543,15 +790,16 @@ index d22ec7d..46eeec6 100644
 +    let details = egui::Id::unique("project-detailed");
 +    let detailed = !web || ctx.data(|d| d.get_temp::<bool>(details)).unwrap_or(false);
 +    let head = if web {
-+        Rect::from_min_size(pos2(rect.min.x, rect.max.y - 74.0), vec2(rect.width(), 74.0))
++        Rect::from_min_size(pos2(rect.min.x, rect.max.y - 77.0), vec2(rect.width(), 77.0))
 +    } else {
 +        Rect::from_min_size(rect.min, vec2(rect.width(), 74.0))
 +    };
 +    if web {
 +        p.line_segment([head.left_top(), head.right_top()], Stroke::new(1.0, t.separator));
 +        let count = app.session.project.items.values().filter(|it| !it.is_folder()).count();
-+        p.text(rect.min + vec2(14.0, 20.0), Align2::LEFT_CENTER, format!("Project  {count}"), Tokens::semibold(12.0), t.text_dim);
-+        let r = Rect::from_center_size(pos2(rect.max.x - 22.0, rect.min.y + 20.0), vec2(28.0, 28.0));
++        let title = p.text(rect.min + vec2(16.0, 20.0), Align2::LEFT_CENTER, "Project", Tokens::medium(12.0), t.text_dim);
++        p.text(title.right_center() + vec2(6.0, 0.0), Align2::LEFT_CENTER, count.to_string(), Tokens::ui(12.0), t.text_dim);
++        let r = Rect::from_center_size(pos2(rect.max.x - 23.0, rect.min.y + 20.0), vec2(28.0, 28.0));
 +        let resp = widgets::icon_button(ui, r, Icon::Search, detailed, &t, details).on_hover_text("Search and project columns");
 +        app.auto.add_response("ws.projectSearch", &resp, "Search and project columns");
 +        if resp.clicked() {
@@ -610,23 +858,23 @@ index d22ec7d..46eeec6 100644
      // Rows and columns stay clear of the scroll bar. (By last frame's overflow: the rows are
      // listed below, and how many there are does not depend on the width.)
      let gutter_id = egui::Id::unique("project-gutter");
-@@ -1330,9 +1366,13 @@ pub fn show(app: &mut EffectcraftApp, ui: &mut egui::Ui, rect: Rect) {
+@@ -1330,9 +1382,13 @@ pub fn show(app: &mut EffectcraftApp, ui: &mut egui::Ui, rect: Rect) {
      let fit = auto_name_fit(app, &p);
      let cl = layout_columns(app, content, fit);
      let (name_w, label_x, opt_x0, overflow, hscroll) = (cl.name_w, cl.label_x, cl.opt_x0, cl.overflow, cl.hscroll);
 -    draw_header(app, ui, &p, hdr, &cl);
-+    let name_w = if detailed { name_w } else { (content.width() - 78.0).max(60.0) };
++
 +    let overflow = if detailed { overflow } else { 0.0 };
 +    if detailed {
 +        draw_header(app, ui, &p, hdr, &cl);
 +    }
      // Rows.
 -    let footer_h = 28.0;
-+    let footer_h = (if web { 74.0 } else { 0.0 }) + if detailed { 28.0 } else { 0.0 };
++    let footer_h = (if web { 77.0 } else { 0.0 }) + if detailed { 28.0 } else { 0.0 };
      let list = Rect::from_min_max(pos2(rect.min.x, hdr.max.y), pos2(content.max.x, rect.max.y - footer_h));
      let lp = p.with_clip_rect(list);
      // The list's empty area (under the rows and the scroll bar, which take their own clicks):
-@@ -1377,11 +1417,12 @@ pub fn show(app: &mut EffectcraftApp, ui: &mut egui::Ui, rect: Rect) {
+@@ -1377,11 +1433,12 @@ pub fn show(app: &mut EffectcraftApp, ui: &mut egui::Ui, rect: Rect) {
              drop_row = Some(*id);
          }
          let selected = app.session.state.project_selection.contains(id);
@@ -634,15 +882,57 @@ index d22ec7d..46eeec6 100644
          lp.rect_filled(
 -            r,
 -            0.0,
-+            if web { r.shrink2(vec2(6.0, 0.0)) } else { r },
-+            if web { 6.0 } else { 0.0 },
++            if web { r.shrink2(vec2(8.0, 0.0)) } else { r },
++            if web { 8.0 } else { 0.0 },
              // Flat rows like After Effects' Project panel (no stripes).
 -            if selected { t.row_selected } else { t.row },
 +            if highlight { t.row_selected } else { t.row },
          );
          // The row's click / drag area goes first, so the twirl, proxy, label and comment widgets
          // on top of it take their own clicks.
-@@ -1425,7 +1466,7 @@ pub fn show(app: &mut EffectcraftApp, ui: &mut egui::Ui, rect: Rect) {
+@@ -1407,25 +1464,46 @@ pub fn show(app: &mut EffectcraftApp, ui: &mut egui::Ui, rect: Rect) {
+             app.ui.focused = crate::dock::PanelKind::Project;
+         }
+         let _ = i;
+-        let x0 = r.min.x + 8.0 + 14.0 * *depth as f32;
++        let x0 = r.min.x + if detailed { 8.0 + 14.0 * *depth as f32 } else { 24.0 + 20.0 * *depth as f32 };
++        let meta = if detailed {
++            String::new()
++        } else {
++            it.dimensions()
++                .map(|(w, h)| format!("{w}×{h}"))
++                .or_else(|| {
++                    it.duration().map(|v| {
++                        let secs = v.seconds().round() as u64;
++                        format!("{}:{:02}", secs / 60, secs % 60)
++                    })
++                })
++                .unwrap_or_default()
++        };
++        let meta_w = lp.layout_no_wrap(meta.clone(), Tokens::ui(12.0), t.text_dim).size().x.min(80.0);
++        let name_w = if detailed { name_w } else { r.width() - 26.0 - meta_w };
++        let name_x = x0 + if detailed { 30.0 } else { 32.0 };
+         let g = RowGeom { lp: &lp, list, r, x0 };
+         if it.is_folder() {
+             folder_twirl(app, ui, &g, it);
+         }
+-        icons::paint(&lp, Rect::from_center_size(pos2(x0 + 18.0, r.center().y), vec2(14.0, 14.0)), item_icon(it), t.text_dim);
++        icons::paint(
++            &lp,
++            Rect::from_center_size(pos2(x0 + 18.0, r.center().y), egui::Vec2::splat(if detailed { 14.0 } else { 16.0 })),
++            item_icon(it),
++            t.text_dim,
++        );
+         proxy_indicator(app, ui, &g, it, &mut actions);
+         // Footage (or the proxy in use) that can't be decoded (no decoder for its codec /
+         // profile): a warning marker at the end of the name cell, the reason on hover.
+         let problem = app.session.footage.item_problem(it).or_else(|| effectcraft_engine::render::missing_item_problem(it));
+         let name_clip =
+-            Rect::from_min_max(pos2(x0 + 30.0, r.min.y), pos2(r.min.x + name_w + 4.0 - if problem.is_some() { 16.0 } else { 0.0 }, r.max.y)).intersect(list);
++            Rect::from_min_max(pos2(name_x, r.min.y), pos2(r.min.x + name_w + 4.0 - if problem.is_some() { 16.0 } else { 0.0 }, r.max.y)).intersect(list);
+         if let Some(why) = &problem {
+             problem_marker(app, ui, &g, name_w, it.id, why);
+         }
          let name_rect = Rect::from_min_max(pos2(x0 + 28.0, r.min.y + 2.0), pos2(r.min.x + name_w + 2.0, r.max.y - 2.0));
          if !cell_edit(app, ui, &mut actions, &editing, id.0, "name", name_rect) {
              // The selected item's name sits in a light cell with dark text.
@@ -651,11 +941,19 @@ index d22ec7d..46eeec6 100644
                  let g = lp.layout_no_wrap(it.name.clone(), Tokens::ui(12.0), Color32::BLACK);
                  let cell = Rect::from_min_max(pos2(x0 + 27.0, r.min.y + 1.0), pos2((x0 + 33.0 + g.size().x).min(name_clip.max.x), r.max.y - 1.0));
                  lp.with_clip_rect(name_clip.expand2(vec2(3.0, 0.0))).rect_filled(cell, 0.0, Color32::from_rgb(0xa6, 0xa6, 0xa6));
-@@ -1438,12 +1479,17 @@ pub fn show(app: &mut EffectcraftApp, ui: &mut egui::Ui, rect: Rect) {
+@@ -1433,17 +1511,21 @@ pub fn show(app: &mut EffectcraftApp, ui: &mut egui::Ui, rect: Rect) {
+             // Long names end in "…" before the label column instead of being cut mid-glyph.
+             widgets::text_fit(
+                 &lp.with_clip_rect(name_clip),
+-                pos2(x0 + 30.0, r.center().y),
++                pos2(name_x, r.center().y),
+                 Align2::LEFT_CENTER,
                  &it.name,
-                 Tokens::ui(12.0),
-                 name_clip.max.x - (x0 + 30.0) - 2.0,
+-                Tokens::ui(12.0),
+-                name_clip.max.x - (x0 + 30.0) - 2.0,
 -                if selected { Color32::from_gray(0x16) } else { t.text },
++                Tokens::ui(if detailed { 12.0 } else { 14.0 }),
++                (name_clip.max.x - name_x - 2.0).max(0.0),
 +                if selected && !web { Color32::from_gray(0x16) } else { t.text },
              );
          }
@@ -668,12 +966,11 @@ index d22ec7d..46eeec6 100644
 +                resp = resp.union(extra);
 +            }
 +        } else {
-+            let meta = it.dimensions().map(|(w, h)| format!("{w}×{h}")).or_else(|| it.duration().map(|v| format!("{:.1}s", v.seconds()))).unwrap_or_default();
-+            widgets::text_fit(&lp, pos2(r.max.x - 8.0, r.center().y), Align2::RIGHT_CENTER, &meta, Tokens::ui(11.0), 66.0, t.text_dim);
++            widgets::text_fit(&lp, pos2(r.max.x - 17.0, r.center().y), Align2::RIGHT_CENTER, &meta, Tokens::ui(12.0), meta_w + 1.0, t.text_dim);
          }
          if dragging.is_some_and(|d| d != id.0) && drop_row == Some(*id) && it.is_folder() {
              lp.rect_stroke(r.shrink(1.0), 2.0, Stroke::new(1.5, t.accent), egui::StrokeKind::Inside);
-@@ -1485,8 +1531,10 @@ pub fn show(app: &mut EffectcraftApp, ui: &mut egui::Ui, rect: Rect) {
+@@ -1485,8 +1567,10 @@ pub fn show(app: &mut EffectcraftApp, ui: &mut egui::Ui, rect: Rect) {
          app.ui.project_scroll = widgets::scroll_bar(ui, &mut app.auto, "project.vscroll", track, scroll, max_scroll, &t);
      }
      drop_targets(app, &ctx, &lp, list, DropState { dragging, row: drop_row, hovering: hover_y.is_some() }, &mut actions);
@@ -687,24 +984,47 @@ index d22ec7d..46eeec6 100644
          actions.push(("file.import".into(), json!({})));
      }
 diff --git a/crates/ui-egui/src/panels/properties.rs b/crates/ui-egui/src/panels/properties.rs
-index b8e5e49..3a175ad 100644
+index b8e5e49..ec6f000 100644
 --- a/crates/ui-egui/src/panels/properties.rs
 +++ b/crates/ui-egui/src/panels/properties.rs
-@@ -22,7 +22,7 @@ use crate::{EffectcraftApp, widgets};
+@@ -17,13 +17,14 @@ use serde_json::json;
+ use crate::dock::PanelKind;
+ use crate::i18n::tr;
+ use crate::icons::{self, Icon};
++use crate::motion_icons::{self, Glyph};
+ use crate::theme::Tokens;
+ use crate::{EffectcraftApp, widgets};
  
  type Actions = Vec<(String, serde_json::Value)>;
  
 -const ROW_H: f32 = 22.0;
-+const ROW_H: f32 = if cfg!(target_arch = "wasm32") { 30.0 } else { 22.0 };
- const PAD: f32 = 12.0;
+-const PAD: f32 = 12.0;
++const ROW_H: f32 = if cfg!(target_arch = "wasm32") { 32.0 } else { 22.0 };
++const PAD: f32 = if cfg!(target_arch = "wasm32") { 16.0 } else { 12.0 };
  
  /// Text Animation › Add Animator entries: (menu label, `layer.addTextAnimator` property; `""`
-@@ -94,6 +94,37 @@ pub fn show(app: &mut EffectcraftApp, ui: &mut egui::Ui, rect: Rect) {
+ /// for separators). The engine's list (`build::TEXT_ANIMATOR_KINDS`) after Enable Per-character 3D.
+@@ -83,10 +84,11 @@ pub fn show(app: &mut EffectcraftApp, ui: &mut egui::Ui, rect: Rect) {
+         reads: None,
+     };
+     let scroll = widgets::PanelScroll::begin(ui, egui::Id::unique("props-scroll"), rect);
+-    let rect = scroll.content;
++    let rect = if cfg!(target_arch = "wasm32") { rect } else { scroll.content };
+     let p = p.with_clip_rect(rect);
+-    let x0 = rect.min.x + PAD;
+-    let w = rect.width() - 2.0 * PAD;
++    let border = if cfg!(target_arch = "wasm32") { 1.0 } else { 0.0 };
++    let x0 = rect.min.x + PAD + border;
++    let w = rect.width() - 2.0 * PAD - border;
+     let top = rect.min.y + 8.0 - scroll.offset;
+     let mut y = top;
+     let mut actions: Actions = vec![];
+@@ -94,6 +96,45 @@ pub fn show(app: &mut EffectcraftApp, ui: &mut egui::Ui, rect: Rect) {
      // Several layers selected: "(3) Selected Objects", as in After Effects. The rows show the
      // first layer; the stopwatch, keyframe button and value edits apply to all of them (#355).
      let selected = app.session.state.selected_layers.iter().filter(|id| comp.layer(**id).is_some()).count();
 +    if cfg!(target_arch = "wasm32") {
-+        widgets::text_fit(&p, pos2(x0, y + 12.0), Align2::LEFT_CENTER, &layer.name, Tokens::semibold(14.0), w, t.text);
++        widgets::text_fit(&p, pos2(x0, y + 14.0), Align2::LEFT_CENTER, &layer.name, Tokens::medium(14.0), w, t.text);
 +        p.text(
 +            pos2(x0, y + 32.0),
 +            Align2::LEFT_CENTER,
@@ -714,30 +1034,38 @@ index b8e5e49..3a175ad 100644
 +        );
 +        y += 52.0;
 +        divider(&p, x0, w, y, &t);
-+        section_header(app, &p, x0, w, y + 6.0, "Align", "properties.align");
-+        y += 34.0;
++        section_header(app, &p, x0, w, y + 5.0, "Align", "properties.align");
++        y += 37.0;
 +        for (i, op) in ["left", "hcenter", "right", "top", "vcenter", "bottom"].into_iter().enumerate() {
-+            let r = Rect::from_min_size(pos2(x0 + i as f32 * 33.0, y), vec2(28.0, 28.0));
++            let r = Rect::from_min_size(pos2(x0 + i as f32 * 32.0, y), vec2(28.0, 28.0));
 +            let tip = super::text_panels::align_tip("align", op);
 +            let resp = ui.interact(r, egui::Id::unique(("ws-align", op)), Sense::click()).on_hover_text(&tip);
 +            if resp.hovered() {
-+                p.rect_filled(r, 6.0, t.hover);
++                p.rect_filled(r, 8.0, t.hover);
 +            }
-+            super::text_panels::align_glyph(&p, r, op, false, &t);
++            let glyph = [
++                Glyph::AlignStartVertical,
++                Glyph::AlignCenterVertical,
++                Glyph::AlignEndVertical,
++                Glyph::AlignStartHorizontal,
++                Glyph::AlignCenterHorizontal,
++                Glyph::AlignEndHorizontal,
++            ][i];
++            motion_icons::paint(&p, r.center(), 16.0, glyph, if resp.hovered() { t.text } else { t.text_dim });
 +            app.auto.add_response(&format!("properties.align.{op}"), &resp, &tip);
 +            if resp.clicked() {
 +                let to = if selected > 1 && app.ui.align_to_selection { "selection" } else { "composition" };
 +                actions.push(("layer.align".into(), json!({"edge":op,"to":to})));
 +            }
 +        }
-+        y += 38.0;
++        y += 40.0;
 +        divider(&p, x0, w, y, &t);
-+        y += 6.0;
++        y += 5.0;
 +    }
      if selected > 1 {
          let n = selected.to_string();
          let label = crate::i18n::tr_args("({}) Selected Objects", &[&n]);
-@@ -104,7 +135,7 @@ pub fn show(app: &mut EffectcraftApp, ui: &mut egui::Ui, rect: Rect) {
+@@ -104,17 +145,29 @@ pub fn show(app: &mut EffectcraftApp, ui: &mut egui::Ui, rect: Rect) {
  
      // ---------------------------------------------------------------- Layer Transform
      if let Some(tr) = layer.transform().cloned() {
@@ -745,17 +1073,41 @@ index b8e5e49..3a175ad 100644
 +        section_header(app, &p, x0, w, y, if cfg!(target_arch = "wasm32") { "Transform" } else { "Layer Transform" }, "properties.transform");
          let rr = Rect::from_min_size(pos2(x0 + w - 40.0, y), vec2(40.0, ROW_H));
          let resp = ui.interact(rr, egui::Id::unique("props-reset"), Sense::click());
-         p.text(rr.right_center(), Align2::RIGHT_CENTER, crate::i18n::tr("Reset"), Tokens::ui(12.0), if resp.hovered() { t.accent_hover } else { t.accent });
-@@ -125,6 +156,39 @@ pub fn show(app: &mut EffectcraftApp, ui: &mut egui::Ui, rect: Rect) {
+-        p.text(rr.right_center(), Align2::RIGHT_CENTER, crate::i18n::tr("Reset"), Tokens::ui(12.0), if resp.hovered() { t.accent_hover } else { t.accent });
++        p.text(
++            rr.right_center(),
++            Align2::RIGHT_CENTER,
++            crate::i18n::tr("Reset"),
++            Tokens::ui(12.0),
++            if cfg!(target_arch = "wasm32") {
++                if resp.hovered() { t.text } else { t.text_dim }
++            } else if resp.hovered() {
++                t.accent_hover
++            } else {
++                t.accent
++            },
++        );
+         app.auto.add("properties.transform.reset", rr, "Reset Transform");
+         if resp.clicked() {
+             for pr in tr.props() {
+                 actions.push(("prop.reset".into(), json!({"layer": layer.id.0, "prop": pr.uid})));
+             }
+         }
+-        y += ROW_H + 2.0;
++        y += if cfg!(target_arch = "wasm32") { 30.0 } else { ROW_H + 2.0 };
+         for pr in tr.props() {
+             if pr.three_d_only && !layer.is_3d() {
+                 continue;
+@@ -125,6 +178,69 @@ pub fn show(app: &mut EffectcraftApp, ui: &mut egui::Ui, rect: Rect) {
          y += 10.0;
      }
  
 +    #[cfg(target_arch = "wasm32")]
 +    {
 +        divider(&p, x0, w, y, &t);
-+        y += 6.0;
++        y += 5.0;
 +        section_header(app, &p, x0, w, y, "Effects", "properties.effects");
-+        let add = Rect::from_min_size(pos2(x0 + w - 28.0, y), vec2(28.0, 28.0));
++        let add = Rect::from_min_size(pos2(x0 + w - 28.0, y + 2.0), vec2(28.0, 28.0));
 +        let button = widgets::icon_button(ui, add, Icon::Plus, false, &t, egui::Id::unique("ws-add-effect")).on_hover_text("Add effect");
 +        app.auto.add_response("properties.addEffect", &button, "Add effect");
 +        if button.clicked() {
@@ -764,21 +1116,51 @@ index b8e5e49..3a175ad 100644
 +        y += ROW_H;
 +        if let Some(effects) = layer.effects() {
 +            for effect in effects.groups() {
-+                let row = Rect::from_min_size(pos2(x0, y), vec2(w - 30.0, ROW_H));
-+                let choose = ui.interact(row, egui::Id::unique(("ws-effect", effect.uid)), Sense::click()).on_hover_text("Open effect controls");
-+                icons::paint(&p, Rect::from_center_size(pos2(x0 + 8.0, row.center().y), vec2(12.0, 12.0)), Icon::ChevronRight, t.icon);
-+                widgets::text_fit(&p, pos2(x0 + 22.0, row.center().y), Align2::LEFT_CENTER, &effect.name, Tokens::ui(13.0), w - 56.0, t.text);
++                let cy = y + ROW_H / 2.0;
++                let fold = egui::Id::unique(("ws-fx-fold", layer.id.0, effect.uid));
++                let colors = effect
++                    .props()
++                    .filter_map(|pr| match ectx.value(&layer, pr) {
++                        Value::Color(c) => Some((pr, c)),
++                        _ => None,
++                    })
++                    .collect::<Vec<_>>();
++                let mut open = !colors.is_empty() && ui.data(|d| d.get_temp::<bool>(fold)).unwrap_or(effect.name == "Fill");
++                let arrow = Rect::from_center_size(pos2(x0 + 8.0, cy), vec2(16.0, 16.0));
++                let twist = ui.interact(arrow.expand2(vec2(2.0, 6.0)), fold, Sense::click());
++                if twist.clicked() {
++                    if colors.is_empty() {
++                        app.show_panel(PanelKind::EffectControls);
++                    } else {
++                        open = !open;
++                        ui.data_mut(|d| d.insert_temp(fold, open));
++                    }
++                }
++                icons::paint(&p, arrow, if open { Icon::ChevronDown } else { Icon::ChevronRight }, t.text_dim);
++                let row = Rect::from_min_size(pos2(x0 + 20.0, y), vec2(w - 50.0, ROW_H));
++                let choose = ui.interact(row, fold.with("controls"), Sense::click()).on_hover_text("Open effect controls");
++                widgets::text_fit(&p, row.left_center(), Align2::LEFT_CENTER, &effect.name, Tokens::ui(14.0), row.width(), t.text);
++                app.auto.add_response(&format!("properties.effect.{}", effect.uid), &choose, &effect.name);
 +                if choose.clicked() {
 +                    app.show_panel(PanelKind::EffectControls);
 +                }
-+                let toggle = Rect::from_min_size(pos2(x0 + w - 28.0, y), vec2(28.0, 28.0));
-+                if widgets::icon_button(ui, toggle, Icon::Eye, effect.enabled, &t, egui::Id::unique(("ws-enabled", effect.uid)))
-+                    .on_hover_text("Toggle effect")
-+                    .clicked()
-+                {
++                let toggle = Rect::from_center_size(pos2(x0 + w - 14.0, cy), vec2(28.0, 28.0));
++                let enabled = ui.interact(toggle, fold.with("enabled"), Sense::click()).on_hover_text("Toggle effect");
++                if enabled.hovered() {
++                    p.rect_filled(toggle, 8.0, t.hover);
++                }
++                motion_icons::paint(&p, toggle.center(), 16.0, if effect.enabled { Glyph::Eye } else { Glyph::EyeOff }, t.text_dim);
++                if enabled.clicked() {
 +                    actions.push(("effect.toggle".into(), json!({"layer":layer.id.0,"effect":effect.uid})));
 +                }
 +                y += ROW_H;
++                if open {
++                    for (pr, c) in colors {
++                        let line = Rect::from_min_size(pos2(x0 + 20.0, y), vec2(w - 20.0, ROW_H));
++                        effect_color(ui, &p, line, &t, pr, c, layer.id.0, &mut actions);
++                        y += ROW_H;
++                    }
++                }
 +            }
 +        }
 +        y += 10.0;
@@ -786,39 +1168,281 @@ index b8e5e49..3a175ad 100644
      // ---------------------------------------------------------------- Text / Paragraph / Animation
      // While the layer's text is edited in the viewer, the text sections show and change the
      // selected characters.
-@@ -291,10 +355,16 @@ fn transform_row(app: &mut EffectcraftApp, ui: &mut egui::Ui, p: &egui::Painter,
-     let is_scale = pr.name == "Scale";
-     let pct = is_scale || pr.name == "Opacity";
-     let suffix = if pct { "%" } else { "" };
-+    let field_border = |bounds: Rect| {
-+        if cfg!(target_arch = "wasm32") {
-+            p.rect_stroke(bounds.expand2(vec2(3.0, 3.0)), 5.0, Stroke::new(1.0, t.field_border), egui::StrokeKind::Inside);
+@@ -180,7 +296,7 @@ pub fn show(app: &mut EffectcraftApp, ui: &mut egui::Ui, rect: Rect) {
+         y += 24.0;
+     }
+ 
+-    y += 40.0;
++    y += if cfg!(target_arch = "wasm32") { 8.0 } else { 40.0 };
+     scroll.end(ui, &mut app.auto, "properties.scroll", y - top, &t);
+     for (id, params) in actions {
+         let params = match &text_target {
+@@ -194,15 +310,73 @@ pub fn show(app: &mut EffectcraftApp, ui: &mut egui::Ui, rect: Rect) {
+     watch.end(app, &ctx);
+ }
+ 
++#[cfg(target_arch = "wasm32")]
++#[allow(clippy::too_many_arguments)]
++fn effect_color(ui: &mut egui::Ui, p: &egui::Painter, r: Rect, t: &Tokens, pr: &Property, c: [f64; 4], lid: u64, actions: &mut Actions) {
++    let id = egui::Id::unique(("ws-color", lid, pr.uid));
++    let pop = id.with("picker");
++    let hex = Rect::from_center_size(r.right_center() - vec2(44.0, 0.0), vec2(88.0, 28.0));
++    let swatch = Rect::from_center_size(hex.left_center() - vec2(14.0, 0.0), vec2(20.0, 20.0));
++    widgets::text_fit(p, r.left_center(), Align2::LEFT_CENTER, &pr.name, Tokens::ui(14.0), r.width() - 116.0, t.text_dim);
++    let mut rgb = [c[0] as f32, c[1] as f32, c[2] as f32];
++    p.rect_filled(swatch, 4.0, widgets::srgb32(rgb));
++    p.rect_stroke(swatch, 4.0, Stroke::new(1.0, t.separator), egui::StrokeKind::Inside);
++    if ui.interact(swatch, id, Sense::click()).clicked() {
++        widgets::open_popup(ui, pop);
++    }
++    let original = widgets::srgb_hex(rgb);
++    let mut changed = widgets::color_popup(ui, pop, swatch.left_bottom(), &mut rgb);
++    let text_id = id.with("hex");
++
++    let mut text = ui.data(|d| d.get_temp::<String>(text_id)).unwrap_or_else(|| original.clone());
++    p.rect_filled(hex, 8.0, t.field_bg);
++    p.rect_stroke(hex, 8.0, Stroke::new(1.0, t.field_border), egui::StrokeKind::Inside);
++    let response = ui.put(
++        hex,
++        egui::TextEdit::singleline(&mut text)
++            .id(text_id)
++            .font(Tokens::ui(14.0))
++            .text_color(t.for_value(pr.has_expression()).hot_text)
++            .frame(egui::Frame::NONE)
++            .align(Align2::RIGHT_CENTER)
++            .margin(egui::Margin::symmetric(8, 4))
++            .char_limit(7),
++    );
++    if response.has_focus() {
++        ui.data_mut(|d| d.insert_temp(text_id, text));
++    } else {
++        ui.data_mut(|d| d.remove_temp::<String>(text_id));
++
++        if response.lost_focus()
++            && !ui.input(|i| i.key_pressed(egui::Key::Escape))
++            && !text.eq_ignore_ascii_case(&original)
++            && let Some(bytes) = widgets::hex_rgb(&text)
++        {
++            rgb = bytes.map(|b| b as f32 / 255.0);
++            changed = true;
 +        }
++    }
++    if changed {
++        actions.push(("prop.set".into(), json!({"layer":lid,"prop":pr.uid,"value":[rgb[0],rgb[1],rgb[2],c[3]],"merge":format!("ws-color-{}",pr.uid)})));
++    }
++}
++
+ fn section_header(app: &mut EffectcraftApp, p: &egui::Painter, x0: f32, w: f32, y: f32, title: &str, auto: &str) {
+     let t = app.tokens;
+-    p.text(pos2(x0, y + ROW_H / 2.0), Align2::LEFT_CENTER, title, Tokens::semibold(12.0), t.text);
++    p.text(
++        pos2(x0, y + ROW_H / 2.0),
++        Align2::LEFT_CENTER,
++        title,
++        if cfg!(target_arch = "wasm32") { Tokens::medium(12.0) } else { Tokens::semibold(12.0) },
++        if cfg!(target_arch = "wasm32") { t.text_dim } else { t.text },
++    );
+     let r = Rect::from_min_size(pos2(x0, y), vec2(w, ROW_H));
+     app.auto.add(auto, r, title);
+ }
+ 
+ fn divider(p: &egui::Painter, x0: f32, w: f32, y: f32, t: &Tokens) {
+-    p.line_segment([pos2(x0 - 4.0, y), pos2(x0 + w + 4.0, y)], Stroke::new(1.0, t.separator));
++    let inset = if cfg!(target_arch = "wasm32") { PAD } else { 4.0 };
++    p.line_segment([pos2(x0 - inset, y), pos2(x0 + w + inset, y)], Stroke::new(1.0, t.separator));
+ }
+ 
+ fn triangle(p: &egui::Painter, c: egui::Pos2, left: bool, col: Color32) {
+@@ -220,14 +394,32 @@ fn transform_row(app: &mut EffectcraftApp, ui: &mut egui::Ui, p: &egui::Painter,
+     let uid = pr.uid;
+     let lid = layer.id.0;
+     let base = format!("properties.prop.{uid}");
++    let web = cfg!(target_arch = "wasm32");
++    let value = ectx.value(layer, pr);
++    let linked = pr.match_id == "scale" && !app.ui.timeline.unlinked.contains(&uid);
++    let n = match &value {
++        Value::Vec2(_) => 2,
++        Value::Vec3(_) if layer.is_3d() || pr.shown_dims == 0 => 3,
++        Value::Vec3(_) => pr.shown_dims.min(3) as usize,
++        _ => 1,
 +    };
++    let one_scale = web && linked && !ui.input(|i| i.modifiers.alt) && value.components().get(..n).is_some_and(|c| c.windows(2).all(|w| w[0] == w[1]));
++    let count = if one_scale { 1 } else { n };
++    let field_w = if count == 3 { 44.0 } else { 56.0 };
++    let vx = if web { r.max.x - (field_w + 4.0) * count as f32 + 4.0 } else { r.min.x + (r.width() * 0.5).max(130.0) };
++    let label_end = vx - if pr.match_id == "scale" { 22.0 } else { 0.0 };
+     if pr.is_animated() {
+         // ◀ ◆ ▶: previous key, add/remove key at the CTI, next key.
+         let now = ectx.time;
+         let half = ectx.comp.frame_duration().0 / 2;
+         let on_key = pr.keys.iter().any(|k| (layer.comp_time(k.time).0 - now.0).abs() <= half);
+-        let cells = [("prev", r.min.x + 4.0), ("key", r.min.x + 16.0), ("next", r.min.x + 28.0)];
++        let cells = if web {
++            [("prev", label_end - 18.0), ("key", r.min.x + 6.0), ("next", label_end - 6.0)]
++        } else {
++            [("prev", r.min.x + 4.0), ("key", r.min.x + 16.0), ("next", r.min.x + 28.0)]
++        };
+         for (what, cx) in cells {
+-            let cr = Rect::from_center_size(pos2(cx, cy), vec2(12.0, 16.0));
++            let cr = Rect::from_center_size(pos2(cx, cy), if web && what == "key" { vec2(20.0, 28.0) } else { vec2(12.0, 16.0) });
+             let resp = ui.interact(cr, egui::Id::unique(("props-nav", uid, what)), Sense::click());
+             let col = if resp.hovered() { t.text } else { t.text_dim };
+             match what {
+@@ -235,7 +427,17 @@ fn transform_row(app: &mut EffectcraftApp, ui: &mut egui::Ui, p: &egui::Painter,
+                 "next" => triangle(p, cr.center(), false, col),
+                 _ => {
+                     let kr = Rect::from_center_size(cr.center(), vec2(10.0, 10.0));
+-                    if on_key {
++                    if web {
++                        motion_icons::paint(p, cr.center(), 12.0, Glyph::Diamond, t.text);
++                        if on_key || !resp.hovered() {
++                            let c = cr.center();
++                            p.add(egui::Shape::convex_polygon(
++                                vec![c + vec2(0.0, -5.0), c + vec2(5.0, 0.0), c + vec2(0.0, 5.0), c + vec2(-5.0, 0.0)],
++                                t.text,
++                                Stroke::NONE,
++                            ));
++                        }
++                    } else if on_key {
+                         icons::paint(p, kr, Icon::Keyframe, t.keyframe);
+                     } else {
+                         let c = kr.center();
+@@ -247,6 +449,7 @@ fn transform_row(app: &mut EffectcraftApp, ui: &mut egui::Ui, p: &egui::Painter,
+                     }
+                 }
+             }
++            let resp = if web && what == "key" { resp.on_hover_text(if on_key { "Remove keyframe" } else { "Add keyframe" }) } else { resp };
+             app.auto.add(&format!("{base}.{what}Key"), cr, &pr.name);
+             if resp.clicked() {
+                 match what {
+@@ -257,17 +460,28 @@ fn transform_row(app: &mut EffectcraftApp, ui: &mut egui::Ui, p: &egui::Painter,
+             }
+         }
+     } else {
+-        let swr = Rect::from_center_size(pos2(r.min.x + 16.0, cy), vec2(14.0, 14.0));
++        let swr = Rect::from_center_size(pos2(r.min.x + if web { 6.0 } else { 16.0 }, cy), if web { vec2(20.0, 28.0) } else { vec2(14.0, 14.0) });
+         let resp = ui.interact(swr, egui::Id::unique(("props-sw", uid)), Sense::click());
+-        icons::paint(p, swr, Icon::Stopwatch, if resp.hovered() { t.text } else { t.text_dim });
++        if web {
++            motion_icons::paint(p, swr.center(), 12.0, Glyph::Diamond, if resp.hovered() { t.text } else { t.text_dim });
++        } else {
++            icons::paint(p, swr, Icon::Stopwatch, if resp.hovered() { t.text } else { t.text_dim });
++        }
+         app.auto.add(&format!("{base}.stopwatch"), swr, &pr.name);
+         if resp.clicked() {
+             actions.push(("prop.toggleAnimation".into(), json!({"layer": lid, "prop": uid, "selected": true})));
+         }
+     }
+-    p.text(pos2(r.min.x + 42.0, cy), Align2::LEFT_CENTER, &pr.name, Tokens::ui(12.0), t.text);
+-    let vx = r.min.x + (r.width() * 0.5).max(130.0);
+-    let label = Rect::from_min_max(pos2(r.min.x + 42.0, r.min.y), pos2(vx - 20.0, r.max.y));
++    let label = if web {
++        let end = label_end - if pr.is_animated() { 24.0 } else { 0.0 };
++        let label = Rect::from_min_max(pos2(r.min.x + 20.0, r.min.y), pos2(end - 4.0, r.max.y));
++        let name = if pr.name == "Anchor Point" { "Anchor point" } else { &pr.name };
++        widgets::text_fit(p, label.left_center(), Align2::LEFT_CENTER, name, Tokens::ui(14.0), label.width().max(0.0), t.text_dim);
++        label
++    } else {
++        p.text(pos2(r.min.x + 42.0, cy), Align2::LEFT_CENTER, &pr.name, Tokens::ui(12.0), t.text);
++        Rect::from_min_max(pos2(r.min.x + 42.0, r.min.y), pos2(vx - 20.0, r.max.y))
++    };
+     let resp = ui.interact(label, egui::Id::unique(("props-label", uid)), Sense::click());
+     crate::a11y::role_name(&resp, egui::accesskit::Role::Button, &pr.name);
+     app.auto.add(&format!("{base}.label"), label, &pr.name);
+@@ -287,14 +501,21 @@ fn transform_row(app: &mut EffectcraftApp, ui: &mut egui::Ui, p: &egui::Painter,
+     let set = |actions: &mut Actions, v: serde_json::Value| {
+         actions.push(("prop.set".into(), json!({"layer": lid, "prop": uid, "value": v, "merge": merge, "selected": true, "offset": scrub})))
+     };
+-    let value = ectx.value(layer, pr);
+-    let is_scale = pr.name == "Scale";
+-    let pct = is_scale || pr.name == "Opacity";
+-    let suffix = if pct { "%" } else { "" };
++    let rotation = pr.name == "Rotation" || pr.name.ends_with(" Rotation");
++    let suffix = if matches!(pr.name.as_str(), "Scale" | "Opacity") {
++        "%"
++    } else if rotation {
++        "°"
++    } else {
++        ""
++    };
++    let field = |x: f32| web.then(|| Rect::from_min_size(pos2(x, cy - 14.0), vec2(field_w, 28.0)));
      match &value {
-         Value::Scalar(v) if pr.name == "Rotation" || pr.name.ends_with(" Rotation") => {
+-        Value::Scalar(v) if pr.name == "Rotation" || pr.name.ends_with(" Rotation") => {
++        Value::Scalar(v) if rotation && (!web || v.abs() >= 360.0) => {
++            let vx = if web { r.max.x - 100.0 } else { vx };
              let (_, deg) = super::fx_widgets::split_angle(*v);
              let (rr, dr, nv, step) = super::fx_widgets::angle_field_step(ui, pos2(vx, cy - 9.0), egui::Id::unique(("props-v", uid)), *v, decimals(deg), &vt);
-+            field_border(rr.union(dr));
++
              app.auto.add(&format!("{base}.value"), dr, &pr.name);
              app.auto.add(&format!("{base}.revolutions"), rr, &pr.name);
              if let Some(nv) = nv {
-@@ -312,6 +382,7 @@ fn transform_row(app: &mut EffectcraftApp, ui: &mut egui::Ui, p: &egui::Painter,
+@@ -304,13 +525,14 @@ fn transform_row(app: &mut EffectcraftApp, ui: &mut egui::Ui, p: &egui::Painter,
+         }
+         Value::Scalar(v) => {
+             let range = if pr.name == "Opacity" { (0.0, 100.0) } else { (-1e9, 1e9) };
+-            let (vr, nv, _, step) = widgets::hot_number_step_at(
++            let (vr, nv, _, step) = widgets::number_step(
+                 ui,
+                 pos2(vx, cy - 9.0),
+                 egui::Id::unique(("props-v", uid)),
+                 *v,
                  &widgets::HotSpec { speed: 0.5, range, decimals: decimals(*v), suffix },
                  &vt,
++                field(vx),
              );
-+            field_border(vr);
              app.auto.add(&format!("{base}.value"), vr, &pr.name);
              if let Some(nv) = nv {
-                 set(actions, json!(nv));
-@@ -345,6 +416,7 @@ fn transform_row(app: &mut EffectcraftApp, ui: &mut egui::Ui, p: &egui::Painter,
+@@ -325,25 +547,37 @@ fn transform_row(app: &mut EffectcraftApp, ui: &mut egui::Ui, p: &egui::Painter,
+             // Scale: the chain link (Constrain Proportions, on by default), sharing the
+             // Timeline's per-property state so both panels agree (#956).
+             let linkable = pr.match_id == "scale";
+-            let linked = linkable && !app.ui.timeline.unlinked.contains(&uid);
++
+             if linkable {
+                 // Constrain Proportions toggle, left of the values.
+                 let lr = Rect::from_center_size(pos2(x - 12.0, cy), vec2(12.0, 12.0));
+                 let resp = ui.interact(lr, egui::Id::unique(("props-link", uid)), Sense::click()).on_hover_text(tr("Constrain Proportions"));
+-                icons::paint(p, lr, Icon::Link, if linked { t.accent } else { t.text_faint });
++                icons::paint(
++                    p,
++                    lr,
++                    Icon::Link,
++                    if web && linked {
++                        t.text
++                    } else if linked {
++                        t.accent
++                    } else {
++                        t.text_faint
++                    },
++                );
+                 app.auto.add(&format!("{base}.constrain"), lr, "Constrain Proportions");
+                 if resp.clicked() && !app.ui.timeline.unlinked.remove(&uid) {
+                     app.ui.timeline.unlinked.insert(uid);
+                 }
+             }
+-            for d in 0..n.min(c.len()) {
+-                let (vr, nv, _, step) = widgets::hot_number_step_at(
++            for d in 0..if web { count.min(c.len()) } else { n.min(c.len()) } {
++                let (vr, nv, _, step) = widgets::number_step(
+                     ui,
+                     pos2(x, cy - 9.0),
+                     egui::Id::unique(("props-v", uid, d)),
+                     c[d],
                      &widgets::HotSpec { speed: 1.0, range: (-1e9, 1e9), decimals: decimals(c[d]), suffix },
                      &vt,
++                    field(x),
                  );
-+                field_border(vr);
                  app.auto.add(&format!("{base}.value.{d}"), vr, &pr.name);
                  if let Some(nv) = nv {
-                     let mut nc = c.clone();
+@@ -364,7 +598,7 @@ fn transform_row(app: &mut EffectcraftApp, ui: &mut egui::Ui, p: &egui::Painter,
+                     }
+                     widgets::mark_step(actions.last_mut(), step);
+                 }
+-                x = vr.max.x + 10.0;
++                x = vr.max.x + if web { 4.0 } else { 10.0 };
+             }
+         }
+         _ => {}
 diff --git a/crates/ui-egui/src/panels/settings.rs b/crates/ui-egui/src/panels/settings.rs
 index 5984450..0618d65 100644
 --- a/crates/ui-egui/src/panels/settings.rs
@@ -965,10 +1589,81 @@ index 358c4ab..e954d87 100644
      let st = egui::Stroke::new(1.3, t.text);
      let horizontal = matches!(op, "left" | "hcenter" | "right");
 diff --git a/crates/ui-egui/src/panels/timeline.rs b/crates/ui-egui/src/panels/timeline.rs
-index 26be3d2..c4393ff 100644
+index 26be3d2..003da73 100644
 --- a/crates/ui-egui/src/panels/timeline.rs
 +++ b/crates/ui-egui/src/panels/timeline.rs
-@@ -766,6 +766,70 @@ pub fn zoom(app: &mut EffectcraftApp, ctx: &egui::Context, k: f64) {
+@@ -469,6 +469,7 @@ impl Vis {
+ 
+ struct Cols {
+     vis: Vis,
++    workspace: bool,
+     av: f32,
+     keys: f32,
+     label: f32,
+@@ -513,12 +514,61 @@ fn cols(x0: f32, width: f32, vis: Vis) -> Cols {
+     let duration = next(vis.duration, TIME_W);
+     let stretch = next(vis.stretch, STRETCH_W);
+     let end = next(true, 0.0);
+-    Cols { vis, av, keys, label, num, name, name_end: name + name_w, comment, switches, mode, trkmat, parent, in_, out, duration, stretch, end }
++    Cols {
++        vis,
++        workspace: false,
++        av,
++        keys,
++        label,
++        num,
++        name,
++        name_end: name + name_w,
++        comment,
++        switches,
++        mode,
++        trkmat,
++        parent,
++        in_,
++        out,
++        duration,
++        stretch,
++        end,
++    }
++}
++
++// The normal workspace uses the approved layer grid. A user-configured set
++// of columns, the time navigator and all detailed switches retain their own layout.
++impl Cols {
++    fn workspace(&self) -> bool {
++        self.workspace
++    }
++    fn workspace_cols(x: f32, w: f32, v: Vis) -> Self {
++        let mut grid = cols(x, w, v);
++        grid.workspace = true;
++        grid.num = x + if v.parent { 61.0 } else { 33.0 };
++        grid.name = grid.num + 27.0;
++        grid.name_end = x + w - if v.parent { 121.0 } else { 8.0 };
++        grid.switches = x + w - 89.0;
++        grid.parent = x + w - 89.0;
++        grid.end = x + w;
++        grid
++    }
+ }
+ 
+ /// Which column a header x position falls in.
+ fn column_at(cw: &Cols, x: f32) -> Option<&'static str> {
+     let v = cw.vis;
++    if cw.workspace() {
++        return Some(if x < cw.num {
++            "av"
++        } else if x < cw.name {
++            "num"
++        } else if v.parent && x >= cw.parent {
++            "parent"
++        } else {
++            "name"
++        });
++    }
+     let spans = [
+         ("av", v.av, cw.av, cw.av + AV_W),
+         ("keys", v.keys, cw.keys, cw.keys + KEYS_W),
+@@ -766,6 +816,70 @@ pub fn zoom(app: &mut EffectcraftApp, ctx: &egui::Context, k: f64) {
      set_zoom(&mut app.ui.timeline, &comp, pps * k, fit, cti, rel);
  }
  
@@ -1039,7 +1734,47 @@ index 26be3d2..c4393ff 100644
  /// Screen point of a layer bar (centre, or at a comp time).
  pub fn locate(app: &EffectcraftApp, layer: u64, time: Option<f64>) -> Option<(f32, f32)> {
      let e = app.auto.find(&format!("timeline.layer.{layer}.bar"))?;
-@@ -1808,10 +1872,20 @@ fn layout(app: &mut EffectcraftApp, ui: &egui::Ui, rect: Rect, cid: ItemId, comp
+@@ -1606,7 +1720,38 @@ fn layer_switch(
+     actions: &mut Vec<(String, serde_json::Value)>,
+ ) {
+     let SwitchSpec { row, br, icon, on, id, layer, name, others } = *spec;
+-    let resp = widgets::icon_toggle(ui, br, icon, on, t, id, Sense::click_and_drag());
++    let resp = if cfg!(target_arch = "wasm32") && br.width() == 24.0 {
++        use crate::motion_icons::{self, Glyph};
++        let resp = ui.interact(br, id, Sense::click_and_drag());
++        let glyph = match name {
++            "audio" => {
++                if on {
++                    Glyph::Volume2
++                } else {
++                    Glyph::VolumeX
++                }
++            }
++            "lock" => {
++                if on {
++                    Glyph::Lock
++                } else {
++                    Glyph::LockOpen
++                }
++            }
++            _ => {
++                if on {
++                    Glyph::Eye
++                } else {
++                    Glyph::EyeOff
++                }
++            }
++        };
++        motion_icons::paint(ui.painter(), br.center(), 16.0, glyph, if resp.hovered() { t.text } else { t.text_dim });
++        widgets::focus_outline(ui, &resp, t);
++        resp
++    } else {
++        widgets::icon_toggle(ui, br, icon, on, t, id, Sense::click_and_drag())
++    };
+     // What the switch does, as its column header says.
+     let resp = match switch_tip(name) {
+         Some(tip) => resp.on_hover_text(tr(tip)),
+@@ -1808,37 +1953,61 @@ fn layout(app: &mut EffectcraftApp, ui: &egui::Ui, rect: Rect, cid: ItemId, comp
      let colhdr_h = 22.0;
      let footer_h = 24.0;
      let vis = Vis::of(&app.ui.timeline);
@@ -1053,41 +1788,70 @@ index 26be3d2..c4393ff 100644
 +    };
 +    let header_h = if simple { if ui.ctx().content_rect().height() <= 760.0 { 32.0 } else { 36.0 } } else { header_h };
 +    let colhdr_h = if simple { 24.0 } else { colhdr_h };
-+    let footer_h = if simple { 6.0 } else { footer_h };
-+    let vis = if simple && rect.width() <= 600.0 { Vis { parent: false, ..vis } } else { vis };
++    let normal = simple && !vis.modes && vis.av && vis.num && vis.parent && app.ui.timeline.columns.len() == 3;
++    let footer_h = if normal {
++        0.0
++    } else if simple {
++        6.0
++    } else {
++        footer_h
++    };
++    let vis = if normal && rect.width() <= 600.0 { Vis { parent: false, ..vis } } else { vis };
      // Columns wider than the pane scroll horizontally (Shift+wheel / trackpad over the outline,
      // or the scroll bar above the footer); the name column keeps its minimum width.
 -    let natural_w = vis.fixed() + 190.0;
+-    let overflow = (natural_w - left_w).max(0.0);
 +    let natural_w = vis.fixed() + if web { 120.0 } else { 190.0 };
-     let overflow = (natural_w - left_w).max(0.0);
++    let overflow = if normal { 0.0 } else { (natural_w - left_w).max(0.0) };
      app.ui.timeline.outline_scroll = app.ui.timeline.outline_scroll.clamp(0.0, overflow);
      let oscroll = app.ui.timeline.outline_scroll;
-@@ -1820,8 +1894,13 @@ fn layout(app: &mut EffectcraftApp, ui: &egui::Ui, rect: Rect, cid: ItemId, comp
-     let graph_x1 = rect.max.x - GUTTER_W;
-     ctx.data_mut(|d| d.insert_temp(egui::Id::unique("timeline-graph-area"), (graph_x0, graph_x1 - graph_x0)));
-     let fit_pps = fit_pps(graph_x1 - graph_x0, comp);
+-    let cw = cols(rect.min.x - oscroll, left_w + overflow, vis);
+-    let graph_x0 = rect.min.x + left_w + 1.0;
+-    let graph_x1 = rect.max.x - GUTTER_W;
+-    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("timeline-graph-area"), (graph_x0, graph_x1 - graph_x0)));
+-    let fit_pps = fit_pps(graph_x1 - graph_x0, comp);
 -    let pps = app.ui.timeline.pps.unwrap_or(fit_pps);
 -    if app.ui.timeline.pps.is_none() {
++    let cw = if normal { Cols::workspace_cols(rect.min.x, left_w, vis) } else { cols(rect.min.x - oscroll, left_w + overflow, vis) };
++    let graph_x0 = rect.min.x + left_w + if simple { 0.0 } else { 1.0 };
++    let graph_x1 = rect.max.x - if simple { 16.0 } else { GUTTER_W };
++    let inset = if simple { 16.0 } else { 6.0 };
++    let graph_fit = graph_x1 - graph_x0 - if simple { 6.0 } else { 0.0 };
++    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("timeline-graph-area"), (graph_x0, graph_fit)));
++    let fit_pps = fit_pps(graph_fit, comp);
 +    // A narrow graph scrolls independently from the layer list. Keep keyframes
 +    // legible at the default zoom and let users pan along the graph.
-+    let graph_width = graph_x1 - graph_x0;
++    let graph_width = rect.max.x - graph_x0;
 +    let min_lane = if rect.width() <= 600.0 { 472.0_f32 } else { 512.0_f32 };
-+    let initial = if simple && graph_width < min_lane { self::fit_pps(min_lane, comp) } else { fit_pps };
++    let initial = if simple && graph_width < min_lane { self::fit_pps(min_lane - 22.0, comp) } else { fit_pps };
 +    let pps = app.ui.timeline.pps.unwrap_or(initial);
 +    if app.ui.timeline.pps.is_none() && initial <= fit_pps {
          app.ui.timeline.start = 0.0;
      } else if app.playback.playing {
          // During playback the view pages to keep the CTI in sight (After Effects).
-@@ -1829,7 +1908,7 @@ fn layout(app: &mut EffectcraftApp, ui: &egui::Ui, rect: Rect, cid: ItemId, comp
+-        let span = ((graph_x1 - graph_x0 - 6.0) as f64 / pps).max(0.0);
++        let span = ((graph_x1 - graph_x0 - inset) as f64 / pps).max(0.0);
          app.ui.timeline.start = page_to_cti(app.ui.timeline.start, span, comp.duration.seconds(), app.session.time().seconds());
      }
      let scroll_to = app.ui.timeline.scroll_to.take();
 -    if scroll_to == Some(crate::state::ScrollTo::Time) && app.ui.timeline.pps.is_some() {
+-        let span = ((graph_x1 - graph_x0 - 6.0) as f64 / pps).max(0.0);
 +    if scroll_to == Some(crate::state::ScrollTo::Time) && (app.ui.timeline.pps.is_some() || initial > fit_pps) {
-         let span = ((graph_x1 - graph_x0 - 6.0) as f64 / pps).max(0.0);
++        let span = ((graph_x1 - graph_x0 - inset) as f64 / pps).max(0.0);
          app.ui.timeline.start = centered_on(span, comp.duration.seconds(), app.session.time().seconds());
      }
-@@ -1846,7 +1925,11 @@ fn layout(app: &mut EffectcraftApp, ui: &egui::Ui, rect: Rect, cid: ItemId, comp
+     // As in After Effects, the ruler never scrolls past the comp's end: zoomed in, the last
+     // visible time is at most the comp duration.
+-    let visible_secs = ((graph_x1 - graph_x0 - 6.0).max(1.0) as f64 / pps.max(1e-6)).max(0.0);
++    let visible_secs = ((graph_x1 - graph_x0 - inset).max(1.0) as f64 / pps.max(1e-6)).max(0.0);
+     let max_start = (comp.duration.seconds() - visible_secs).max(0.0);
+     app.ui.timeline.start = app.ui.timeline.start.clamp(0.0, max_start);
+-    let tm = TMap { x0: graph_x0 + 6.0, start: app.ui.timeline.start, pps };
++    let tm = TMap { x0: graph_x0 + inset, start: app.ui.timeline.start, pps };
+     ctx.data_mut(|d| d.insert_temp(tl_map_id(), (tm.x0, tm.start, tm.pps)));
+     let top = rect.min.y;
+     let rows_top = top + header_h + colhdr_h;
+@@ -1846,7 +2015,11 @@ fn layout(app: &mut EffectcraftApp, ui: &egui::Ui, rect: Rect, cid: ItemId, comp
      p.rect_filled(Rect::from_min_max(pos2(graph_x0, top), rect.max), 0.0, t.tl_bg);
      p.line_segment([pos2(graph_x0 - 1.0, top), pos2(graph_x0 - 1.0, rect.max.y)], Stroke::new(1.0, t.app_bg));
  
@@ -1100,7 +1864,7 @@ index 26be3d2..c4393ff 100644
      // The composition marker bin, at the right end of the ruler above the layers' scroll bar.
      let bin = Rect::from_min_max(pos2(graph_x1 + 2.0, ruler.max.y - 16.0), pos2(rect.max.x - 2.0, ruler.max.y - 2.0));
      let tc_rect = Rect::from_min_size(pos2(rect.min.x + 12.0, top + 6.0), vec2(150.0, 24.0));
-@@ -1879,7 +1962,7 @@ fn layout(app: &mut EffectcraftApp, ui: &egui::Ui, rect: Rect, cid: ItemId, comp
+@@ -1879,7 +2052,7 @@ fn layout(app: &mut EffectcraftApp, ui: &egui::Ui, rect: Rect, cid: ItemId, comp
          tc_rect,
          wa_row,
          fd,
@@ -1109,7 +1873,7 @@ index 26be3d2..c4393ff 100644
          max_scroll: 0.0,
          ctx,
          comp: comp.clone(),
-@@ -1987,12 +2070,31 @@ pub fn show(app: &mut EffectcraftApp, ui: &mut egui::Ui, rect: Rect) {
+@@ -1987,19 +2160,41 @@ pub fn show(app: &mut EffectcraftApp, ui: &mut egui::Ui, rect: Rect) {
      if !ui.input(|i| i.pointer.primary_down()) {
          g.ctx.data_mut(|d| d.remove::<SwitchDrag>(switch_drag_id()));
      }
@@ -1146,7 +1910,18 @@ index 26be3d2..c4393ff 100644
      ruler_ticks(app, g);
      ruler_scrub(app, ui, g);
      column_header_icons(app, g);
-@@ -2035,7 +2137,9 @@ pub fn show(app: &mut EffectcraftApp, ui: &mut egui::Ui, rect: Rect) {
+     column_header_interact(app, ui, g);
++    if compact {
++        g.p.line_segment([pos2(g.graph_x0 - 0.5, g.rows_rect.top()), pos2(g.graph_x0 - 0.5, g.rows_rect.bottom())], Stroke::new(1.0, g.t.separator));
++    }
+     let rows = Arc::new(with_expr_rows(build_rows(app, &comp), &comp, &app.ui.timeline, &g.ctx));
+     let total_h: f32 = rows.iter().map(|r| row_height(r, g.rh)).sum();
+-    g.max_scroll = (total_h - g.rows_rect.height() + g.rh).max(0.0);
++    g.max_scroll = (total_h - g.rows_rect.height() + if compact { 0.0 } else { g.rh }).max(0.0);
+     g.rows = rows;
+     reveal_scroll(app, g);
+     let snap_project = app.session.project.clone();
+@@ -2035,7 +2230,9 @@ pub fn show(app: &mut EffectcraftApp, ui: &mut egui::Ui, rect: Rect) {
      marquee::finish(app, ui, g);
      current_time_indicator(app, g);
      let footer = footer_bar(app, ui, g);
@@ -1157,7 +1932,7 @@ index 26be3d2..c4393ff 100644
      comp_markers_ui(app, ui, g);
      hand_tool_pan(app, ui, g);
      drop_targets(app, ui, g);
-@@ -2338,6 +2442,16 @@ fn header_search_and_switches(app: &mut EffectcraftApp, ui: &mut egui::Ui, g: &T
+@@ -2338,6 +2535,16 @@ fn header_search_and_switches(app: &mut EffectcraftApp, ui: &mut egui::Ui, g: &T
      let top = g.top;
      let tc_rect = g.tc_rect;
      let comp = g.comp.clone();
@@ -1174,7 +1949,49 @@ index 26be3d2..c4393ff 100644
      let sr = Rect::from_min_size(pos2(tc_rect.max.x + 14.0, top + 12.0), vec2((left_w - 420.0).clamp(120.0, 220.0), 22.0));
      let mut search = app.ui.timeline.search.clone();
      widgets::search_field(ui, sr, &mut search, crate::i18n::tr("Search"), &t);
-@@ -2592,7 +2706,12 @@ fn ruler_ticks(app: &mut EffectcraftApp, g: &Tl) {
+@@ -2576,6 +2783,41 @@ fn ruler_ticks(app: &mut EffectcraftApp, g: &Tl) {
+     let bin = g.bin;
+     let fd = g.fd;
+     let p = g.p.clone();
++    if g.footer_h < 10.0 && app.session.project.settings.time_display == effectcraft_engine::project::TimeDisplayStyle::Timecode && pps.is_finite() && pps > 0.0
++    {
++        let unit = (52.0 / pps).max(1.0);
++        let mag = 10_f64.powf(unit.log10().floor());
++        let step = mag * [1.0, 2.0, 5.0, 10.0].into_iter().find(|v| v * mag >= unit).unwrap_or(10.0);
++        let first = (tm.start / step).floor();
++        let painter = p.with_clip_rect(ruler);
++        let end = g.comp.duration.seconds();
++        let cti = tm.x(g.time.seconds());
++        for index in 0..=(ruler.width() / 52.0).ceil() as usize + 1 {
++            let sec = (first + index as f64) * step;
++            let x = tm.x(sec);
++            if sec > end + 1e-6 || x > ruler.right() {
++                break;
++            }
++            if x >= graph_x0 {
++                painter.line_segment([pos2(x, ruler.bottom() - 8.0), pos2(x, ruler.bottom())], Stroke::new(1.0, t.text_dim));
++                let galley = painter.layout_no_wrap(format!("{sec:.0}s"), Tokens::ui(12.0), t.text_dim);
++                let size = galley.size();
++                let left = if (sec - end).abs() < 1e-6 || x + size.x + 4.0 > ruler.right() { x - size.x - 4.0 } else { x + 4.0 };
++                if left >= graph_x0 && (left + size.x < cti - 6.0 || left > cti + 6.0) {
++                    painter.galley(pos2(left, ruler.top() + 10.0 - size.y * 0.5), galley, t.text_dim);
++                }
++            }
++            for k in 1..4 {
++                let minor = sec + step * k as f64 / 4.0;
++                if minor >= end {
++                    break;
++                }
++                let x = tm.x(minor);
++                painter.line_segment([pos2(x, ruler.bottom() - 4.0), pos2(x, ruler.bottom())], Stroke::new(1.0, t.field_border));
++            }
++        }
++        return;
++    }
+     // Ticks + labels.
+     // Label spacing in whole frames (AE: `00:15f`-style seconds:frames labels).
+     let fps_i = fr.as_f64().round().max(1.0) as i64;
+@@ -2592,7 +2834,12 @@ fn ruler_ticks(app: &mut EffectcraftApp, g: &Tl) {
          let x = tm.x(s);
          pr.line_segment([pos2(x, ruler.max.y - 10.0), pos2(x, ruler.max.y)], Stroke::new(1.0, t.tl_ruler_tick));
          let fno = (s / fd).round() as i64;
@@ -1188,7 +2005,62 @@ index 26be3d2..c4393ff 100644
          // A label that would run under the marker bin is left out rather than cut to a stray digit.
          let g = pr.layout_no_wrap(label, Tokens::ui(10.0), t.tl_ruler_text);
          if x + 3.0 + g.size().x <= bin.min.x {
-@@ -2887,8 +3006,9 @@ fn wheel_zoom_scroll(app: &mut EffectcraftApp, ui: &mut egui::Ui, g: &Tl) {
+@@ -2618,7 +2865,7 @@ fn ruler_scrub(app: &mut EffectcraftApp, ui: &mut egui::Ui, g: &Tl) {
+     // Scrub in the ruler: the current time jumps to the pointer as soon as the button goes down
+     // (After Effects), then follows it.
+     let rresp = ui.interact(
+-        Rect::from_min_max(pos2(graph_x0, ruler.min.y + 12.0), pos2(bin.min.x, ruler.max.y)),
++        Rect::from_min_max(pos2(graph_x0, ruler.min.y + if g.footer_h < 10.0 { 0.0 } else { 12.0 }), pos2(bin.min.x, ruler.max.y)),
+         egui::Id::unique("tl-ruler"),
+         Sense::click_and_drag(),
+     );
+@@ -2692,6 +2939,18 @@ fn column_header_icons(app: &mut EffectcraftApp, g: &Tl) {
+     let hy = ch.center().y;
+     // Column headers scroll with the outline and never spill into the time ruler.
+     let hp = p.with_clip_rect(Rect::from_min_max(ch.min, pos2(graph_x0 - 1.0, ch.max.y)));
++    if g.footer_h < 10.0 {
++        p.line_segment([ch.left_top(), ch.right_top()], Stroke::new(1.0, t.separator));
++        p.line_segment([pos2(graph_x0 - 0.5, ch.top()), pos2(graph_x0 - 0.5, ch.bottom())], Stroke::new(1.0, t.separator));
++    }
++    if cw.workspace() {
++        hp.text(pos2(cw.num + 13.0, hy), Align2::CENTER_CENTER, "#", Tokens::ui(12.0), t.text_dim);
++        hp.text(pos2(cw.name, hy), Align2::LEFT_CENTER, if app.ui.timeline.source_name { "Source name" } else { "Layer name" }, Tokens::ui(12.0), t.text_dim);
++        if vis.parent {
++            hp.text(pos2(cw.parent, hy), Align2::LEFT_CENTER, "Parent", Tokens::ui(12.0), t.text_dim);
++        }
++        return;
++    }
+     let hic = |icon: Icon, x: f32| icons::paint(&hp, Rect::from_center_size(pos2(x, hy), vec2(12.0, 12.0)), icon, t.text_dim);
+     let htext = |x: f32, s: &str| hp.text(pos2(x, hy), Align2::LEFT_CENTER, crate::i18n::tr(s), Tokens::ui(11.0), t.text_dim);
+     if vis.av {
+@@ -2754,7 +3013,7 @@ fn column_header_interact(app: &mut EffectcraftApp, ui: &mut egui::Ui, g: &mut T
+     app.auto.add("timeline.header", hdr_rect, "Columns (right-click)");
+     // The icon-only headers say what they are on hover. Hover-only, on top of the header: its
+     // clicks and right-click menu still go to the header.
+-    for (col, key, r) in header_tip_rects(cw, ch) {
++    for (col, key, r) in header_tip_rects(cw, ch).into_iter().filter(|_| !cw.workspace()) {
+         let r = r.intersect(hdr_rect);
+         let Some((_, _, name, tip)) = HEADER_TIPS.iter().find(|t| t.1 == key) else { continue };
+         if !r.is_positive() {
+@@ -2771,7 +3030,7 @@ fn column_header_interact(app: &mut EffectcraftApp, ui: &mut egui::Ui, g: &mut T
+     }
+     for (id, label) in COLUMNS {
+         if let Some(x0) = match id {
+-            "av" => vis.av.then_some((cw.av, AV_W)),
++            "av" => vis.av.then_some((cw.av, if cw.workspace() { cw.num - cw.av } else { AV_W })),
+             "keys" => vis.keys.then_some((cw.keys, KEYS_W)),
+             "label" => vis.label.then_some((cw.label, LABEL_W)),
+             "num" => vis.num.then_some((cw.num, NUM_W)),
+@@ -2779,7 +3038,7 @@ fn column_header_interact(app: &mut EffectcraftApp, ui: &mut egui::Ui, g: &mut T
+             "comment" => vis.comment.then_some((cw.comment, COMMENT_W)),
+             "switches" => vis.switches.then_some((cw.switches, SW * 8.0 + 6.0)),
+             "modes" => vis.modes.then_some((cw.mode, MODES_W)),
+-            "parent" => vis.parent.then_some((cw.parent, PARENT_W)),
++            "parent" => vis.parent.then_some((cw.parent, if cw.workspace() { 80.0 } else { PARENT_W })),
+             "in" => vis.in_.then_some((cw.in_, TIME_W)),
+             "out" => vis.out.then_some((cw.out, TIME_W)),
+             "duration" => vis.duration.then_some((cw.duration, TIME_W)),
+@@ -2887,8 +3146,9 @@ fn wheel_zoom_scroll(app: &mut EffectcraftApp, ui: &mut egui::Ui, g: &Tl) {
              } else {
                  app.ui.timeline.scroll_y = (app.ui.timeline.scroll_y - dy).clamp(0.0, max_scroll);
              }
@@ -1200,18 +2072,94 @@ index 26be3d2..c4393ff 100644
              }
          }
      }
-@@ -2926,8 +3046,8 @@ fn layer_row_background(g: &Rw, rc: &RowCtx<'_>) {
+@@ -2926,8 +3186,9 @@ fn layer_row_background(g: &Rw, rc: &RowCtx<'_>) {
      let is_sel = rc.is_sel;
      lp.rect_filled(left, 0.0, if is_sel { t.row_selected } else { t.row_alt });
      gp.rect_filled(Rect::from_min_max(pos2(graph_x0, r.min.y), r.max), 0.0, if is_sel { t.tl_graph_selected } else { t.tl_bg });
 -    lp.line_segment([pos2(rect.min.x, r.max.y - 0.5), pos2(graph_x0, r.max.y - 0.5)], Stroke::new(1.0, t.app_bg));
 -    gp.line_segment([pos2(graph_x0, r.max.y - 0.5), pos2(r.max.x, r.max.y - 0.5)], Stroke::new(1.0, t.app_bg));
++
 +    lp.line_segment([pos2(rect.min.x, r.max.y - 0.5), pos2(graph_x0, r.max.y - 0.5)], Stroke::new(1.0, t.separator));
 +    gp.line_segment([pos2(graph_x0, r.max.y - 0.5), pos2(r.max.x, r.max.y - 0.5)], Stroke::new(1.0, t.separator));
  }
  
  /// The A/V feature switches (video, audio, solo, lock).
-@@ -3097,8 +3217,8 @@ fn layer_name(app: &mut EffectcraftApp, ui: &mut egui::Ui, g: &mut Rw, rc: &RowC
+@@ -2953,11 +3214,24 @@ fn layer_av_switches(app: &mut EffectcraftApp, ui: &mut egui::Ui, g: &mut Rw, rc
+         (Icon::Lock, sw.locked, "lock", switch_applies(layer, "lock", &app.session.project)),
+     ];
+     for (i, (icon, on, name, applicable)) in av_items.into_iter().enumerate() {
+-        let br = Rect::from_center_size(pos2(cw.av + 10.0 + 18.0 * i as f32, cy), vec2(15.0, 15.0));
++        let br = if cw.workspace() {
++            let audio_only = layer_icon(layer, &app.session.project) == Icon::Audio;
++            let offset = match name {
++                "video" if !audio_only => 20.0,
++                "audio" if audio_only => 20.0,
++                "lock" if vis.parent => 48.0,
++                _ => continue,
++            };
++            Rect::from_center_size(pos2(cw.av + offset, cy), vec2(24.0, 24.0))
++        } else {
++            Rect::from_center_size(pos2(cw.av + 10.0 + 18.0 * i as f32, cy), vec2(15.0, 15.0))
++        };
+         if !applicable || !vis.av {
+             continue;
+         }
+-        lp.rect_filled(br.shrink(0.5), 1.0, t.switch_well);
++        if !cw.workspace() {
++            lp.rect_filled(br.shrink(0.5), 1.0, t.switch_well);
++        }
+         layer_switch(
+             ui,
+             &t,
+@@ -3008,7 +3282,13 @@ fn layer_number_and_cells(app: &mut EffectcraftApp, ui: &mut egui::Ui, g: &mut R
+     let layer = rc.layer;
+     let cy = rc.cy;
+     if vis.num {
+-        lp.text(pos2(cw.num + 13.0, cy), Align2::CENTER_CENTER, format!("{}", comp.index_of(layer.id).unwrap_or(0)), Tokens::ui(11.5), t.text_dim);
++        lp.text(
++            pos2(cw.num + 13.0, cy),
++            Align2::CENTER_CENTER,
++            format!("{}", comp.index_of(layer.id).unwrap_or(0)),
++            Tokens::ui(if cw.workspace() { 12.0 } else { 11.5 }),
++            t.text_dim,
++        );
+     }
+     layer_cells(app, ui, &lp, cw, &comp, rc, &mut *actions);
+ }
+@@ -3029,13 +3309,21 @@ fn layer_twirl_and_icon(app: &mut EffectcraftApp, ui: &mut egui::Ui, g: &mut Rw,
+     let row_resp =
+         ui.interact(Rect::from_min_max(pos2(row_x0, r.min.y), pos2(cw.name_end, r.max.y)), egui::Id::unique(("row", layer.id.0)), Sense::click_and_drag());
+     // Twirl + icon + name.
+-    let tw = Rect::from_center_size(pos2(cw.name + 8.0, cy), vec2(14.0, 14.0));
++    let tw = Rect::from_center_size(pos2(cw.name + 8.0, cy), egui::Vec2::splat(if cw.workspace() { 16.0 } else { 14.0 }));
+     let open = app.ui.timeline.open_layers.contains(&layer.id.0);
+     if widgets::twirl(ui, tw, open, egui::Id::unique(("twirl", layer.id.0)), &t).clicked() {
+         ui_actions.push(UiAct::ToggleLayer(layer.id.0, ui.input(|i| i.modifiers.alt || i.modifiers.command)));
+     }
+     app.auto.add(&format!("timeline.layer.{}.twirl", layer.id.0), tw, "twirl");
+-    icons::paint(&lp, Rect::from_center_size(pos2(cw.name + 24.0, cy), vec2(13.0, 13.0)), layer_icon(layer, &app.session.project), t.text_dim);
++    let icon = layer_icon(layer, &app.session.project);
++    if cw.workspace() {
++        icons::paint(&lp, Rect::from_center_size(pos2(cw.name + 28.0, cy), vec2(16.0, 16.0)), icon, t.text_dim);
++        if vis.parent && layer.effects().is_some_and(|fx| fx.groups().next().is_some()) {
++            icons::paint(&lp, Rect::from_center_size(pos2(cw.parent - 16.0, cy), vec2(16.0, 16.0)), Icon::Fx, t.text_dim);
++        }
++    } else {
++        icons::paint(&lp, Rect::from_center_size(pos2(cw.name + 24.0, cy), vec2(13.0, 13.0)), icon, t.text_dim);
++    }
+     // A guide layer carries a guide mark before its name (After Effects).
+     let name_x = if layer.switches.guide {
+         let mark = Rect::from_center_size(pos2(cw.name + 40.0, cy), vec2(11.0, 11.0));
+@@ -3043,7 +3331,7 @@ fn layer_twirl_and_icon(app: &mut EffectcraftApp, ui: &mut egui::Ui, g: &mut Rw,
+         app.auto.add(&format!("timeline.layer.{}.guide", layer.id.0), mark, "Guide Layer");
+         cw.name + 50.0
+     } else {
+-        cw.name + 34.0
++        cw.name + if cw.workspace() { 40.0 } else { 34.0 }
+     };
+     (row_resp, name_x)
+ }
+@@ -3097,8 +3385,8 @@ fn layer_name(app: &mut EffectcraftApp, ui: &mut egui::Ui, g: &mut Rw, rc: &RowC
          }
      } else {
          // The selected layer's name sits in a light cell with dark text.
@@ -1222,7 +2170,77 @@ index 26be3d2..c4393ff 100644
              let g = lp.layout_no_wrap(display_name(app, layer), Tokens::ui(12.0), name_col);
              let cell = Rect::from_min_max(
                  pos2(name_rect.min.x - 3.0, r.min.y + 1.0),
-@@ -3359,6 +3479,12 @@ fn layer_bar_paint(g: &Rw, rc: &RowCtx<'_>) -> (Rect, Color32) {
+@@ -3107,7 +3395,15 @@ fn layer_name(app: &mut EffectcraftApp, ui: &mut egui::Ui, g: &mut Rw, rc: &RowC
+             lp.rect_filled(cell, 0.0, SELECTED_NAME_BG);
+         }
+         let lpn = lp.with_clip_rect(name_rect.intersect(lp.clip_rect()));
+-        lpn.text(pos2(name_rect.min.x, cy), Align2::LEFT_CENTER, display_name(app, layer), Tokens::ui(12.0), name_col);
++        widgets::text_fit(
++            &lpn,
++            pos2(name_rect.min.x, cy),
++            Align2::LEFT_CENTER,
++            &display_name(app, layer),
++            Tokens::ui(if cw.workspace() { 14.0 } else { 12.0 }),
++            name_rect.width().max(0.0),
++            name_col,
++        );
+     }
+ }
+ 
+@@ -3311,21 +3607,38 @@ fn layer_parent_cell(app: &mut EffectcraftApp, ui: &mut egui::Ui, g: &mut Rw, rc
+     let selected = &g.selected;
+     let layer = rc.layer;
+     let cy = rc.cy;
+-    pick_whip(
+-        app,
+-        ui,
+-        &lp,
+-        Rect::from_center_size(pos2(cw.parent + 9.0, cy), vec2(15.0, 15.0)),
+-        (WHIP_PARENT, layer.id.0, 0),
+-        WhipText {
+-            auto: &format!("timeline.layer.{}.pickWhip", layer.id.0),
+-            label: "Parent pick whip",
+-            hint: crate::i18n::tr("Parent pick whip: drag onto a layer"),
+-        },
+-    );
+-    let pr_rect = Rect::from_min_size(pos2(cw.parent + 20.0, cy - 9.0), vec2(94.0, 18.0));
++    if !cw.workspace() {
++        pick_whip(
++            app,
++            ui,
++            &lp,
++            Rect::from_center_size(pos2(cw.parent + 9.0, cy), vec2(15.0, 15.0)),
++            (WHIP_PARENT, layer.id.0, 0),
++            WhipText {
++                auto: &format!("timeline.layer.{}.pickWhip", layer.id.0),
++                label: "Parent pick whip",
++                hint: crate::i18n::tr("Parent pick whip: drag onto a layer"),
++            },
++        );
++    }
++    let pr_rect = if cw.workspace() {
++        Rect::from_min_size(pos2(cw.parent, cy - 11.0), vec2(80.0, 22.0))
++    } else {
++        Rect::from_min_size(pos2(cw.parent + 20.0, cy - 9.0), vec2(94.0, 18.0))
++    };
+     let plabel = layer.parent.and_then(|p| comp.layer(p)).map(|l| format!("{}. {}", comp.index_of(l.id).unwrap_or(0), l.name)).unwrap_or_else(|| "None".into());
+-    let presp = widgets::dropdown(ui, pr_rect, &plabel, &t, egui::Id::unique(("parent", layer.id.0)));
++    let pid = egui::Id::unique(("parent", layer.id.0));
++    let presp = if cw.workspace() {
++        let resp = ui.interact(pr_rect, pid, Sense::click());
++        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &plabel));
++        let col = if resp.hovered() { t.text } else { t.text_dim };
++        widgets::text_fit(&lp, pr_rect.left_center(), Align2::LEFT_CENTER, &plabel, Tokens::ui(14.0), 60.0, col);
++        icons::paint(&lp, Rect::from_center_size(pr_rect.right_center() - vec2(8.0, 0.0), vec2(16.0, 16.0)), Icon::ChevronDown, col);
++        widgets::focus_outline(ui, &resp, &t);
++        resp.on_hover_text(&plabel)
++    } else {
++        widgets::dropdown(ui, pr_rect, &plabel, &t, pid)
++    };
+     app.auto.add(&format!("timeline.layer.{}.parent", layer.id.0), pr_rect, "Parent");
+     let pop = egui::Id::unique(("par-pop", layer.id.0));
+     if presp.clicked() {
+@@ -3359,6 +3672,12 @@ fn layer_bar_paint(g: &Rw, rc: &RowCtx<'_>) -> (Rect, Color32) {
      let x_out = tm.x(layer.out_point.seconds());
      let bar = Rect::from_min_max(pos2(x_in, r.min.y + 1.0), pos2(x_out, r.max.y - 1.0));
      let lc = t.label(layer.label);
@@ -1235,9 +2253,93 @@ index 26be3d2..c4393ff 100644
      let fill = bar_color(lc, is_sel);
      gp.rect_filled(bar, 0.0, fill);
      if is_sel {
-@@ -4969,13 +5095,9 @@ fn current_time_indicator(app: &mut EffectcraftApp, g: &Rw) {
+@@ -4146,6 +4465,11 @@ fn prop_background(app: &mut EffectcraftApp, g: &Rw, rc: &RowCtx<'_>, prop: &Pro
+         },
+     );
+     gp.rect_filled(Rect::from_min_max(pos2(graph_x0, r.min.y), r.max), 0.0, t.tl_bg);
++    if g.tl.footer_h < 10.0 {
++        g.tl.p
++            .with_clip_rect(g.tl.rows_rect)
++            .line_segment([pos2(r.left(), r.bottom() - 0.5), pos2(r.right(), r.bottom() - 0.5)], Stroke::new(1.0, t.separator));
++    }
+ }
+ 
+ /// The keyframe navigator (previous, toggle, next).
+@@ -4206,7 +4530,7 @@ fn prop_stopwatch(app: &mut EffectcraftApp, ui: &mut egui::Ui, g: &mut Rw, rc: &
+     let layer = rc.layer;
+     let r = rc.r;
+     let cy = rc.cy;
+-    let indent = rc.indent;
++    let indent = if g.tl.cw.workspace() { g.tl.cw.name + 6.0 } else { rc.indent };
+     let uid = &prop.uid;
+ 
+     // Stopwatch: Alt+click (or Add Expression in its right-click menu) adds an expression; a
+@@ -4255,12 +4579,26 @@ fn prop_name(app: &mut EffectcraftApp, ui: &mut egui::Ui, g: &mut Rw, rc: &RowCt
+     let indent = rc.indent;
+     let uid = &prop.uid;
+ 
+-    let name_x = indent + 12.0;
++    let name_x = if cw.workspace() { cw.name + 20.0 } else { indent + 12.0 };
+     // 3D layers show Rotation as "Z Rotation" next to X/Y Rotation.
+     let is_tr_rot = layer.transform().and_then(|t| t.get("rotation")).is_some_and(|r| r.uid == prop.uid);
+     let base = if is_tr_rot && prop.name == "Rotation" && layer.is_3d() { "Z Rotation".to_string() } else { prop.name.clone() };
+     let pname = if prop.has_expression() { format!("{base}  =") } else { base };
+-    lp.text(pos2(name_x, cy), Align2::LEFT_CENTER, &pname, Tokens::ui(12.0), if prop.has_expression() { t.expr_text } else { t.text });
++    widgets::text_fit(
++        &lp,
++        pos2(name_x, cy),
++        Align2::LEFT_CENTER,
++        &pname,
++        Tokens::ui(if cw.workspace() { 14.0 } else { 12.0 }),
++        (cw.switches - name_x - if cw.workspace() { 20.0 } else { 2.0 }).max(0.0),
++        if prop.has_expression() {
++            t.expr_text
++        } else if cw.workspace() {
++            t.text_dim
++        } else {
++            t.text
++        },
++    );
+     let name_rect = Rect::from_min_max(pos2(name_x, r.min.y), pos2(cw.switches - 2.0, r.max.y));
+     let name_resp = ui.interact(name_rect, egui::Id::unique(("pname", uid)), Sense::click_and_drag());
+     app.auto.add(&format!("timeline.prop.{uid}.name"), name_rect, &prop.name);
+@@ -4308,15 +4646,16 @@ fn prop_value_cell(app: &mut EffectcraftApp, ui: &mut egui::Ui, g: &mut Rw, rc:
+     let uid = &prop.uid;
+ 
+     let value = ectx.value(layer, prop);
+-    let vx = (cw.switches + 4.0).max(name_x + 120.0);
+-    let ve = ValueEdit::new(ui, &lp, layer, prop, pos2(vx, cy));
++    let vx = if cw.workspace() { cw.switches - 2.0 } else { (cw.switches + 4.0).max(name_x + 120.0) };
++    let mut ve = ValueEdit::new(ui, &lp, layer, prop, pos2(vx, cy));
++    ve.workspace = cw.workspace();
+     let dims = value_editor(app, ui, &ve, &value, &mut *actions);
+     if !dims.is_empty() {
+         dim_hits.push((*uid, dims));
+     }
+     // The property pick whip (Parent & Link column, AE CC 2018 and later): dropped on
+     // a property it links this one to it, adding the expression if there is none.
+-    if vis.parent && !prop.static_only {
++    if vis.parent && !cw.workspace() && !prop.static_only {
+         pick_whip(
+             app,
+             ui,
+@@ -4967,15 +5306,22 @@ fn current_time_indicator(app: &mut EffectcraftApp, g: &Rw) {
+     let ruler = g.tl.ruler;
+     let p = g.tl.p.clone();
      let cx = tm.x(time.seconds());
-     if cx >= graph_x0 && cx <= rect.max.x {
+-    if cx >= graph_x0 && cx <= rect.max.x {
++    if cx >= graph_x0 && cx <= rect.max.x && g.tl.footer_h < 10.0 {
++        let tip = ruler.min.y;
++        let line = [pos2(cx, tip + 11.0), pos2(cx, rows_rect.max.y)];
++        p.line_segment(line, Stroke::new(3.0, t.panel_bg.gamma_multiply(0.7)));
++        p.line_segment(line, Stroke::new(1.0, t.cti));
++        p.add(egui::Shape::convex_polygon(
++            vec![pos2(cx - 5.5, tip), pos2(cx + 5.5, tip), pos2(cx + 5.5, tip + 7.0), pos2(cx, tip + 12.0), pos2(cx - 5.5, tip + 7.0)],
++            t.cti,
++            Stroke::NONE,
++        ));
++        app.auto.add("timeline.cti", Rect::from_center_size(pos2(cx, tip + 6.0), vec2(11.0, 12.0)), "Current time indicator");
++    } else if cx >= graph_x0 && cx <= rect.max.x {
          p.line_segment([pos2(cx, ruler.min.y + 12.0), pos2(cx, rows_rect.max.y)], Stroke::new(1.0, t.cti));
 -        let head = vec![
 -            pos2(cx - 6.0, ruler.min.y + 12.0),
@@ -1252,7 +2354,7 @@ index 26be3d2..c4393ff 100644
          p.add(egui::Shape::convex_polygon(head, t.cti, Stroke::NONE));
          app.auto.add("timeline.cti", Rect::from_center_size(pos2(cx, ruler.center().y), vec2(12.0, 20.0)), "Current time indicator");
      }
-@@ -5005,6 +5127,9 @@ fn footer_bar(app: &mut EffectcraftApp, ui: &mut egui::Ui, g: &Rw) -> Rect {
+@@ -5005,6 +5351,9 @@ fn footer_bar(app: &mut EffectcraftApp, ui: &mut egui::Ui, g: &Rw) -> Rect {
          let track = Rect::from_min_max(pos2(rect.max.x - 6.0, rows_rect.min.y + 1.0), pos2(rect.max.x - 2.0, rows_rect.max.y - 1.0));
          app.ui.timeline.scroll_y = widgets::scroll_bar(ui, &mut app.auto, "timeline.scroll", track, app.ui.timeline.scroll_y, max_scroll, &t);
      }
@@ -1262,29 +2364,161 @@ index 26be3d2..c4393ff 100644
      let tgl = Rect::from_min_size(pos2(footer.min.x + 10.0, footer.min.y + 3.0), vec2(150.0, 18.0));
      let tresp = ui.interact(tgl, egui::Id::unique("tl-toggle-modes"), Sense::click());
      p.text(
-@@ -5041,7 +5166,11 @@ fn footer_zoom(app: &mut EffectcraftApp, ui: &mut egui::Ui, g: &Rw, footer: Rect
+@@ -5041,7 +5390,16 @@ fn footer_zoom(app: &mut EffectcraftApp, ui: &mut egui::Ui, g: &Rw, footer: Rect
      let tm = g.tl.tm;
      let comp = g.tl.comp.clone();
      let p = g.tl.p.clone();
 -    let zs = Rect::from_min_max(pos2(graph_x0 + 30.0, footer.center().y - 2.0), pos2((graph_x0 + 230.0).min(rect.max.x - 30.0), footer.center().y + 2.0));
-+    let zs = if g.tl.footer_h < 10.0 {
-+        Rect::from_min_max(pos2(rect.max.x - 132.0, footer.center().y - 2.0), pos2(rect.max.x - 36.0, footer.center().y + 2.0))
++    let simple = g.tl.footer_h < 10.0;
++    if simple && rect.width() <= 440.0 {
++        return;
++    }
++    let narrow = simple && rect.width() <= 600.0;
++    let zs = if simple {
++        Rect::from_min_max(pos2(rect.max.x - 142.0, footer.center().y - 2.0), pos2(rect.max.x - 46.0, footer.center().y + 2.0))
 +    } else {
 +        Rect::from_min_max(pos2(graph_x0 + 30.0, footer.center().y - 2.0), pos2((graph_x0 + 230.0).min(rect.max.x - 30.0), footer.center().y + 2.0))
 +    };
      // Zoom out / zoom in buttons either side of the slider: the `-` / `=` steps. Everything here
      // zooms around the CTI and sets the one time zoom the layer bars and the Graph Editor share.
      let cti = time.seconds();
-@@ -5058,7 +5187,7 @@ fn footer_zoom(app: &mut EffectcraftApp, ui: &mut egui::Ui, g: &Rw, footer: Rect
+@@ -5050,7 +5408,20 @@ fn footer_zoom(app: &mut EffectcraftApp, ui: &mut egui::Ui, g: &Rw, footer: Rect
+         (Icon::MountainSmall, 14.0, zs.min.x - 14.0, "timeline.zoomOutButton", "Zoom Out (Time)", 1.0 / ZOOM_STEP),
+         (Icon::MountainLarge, 16.0, zs.max.x + 14.0, "timeline.zoomInButton", "Zoom In (Time)", ZOOM_STEP),
+     ] {
+-        let r = Rect::from_center_size(pos2(cx, footer.center().y), vec2(20.0, 20.0));
++        let cx = if simple {
++            rect.max.x
++                - if icon == Icon::MountainLarge {
++                    26.0
++                } else if narrow {
++                    60.0
++                } else {
++                    162.0
++                }
++        } else {
++            cx
++        };
++        let size = if simple { 16.0 } else { size };
++        let r = Rect::from_center_size(pos2(cx, footer.center().y), egui::Vec2::splat(if simple { 28.0 } else { 20.0 }));
+         let resp = ui.interact(r, egui::Id::unique(id), Sense::click()).on_hover_text(crate::i18n::tr(tip));
+         icons::paint(&p, Rect::from_center_size(r.center(), vec2(size, size)), icon, if resp.hovered() { t.text } else { t.text_dim });
+         app.auto.add(id, r, tip);
+@@ -5058,11 +5429,19 @@ fn footer_zoom(app: &mut EffectcraftApp, ui: &mut egui::Ui, g: &Rw, footer: Rect
              set_zoom(&mut app.ui.timeline, &comp, pps * k, fit_pps, cti, cti_px);
          }
      }
 -    p.rect_filled(zs, 2.0, t.field_bg);
++    if narrow {
++        return;
++    }
 +    p.rect_filled(zs, 2.0, if cfg!(target_arch = "wasm32") { t.field_border } else { t.field_bg });
      let maxpps = MAX_PPS.max(fit_pps * 1.001);
      let frac = ((pps / fit_pps).ln() / (maxpps / fit_pps).ln()).clamp(0.0, 1.0) as f32;
      let knob = pos2(zs.min.x + zs.width() * frac, zs.center().y);
-@@ -6141,3 +6270,97 @@ fn gradient_editor(app: &mut EffectcraftApp, ui: &mut egui::Ui, ve: &ValueEdit<'
+-    p.circle_filled(knob, 6.0, t.text);
++    if simple {
++        p.circle_filled(knob, 6.0, t.panel_bg);
++        p.circle_stroke(knob, 5.5, Stroke::new(1.0, t.text_dim));
++    } else {
++        p.circle_filled(knob, 6.0, t.text);
++    }
+     // Drag the knob, or click the track to jump there.
+     let zresp = ui.interact(zs.expand2(vec2(6.0, 8.0)), egui::Id::unique("tl-zoom"), Sense::click_and_drag());
+     app.auto.add("timeline.zoomSlider", zs, "Zoom");
+@@ -5850,6 +6229,7 @@ struct ValueEdit<'a> {
+     merge: String,
+     scrub: bool,
+     proportional: bool,
++    workspace: bool,
+ }
+ 
+ impl<'a> ValueEdit<'a> {
+@@ -5862,7 +6242,7 @@ impl<'a> ValueEdit<'a> {
+         // Proportional Scrubbing (After Effects 26.2): Ctrl+Alt (Cmd+Opt) spreads the change over the
+         // selected layers by selection order, the first unchanged and the last by all of it.
+         let proportional = scrub && ui.input(|i| widgets::proportional_scrub(i.modifiers));
+-        Self { p, layer, prop, at, uid, merge: format!("scrub-{uid}"), scrub, proportional }
++        Self { p, layer, prop, at, uid, merge: format!("scrub-{uid}"), scrub, proportional, workspace: false }
+     }
+ 
+     /// Queues the `prop.set` of one edit; consecutive edits of the property (a scrub) are one undo step.
+@@ -5930,13 +6310,14 @@ fn scalar_editor(app: &mut EffectcraftApp, ui: &mut egui::Ui, ve: &ValueEdit<'_>
+         // A Range Selector's Start, End and Offset count characters with Units = Index (#1814).
+         let pct = (matches!(prop.ui, ParamUi::Percent) || prop.match_id == "opacity") && !effectcraft_engine::render::text::in_index_units(layer, uid);
+         let suffix = if pct { "%" } else { "" };
+-        let (r, nv, _, step) = widgets::hot_number_step_at(
++        let (r, nv, _, step) = widgets::timeline_number(
+             ui,
+             pos2(x, y),
+             egui::Id::unique(("v", uid, 0)),
+             *v,
+-            &widgets::HotSpec { speed, range: (min, max), decimals: dec.max(1), suffix },
++            &widgets::HotSpec { speed, range: (min, max), decimals: if ve.workspace && v.fract() == 0.0 { 0 } else { dec.max(1) }, suffix },
+             &vt,
++            ve.workspace,
+         );
+         app.auto.add(&format!("timeline.prop.{uid}.value"), r, &prop.name);
+         if let Some(nv) = nv {
+@@ -5968,7 +6349,7 @@ fn vector_editor(app: &mut EffectcraftApp, ui: &mut egui::Ui, ve: &ValueEdit<'_>
+     let linkable = feather || size || levels || (pct && prop.match_id == "scale");
+     let linked = linkable && app.ui.timeline.is_linked(uid, !(size || levels));
+     if linkable {
+-        let lr = Rect::from_center_size(pos2(x + 7.0, at.y), vec2(14.0, 14.0));
++        let lr = Rect::from_center_size(pos2(x + if ve.workspace { -10.0 } else { 7.0 }, at.y), vec2(14.0, 14.0));
+         let label = if levels { "Link Channels" } else { "Constrain Proportions" };
+         let resp = ui.interact(lr, egui::Id::unique(("tl-link", uid)), Sense::click()).on_hover_text(crate::i18n::tr(label));
+         icons::paint(p, lr, Icon::Link, if linked { t.accent } else { t.text_faint });
+@@ -5976,17 +6357,30 @@ fn vector_editor(app: &mut EffectcraftApp, ui: &mut egui::Ui, ve: &ValueEdit<'_>
+         if resp.clicked() {
+             app.ui.timeline.toggle_link(uid, !(size || levels));
+         }
+-        x += 18.0;
++        if !ve.workspace {
++            x += 18.0;
++        }
+     }
+-    for d in 0..n.min(c.len()) {
+-        let suffix = if pct && d + 1 == n { "%" } else { "" };
+-        let (r, nv, _, step) = widgets::hot_number_step_at(
++    let dimensions = if ve.workspace
++        && linked
++        && prop.match_id == "scale"
++        && !ui.input(|i| i.modifiers.alt)
++        && c.get(..n).is_some_and(|c| c.windows(2).all(|w| w[0] == w[1]))
++    {
++        1
++    } else {
++        n.min(c.len())
++    };
++    for d in 0..dimensions {
++        let suffix = if pct && d + 1 == dimensions { "%" } else { "" };
++        let (r, nv, _, step) = widgets::timeline_number(
+             ui,
+             pos2(x, y),
+             egui::Id::unique(("v", uid, d)),
+             c[d],
+-            &widgets::HotSpec { speed: if pct { 0.5 } else { 1.0 }, range, decimals: 1, suffix },
++            &widgets::HotSpec { speed: if pct { 0.5 } else { 1.0 }, range, decimals: if ve.workspace && c[d].fract() == 0.0 { 0 } else { 1 }, suffix },
+             &vt,
++            ve.workspace,
+         );
+         app.auto.add(&format!("timeline.prop.{uid}.value.{d}"), r, &prop.name);
+         dims.push(r);
+@@ -6016,9 +6410,9 @@ fn vector_editor(app: &mut EffectcraftApp, ui: &mut egui::Ui, ve: &ValueEdit<'_>
+             }
+             widgets::mark_step(actions.last_mut(), step);
+         }
+-        x = r.max.x + if d + 1 < n { 2.0 } else { 0.0 };
+-        if d + 1 < n {
+-            p.text(pos2(x, at.y), Align2::LEFT_CENTER, ",", Tokens::ui(12.0), vt.hot_text);
++        x = r.max.x + if d + 1 < dimensions && !ve.workspace { 2.0 } else { 0.0 };
++        if d + 1 < dimensions {
++            p.text(pos2(x, at.y), Align2::LEFT_CENTER, ",", Tokens::ui(if ve.workspace { 14.0 } else { 12.0 }), vt.hot_text);
+             x += 6.0;
+         }
+     }
+@@ -6141,3 +6535,97 @@ fn gradient_editor(app: &mut EffectcraftApp, ui: &mut egui::Ui, ve: &ValueEdit<'
  
  #[cfg(test)]
  mod tests;
@@ -1293,7 +2527,7 @@ index 26be3d2..c4393ff 100644
 +/// options. In particular, changing density never alters the saved column set.
 +fn workspace_tools(app: &mut EffectcraftApp, ui: &mut egui::Ui, g: &Tl) {
 +    let cy = g.top + g.header_h / 2.0;
-+    let mut x = g.rect.min.x + 10.0;
++    let mut x = g.rect.min.x + 12.0;
 +    let tools = [
 +        (Icon::Search, "search", "Search layers"),
 +        (Icon::Graph, "graph", "Graph editor"),
@@ -1311,7 +2545,7 @@ index 26be3d2..c4393ff 100644
 +        if id == "graph" {
 +            x += 6.0;
 +            g.p.line_segment([pos2(x, cy - 8.0), pos2(x, cy + 8.0)], Stroke::new(1.0, g.t.separator));
-+            x += 6.0;
++            x += 9.0;
 +        }
 +        if id == "search" {
 +            egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
@@ -1383,7 +2617,7 @@ index 26be3d2..c4393ff 100644
 +    g.p.line_segment([pos2(g.rect.min.x, g.top + g.header_h), pos2(g.rect.max.x, g.top + g.header_h)], Stroke::new(1.0, g.t.separator));
 +}
 diff --git a/crates/ui-egui/src/panels/viewer.rs b/crates/ui-egui/src/panels/viewer.rs
-index 810334f..e58f1d0 100644
+index 810334f..cda992c 100644
 --- a/crates/ui-egui/src/panels/viewer.rs
 +++ b/crates/ui-egui/src/panels/viewer.rs
 @@ -290,7 +290,7 @@ fn phase_nav(app: &mut EffectcraftApp, ui: &mut egui::Ui, rect: Rect, v: &mut Vw
@@ -1414,7 +2648,55 @@ index 810334f..e58f1d0 100644
      // Fit up to 100% follows the panel's size like Fit does, and stops at 100%.
      let fit = if app.ui.viewer.fit_up_to_100 { fit.min(1.0 / ctx.pixels_per_point()) } else { fit };
      ctx.data_mut(|d| d.insert_temp(egui::Id::unique("viewer-fit"), fit));
-@@ -2125,7 +2126,9 @@ fn phase_tail(app: &mut EffectcraftApp, ui: &mut egui::Ui, ectx: &EvalCtx, v: &m
+@@ -578,7 +579,13 @@ fn phase_layers(app: &mut EffectcraftApp, ui: &mut egui::Ui, ectx: &EvalCtx, v:
+         // when hidden (#1332/#1642). Picking still uses `selectable_layers`, so a hidden layer is
+         // selected from the Timeline; its controls are interactive once selected.
+         for l in comp.layers.iter().filter(|l| selected.contains(&l.id) && l.is_active_at(time) && (l.switches.video || l.source.is_av())) {
+-            let col = if label_handles { t.label(l.label) } else { t.accent };
++            let col = if cfg!(target_arch = "wasm32") {
++                Color32::from_gray(23)
++            } else if label_handles {
++                t.label(l.label)
++            } else {
++                t.accent
++            };
+             // Motion path of animated position (keyframes and spatial tangents are draggable).
+             ov::motion_path(app, &painter, &map, ectx, l, col, &mut key_hits, &mut motion_frames);
+             // Masks and shape paths.
+@@ -637,8 +644,13 @@ fn phase_layers(app: &mut EffectcraftApp, ui: &mut egui::Ui, ectx: &EvalCtx, v:
+             for i in 0..8 {
+                 let hp = if i < 4 { sq[i] } else { sq[i - 4] + (sq[(i - 3) % 4] - sq[i - 4]) * 0.5 };
+                 let hr = Rect::from_center_size(hp, vec2(hs, hs));
+-                painter.rect_filled(hr, 0.0, col);
+-                painter.rect_stroke(hr, 0.0, Stroke::new(1.0, Color32::from_black_alpha(120)), StrokeKind::Outside);
++                if cfg!(target_arch = "wasm32") {
++                    painter.rect_filled(hr, 0.0, Color32::WHITE);
++                    painter.rect_stroke(hr, 0.0, Stroke::new(1.0, col), StrokeKind::Inside);
++                } else {
++                    painter.rect_filled(hr, 0.0, col);
++                    painter.rect_stroke(hr, 0.0, Stroke::new(1.0, Color32::from_black_alpha(120)), StrokeKind::Outside);
++                }
+                 handle_hits.push((l.id, i, hp, handle_cursor(&sq, i)));
+                 app.auto.add(&format!("viewer.handle.{}.{i}", l.id.0), hr, "handle");
+             }
+@@ -647,9 +659,13 @@ fn phase_layers(app: &mut EffectcraftApp, ui: &mut egui::Ui, ectx: &EvalCtx, v:
+                 let a = ectx.v3(l, tr, "anchor", [0.0; 3]);
+                 let c = m.apply(gv2(a[0], a[1]));
+                 let s = map.to_screen([c.x, c.y]);
+-                painter.circle_stroke(s, 5.0, Stroke::new(1.0, Color32::WHITE));
+-                painter.line_segment([s - vec2(9.0, 0.0), s + vec2(9.0, 0.0)], Stroke::new(1.0, Color32::WHITE));
+-                painter.line_segment([s - vec2(0.0, 9.0), s + vec2(0.0, 9.0)], Stroke::new(1.0, Color32::WHITE));
++                if cfg!(target_arch = "wasm32") {
++                    painter.circle(s, 5.5, Color32::from_white_alpha(153), Stroke::new(1.0, col));
++                } else {
++                    painter.circle_stroke(s, 5.0, Stroke::new(1.0, Color32::WHITE));
++                    painter.line_segment([s - vec2(9.0, 0.0), s + vec2(9.0, 0.0)], Stroke::new(1.0, Color32::WHITE));
++                    painter.line_segment([s - vec2(0.0, 9.0), s + vec2(0.0, 9.0)], Stroke::new(1.0, Color32::WHITE));
++                }
+                 app.auto.add(&format!("viewer.anchor.{}", l.id.0), Rect::from_center_size(s, vec2(12.0, 12.0)), "anchor point");
+                 // 3D axis gizmo.
+                 if l.is_3d() {
+@@ -2125,7 +2141,9 @@ fn phase_tail(app: &mut EffectcraftApp, ui: &mut egui::Ui, ectx: &EvalCtx, v: &m
  
      vt::draw_snap(&ctx, &painter, &map, ectx);
      vt::rulers(app, ui, &map, outer, area);
@@ -1424,6 +2706,69 @@ index 810334f..e58f1d0 100644
 +    }
      if err_h > 0.0 {
          super::expr_bar::draw(app, ui, err_bar, cid);
+     }
+diff --git a/crates/ui-egui/src/panels/viewer_overlays.rs b/crates/ui-egui/src/panels/viewer_overlays.rs
+index 00c0742..27a9c0a 100644
+--- a/crates/ui-egui/src/panels/viewer_overlays.rs
++++ b/crates/ui-egui/src/panels/viewer_overlays.rs
+@@ -428,9 +428,20 @@ pub(crate) fn motion_path(
+     }
+     pts.push(to_scr(value_at(lt1)));
+     let faint = col.gamma_multiply(0.8);
+-    painter.add(egui::Shape::line(pts.clone(), Stroke::new(1.0, faint)));
+-    for q in &pts {
+-        painter.circle_filled(*q, 1.2, faint);
++    if cfg!(target_arch = "wasm32") {
++        // Far-off keys and extreme zoom must not generate unbounded offscreen dashes.
++        let length: f32 = pts.windows(2).map(|v| v[0].distance(v[1])).sum();
++        let stroke = Stroke::new(1.0, col.gamma_multiply(0.7));
++        if length <= 65536.0 {
++            painter.extend(egui::Shape::dashed_line(&pts, stroke, 3.0, 3.0));
++        } else if length.is_finite() {
++            painter.add(egui::Shape::line(pts.clone(), stroke));
++        }
++    } else {
++        painter.add(egui::Shape::line(pts.clone(), Stroke::new(1.0, faint)));
++        for q in &pts {
++            painter.circle_filled(*q, 1.2, faint);
++        }
+     }
+     let sel = &app.session.state.selected_keys;
+     for (i, kt) in key_times.iter().enumerate() {
+@@ -469,7 +480,14 @@ pub(crate) fn motion_path(
+             }
+         }
+         let r = Rect::from_center_size(s, vec2(7.0, 7.0));
+-        if selected {
++        if cfg!(target_arch = "wasm32") {
++            let d = 5.0;
++            painter.add(egui::Shape::convex_polygon(
++                vec![s - vec2(d, 0.0), s - vec2(0.0, d), s + vec2(d, 0.0), s + vec2(0.0, d)],
++                kc,
++                if selected { Stroke::new(1.0, Color32::WHITE) } else { Stroke::NONE },
++            ));
++        } else if selected {
+             painter.rect_filled(r, 0.0, kc);
+         } else {
+             painter.rect_filled(r, 0.0, Color32::from_black_alpha(140));
+diff --git a/crates/ui-egui/src/panels/viewer_tools.rs b/crates/ui-egui/src/panels/viewer_tools.rs
+index 2bf1df1..20ed4b1 100644
+--- a/crates/ui-egui/src/panels/viewer_tools.rs
++++ b/crates/ui-egui/src/panels/viewer_tools.rs
+@@ -676,8 +676,12 @@ pub(crate) fn magnification_menu(
+     let t = app.tokens;
+     let ppp = ui.ctx().pixels_per_point();
+     let pop = format!("{id}-pop");
+-    let response = widgets::dropdown(ui, r, &magnification_label(zoom * ppp * 100.0), &t, egui::Id::unique(id))
+-        .on_hover_text(crate::i18n::tr("Magnification ratio popup"));
++    let response = if id == "ws-mag" {
++        widgets::menu_text(ui, r, &format!("{:.0}%", zoom * ppp * 100.0), &t, egui::Id::unique(id))
++    } else {
++        widgets::dropdown(ui, r, &magnification_label(zoom * ppp * 100.0), &t, egui::Id::unique(id))
++    }
++    .on_hover_text(crate::i18n::tr("Magnification ratio popup"));
+     if response.clicked() {
+         toggle_popup(ui, &pop);
      }
 diff --git a/crates/ui-egui/src/state.rs b/crates/ui-egui/src/state.rs
 index 9bd583e..11bc3bf 100644
@@ -1443,7 +2788,7 @@ index 9bd583e..11bc3bf 100644
  
  fn auto_graph() -> String {
 diff --git a/crates/ui-egui/src/theme.rs b/crates/ui-egui/src/theme.rs
-index bc5f712..9daa2e2 100644
+index bc5f712..9931c82 100644
 --- a/crates/ui-egui/src/theme.rs
 +++ b/crates/ui-egui/src/theme.rs
 @@ -296,6 +296,8 @@ impl Tokens {
@@ -1455,18 +2800,166 @@ index bc5f712..9daa2e2 100644
          t
      }
  
+@@ -392,6 +394,25 @@ pub fn install(ctx: &egui::Context, t: &Tokens, language: &str) {
+         }
+         stack.push("noto-symbols2".into());
+     }
++    // UI faces only. Keep the packaged Inter and symbol fallbacks and do not
++    // register the interface fonts as document or rendering resources.
++    #[cfg(target_arch = "wasm32")]
++    {
++        let regular = include_bytes!(concat!(env!("WS_MOTION_ASSETS"), "Geist-Regular.ttf"));
++        let medium = include_bytes!(concat!(env!("WS_MOTION_ASSETS"), "Geist-Medium.ttf"));
++        let mono = include_bytes!(concat!(env!("WS_MOTION_ASSETS"), "GeistMono-Regular.ttf"));
++        for (face, data) in [("geist", regular.as_slice()), ("geist-medium", medium.as_slice()), ("geist-mono", mono.as_slice())] {
++            fonts.font_data.insert(face.into(), Arc::new(FontData::from_static(data)));
++        }
++        for (family, face) in [
++            (FontFamily::Proportional, "geist"),
++            (FontFamily::Name("medium".into()), "geist-medium"),
++            (FontFamily::Name("semibold".into()), "geist-medium"),
++            (FontFamily::Monospace, "geist-mono"),
++        ] {
++            fonts.families.entry(family).or_default().insert(0, face.into());
++        }
++    }
+     install_script_fallbacks(&mut fonts, language);
+     craft_ui::fonts::load(ctx, fonts);
+     apply_visuals(ctx, t);
 diff --git a/crates/ui-egui/src/widgets.rs b/crates/ui-egui/src/widgets.rs
-index fb4902a..78e53f5 100644
+index fb4902a..91bfc95 100644
 --- a/crates/ui-egui/src/widgets.rs
 +++ b/crates/ui-egui/src/widgets.rs
-@@ -332,12 +332,12 @@ pub fn icon_button(ui: &mut Ui, rect: Rect, icon: Icon, active: bool, t: &Tokens
+@@ -79,6 +79,44 @@ pub fn hot_number_step_at(
+     value: f64,
+     spec: &HotSpec,
+     t: &Tokens,
++) -> (Rect, Option<f64>, bool, Option<crate::num_math::Step>) {
++    number_step(ui, rect_min, id, value, spec, t, None)
++}
++
++// A fixed field and a compact timeline number share scrubbing, relative arithmetic,
++// tab traversal, expression highlighting and multi-selection step semantics.
++pub(crate) fn number_step(
++    ui: &mut Ui,
++    rect_min: egui::Pos2,
++    id: egui::Id,
++    value: f64,
++    spec: &HotSpec,
++    t: &Tokens,
++    field: Option<Rect>,
++) -> (Rect, Option<f64>, bool, Option<crate::num_math::Step>) {
++    number_step_impl(ui, rect_min, id, value, spec, t, field, false)
++}
++pub(crate) fn timeline_number(
++    ui: &mut Ui,
++    rect_min: egui::Pos2,
++    id: egui::Id,
++    value: f64,
++    spec: &HotSpec,
++    t: &Tokens,
++    workspace: bool,
++) -> (Rect, Option<f64>, bool, Option<crate::num_math::Step>) {
++    number_step_impl(ui, rect_min, id, value, spec, t, None, workspace)
++}
++#[allow(clippy::too_many_arguments)]
++fn number_step_impl(
++    ui: &mut Ui,
++    rect_min: egui::Pos2,
++    id: egui::Id,
++    value: f64,
++    spec: &HotSpec,
++    t: &Tokens,
++    field: Option<Rect>,
++    timeline: bool,
+ ) -> (Rect, Option<f64>, bool, Option<crate::num_math::Step>) {
+     let HotSpec { speed, range, decimals, suffix } = *spec;
+     let editing_id = id.with("editing");
+@@ -87,18 +125,24 @@ pub fn hot_number_step_at(
+         editing = Some(format!("{value:.decimals$}"));
+     }
+     let text = format!("{value:.decimals$}{suffix}");
+-    let galley = ui.painter().layout_no_wrap(text, Tokens::ui(12.0), t.hot_text);
+-    let rect = Rect::from_min_size(rect_min, galley.size() + vec2(4.0, 4.0));
++    let size = if field.is_some() || timeline { 14.0 } else { 12.0 };
++    let galley = ui.painter().layout_no_wrap(text, Tokens::ui(size), t.hot_text);
++    let rect = field.unwrap_or_else(|| Rect::from_min_size(rect_min, galley.size() + vec2(4.0, 4.0)));
++    if let Some(r) = field {
++        ui.painter().rect_filled(r, 8.0, t.field_bg);
++        ui.painter().rect_stroke(r, 8.0, egui::Stroke::new(1.0, t.field_border), egui::StrokeKind::Inside);
++    }
+     if let Some(mut buf) = editing {
+-        let er = Rect::from_min_size(rect_min - vec2(2.0, 1.0), vec2((galley.size().x + 24.0).max(54.0), 18.0));
++        let er = field.unwrap_or_else(|| Rect::from_min_size(rect_min - vec2(2.0, 1.0), vec2((galley.size().x + 24.0).max(54.0), 18.0)));
+         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(er));
+         // (Tab stays with the field: it moves to the next hot-text field, not the next widget.)
+         let r = child.add(
+             egui::TextEdit::singleline(&mut buf)
+                 .id(id.with("text"))
+                 .desired_width(er.width())
+-                .font(Tokens::ui(12.0))
+-                .margin(egui::Margin::symmetric(2, 1))
++                .font(Tokens::ui(size))
++                .align(if field.is_some() { Align2::RIGHT_CENTER } else { Align2::LEFT_CENTER })
++                .margin(if field.is_some() { egui::Margin::symmetric(6, 4) } else { egui::Margin::symmetric(2, 1) })
+                 .lock_focus(true),
+         );
+         let tab = r.has_focus().then(|| ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab).then_some(i.modifiers.shift))).flatten();
+@@ -130,15 +174,23 @@ pub fn hot_number_step_at(
+     let resp = ui.interact(rect, id, Sense::click_and_drag());
+     crate::pointer_wrap::track(&resp);
+     let col = if resp.hovered() || resp.dragged() { t.accent_hover } else { t.hot_text };
+-    ui.painter().galley_with_override_text_color(rect.min + vec2(2.0, 2.0), galley, col);
++    if let Some(r) = field {
++        let pad = if galley.size().x + 16.0 > r.width() { 3.0 } else { 8.0 };
++        let origin = r.right_center() - vec2(pad + galley.size().x, galley.size().y * 0.5);
++        ui.painter().with_clip_rect(r.shrink(2.0)).galley_with_override_text_color(origin, galley, t.hot_text);
++    } else {
++        ui.painter().galley_with_override_text_color(rect.min + vec2(2.0, 2.0), galley, col);
++    }
+     if resp.hovered() || resp.dragged() {
+         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+     }
+-    let y = rect.max.y - 2.0;
+-    ui.painter().line_segment(
+-        [pos2(rect.min.x + 2.0, y), pos2(rect.max.x - 2.0, y)],
+-        egui::Stroke::new(1.0, col.gamma_multiply(if resp.hovered() { 0.8 } else { 0.35 })),
+-    );
++    if field.is_none() && !timeline {
++        let y = rect.max.y - 2.0;
++        ui.painter().line_segment(
++            [pos2(rect.min.x + 2.0, y), pos2(rect.max.x - 2.0, y)],
++            egui::Stroke::new(1.0, col.gamma_multiply(if resp.hovered() { 0.8 } else { 0.35 })),
++        );
++    }
+     let mut out = None;
+     if resp.dragged() {
+         let dx = resp.drag_delta().x as f64;
+@@ -296,6 +348,11 @@ pub use crate::color_picker::{color_popup, hex_rgb, hsv_to_rgb, rgb_to_hsv, srgb
+ pub fn twirl(ui: &mut Ui, rect: Rect, open: bool, id: egui::Id, t: &Tokens) -> Response {
+     let resp = ui.interact(rect, id, Sense::click());
+     let col = if resp.hovered() { t.tab_text_active } else { t.text_dim };
++    if cfg!(target_arch = "wasm32") {
++        icons::paint(ui.painter(), rect, if open { Icon::ChevronDown } else { Icon::ChevronRight }, col);
++        focus_outline(ui, &resp, t);
++        return resp;
++    }
+     // An open chevron (> / v), as After Effects draws its twirl-downs.
+     let c = rect.center();
+     let k = rect.width().min(rect.height()) * 0.2;
+@@ -332,18 +389,27 @@ pub fn icon_button(ui: &mut Ui, rect: Rect, icon: Icon, active: bool, t: &Tokens
      let resp = ui.interact(rect, id, Sense::click());
      resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), active, ""));
      if active {
 -        ui.painter().rect_filled(rect, 4.0, t.accent);
-+        ui.painter().rect_filled(rect, 4.0, if cfg!(target_arch = "wasm32") { t.row_selected } else { t.accent });
++        ui.painter().rect_filled(
++            rect,
++            if cfg!(target_arch = "wasm32") { 8.0 } else { 4.0 },
++            if cfg!(target_arch = "wasm32") { t.row_selected } else { t.accent },
++        );
      } else if resp.hovered() {
-         ui.painter().rect_filled(rect, 4.0, t.hover);
+-        ui.painter().rect_filled(rect, 4.0, t.hover);
++        ui.painter().rect_filled(rect, if cfg!(target_arch = "wasm32") { 8.0 } else { 4.0 }, t.hover);
      }
      let col = if active {
 -        Color32::WHITE
@@ -1474,16 +2967,63 @@ index fb4902a..78e53f5 100644
      } else if resp.hovered() {
          t.icon_active
      } else {
+         t.icon
+     };
+-    icons::paint(ui.painter(), rect.shrink(rect.width() * 0.22), icon, col);
++    let size = if cfg!(target_arch = "wasm32") && rect.width() >= 24.0 { 16.0 } else { rect.width() * 0.56 };
++    if cfg!(target_arch = "wasm32") && icon == Icon::Keyframe && rect.width() == 28.0 {
++        crate::motion_icons::paint(ui.painter(), rect.center(), size, crate::motion_icons::Glyph::Diamond, col);
++    } else {
++        icons::paint(ui.painter(), Rect::from_center_size(rect.center(), vec2(size, size)), icon, col);
++    }
+     // An icon has no text: the caller names the button.
+     crate::a11y::role(&resp, egui::accesskit::Role::Button);
+     focus_outline(ui, &resp, t);
+@@ -368,6 +434,20 @@ pub fn text_fit(p: &egui::Painter, pos: egui::Pos2, align: Align2, text: &str, f
+     rect
+ }
+ 
++/// Borderless viewer selectors. Keep popup, keyboard and automation ownership
++/// with the same interaction id as the standard dropdown.
++pub(crate) fn menu_text(ui: &mut Ui, rect: Rect, label: &str, t: &Tokens, id: egui::Id) -> Response {
++    let resp = ui.interact(rect, id, Sense::click());
++    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
++    if resp.hovered() {
++        ui.painter().rect_filled(rect, 8.0, t.hover);
++    }
++    text_fit(ui.painter(), rect.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, label, Tokens::ui(14.0), rect.width() - 37.0, t.text);
++    icons::paint(ui.painter(), Rect::from_center_size(rect.right_center() - vec2(16.0, 0.0), vec2(16.0, 16.0)), Icon::ChevronDown, t.icon);
++    focus_outline(ui, &resp, t);
++    resp
++}
++
+ /// Rounded search field with a magnifier icon.
+ pub fn search_field(ui: &mut Ui, rect: Rect, text: &mut String, hint: &str, t: &Tokens) -> Response {
+     field(ui, rect, text, hint, t, true)
+@@ -683,8 +763,10 @@ pub fn scroll_bar(ui: &mut Ui, auto: &mut Registry, key: &str, track: Rect, scro
+     } else {
+         Rect::from_min_size(pos2(thumb_at(s), track.min.y), vec2(thumb_len, track.height()))
+     };
+-    ui.painter().rect_filled(track, 2.0, t.field_bg);
+-    ui.painter().rect_filled(thumb, 2.0, if resp.hovered() || resp.dragged() { t.text_dim } else { t.text_faint });
++    if !cfg!(target_arch = "wasm32") || (max > 0.0 && (resp.dragged() || ui.rect_contains_pointer(track.expand(8.0)))) {
++        ui.painter().rect_filled(track, 2.0, t.field_bg);
++        ui.painter().rect_filled(thumb, 2.0, if resp.hovered() || resp.dragged() { t.text_dim } else { t.text_faint });
++    }
+     auto.add(key, track, &format!("{s}/{max}"));
+     if s != scroll {
+         ui.ctx().request_repaint();
 diff --git a/crates/ui-egui/src/work_system.rs b/crates/ui-egui/src/work_system.rs
 new file mode 100644
-index 0000000..e7070f1
+index 0000000..ac37e39
 --- /dev/null
 +++ b/crates/ui-egui/src/work_system.rs
-@@ -0,0 +1,693 @@
+@@ -0,0 +1,741 @@
 +//! Embedded workspace. The host owns the document header. All panel bodies,
 +//! tool gestures, dialogs and menu enablement stay in the EffectCraft session.
 +use crate::dock::{PanelKind as Panel, WorkspaceExt as _};
 +use crate::icons::{self, Icon};
++use crate::motion_icons::{self, Glyph};
 +use crate::{EffectcraftApp as App, header, menus, panels, theme::Tokens, widgets};
 +use effectcraft_engine::menus::MenuNode;
 +use egui::{Align2, Color32, Context, Id, Rect, Sense, Stroke, Ui, pos2, vec2};
@@ -1493,15 +3033,15 @@ index 0000000..e7070f1
 +    let light = t.kind.is_light();
 +    let grey = |day, night| Color32::from_gray(if light { day } else { night });
 +    let bg = grey(255, 10);
-+    let fg = grey(10, 250);
-+    let subtle = grey(105, 171);
-+    let muted = grey(245, 38);
-+    let border = grey(239, 25);
++    let fg = grey(0, 255);
++    let subtle = grey(115, 163);
++    let muted = grey(245, 23);
++    let border = grey(242, 22);
 +    *t = Tokens {
 +        app_bg: bg,
 +        header_bg: bg,
 +        panel_bg: bg,
-+        field_bg: bg,
++        field_bg: grey(255, 21),
 +        row: bg,
 +        row_alt: bg,
 +        tl_bg: bg,
@@ -1532,9 +3072,9 @@ index 0000000..e7070f1
 +        tl_work_area_bar: grey(222, 66),
 +        work_area: muted,
 +        separator: border,
-+        field_border: grey(229, 54),
++        field_border: grey(229, 64),
 +        focus: subtle,
-+        radius_sm: 6.0,
++        radius_sm: 8.0,
 +        gradients: false,
 +        row_h: 28.0,
 +        ..*t
@@ -1665,7 +3205,30 @@ index 0000000..e7070f1
 +}
 +
 +fn button(app: &mut App, ui: &mut Ui, rect: Rect, icon: Icon, pressed: bool, key: &str, title: &str) -> egui::Response {
-+    let r = widgets::icon_button(ui, rect, icon, pressed, &app.tokens, Id::unique(key)).on_hover_text(title);
++    let t = app.tokens;
++    let r = ui.interact(rect, Id::unique(key), Sense::click()).on_hover_text(title);
++    if pressed || r.hovered() {
++        ui.painter().rect_filled(rect, 8.0, t.row_selected);
++    }
++    let glyph = match key {
++        "ws.project" => Some(Glyph::PanelLeft),
++        "ws.properties" => Some(Glyph::PanelRight),
++        "header.snapping" => Some(Glyph::Magnet),
++        "ws.safe" => Some(Glyph::Scan),
++        "tools.more" => Some(Glyph::Ellipsis),
++        _ => motion_icons::mapped(icon),
++    };
++    let col = if pressed || r.hovered() || matches!(key, "ws.project" | "ws.properties") || key.starts_with("time.") || key == "playback.toggle" {
++        t.text
++    } else {
++        t.icon
++    };
++    if let Some(glyph) = glyph {
++        motion_icons::paint(ui.painter(), rect.center(), 16.0, glyph, col);
++    } else {
++        icons::paint(ui.painter(), rect.shrink(6.0), icon, col);
++    }
++    widgets::focus_outline(ui, &r, &t);
 +    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), pressed, title));
 +    app.auto.add_response(key, &r, title);
 +    r
@@ -1732,37 +3295,50 @@ index 0000000..e7070f1
 +    if ui.input(|i| i.pointer.any_pressed()) {
 +        ui.data_mut(|d| d.remove::<Id>(held_id));
 +    }
-+    let order: &[usize] = if rect.height() >= 406.0 {
-+        &[0, 1, 2, 6, 7, 3, 8, 9, 10, 11, 13, 15]
-+    } else if rect.height() >= 264.0 {
++    let height = ui.ctx().content_rect().height();
++    let compact = height <= 760.0;
++    let short = height <= 600.0;
++    let order: &[usize] = if short {
++        &[0, 1, 9, 10]
++    } else if compact {
 +        &[0, 1, 2, 8, 9, 10, 11]
 +    } else {
-+        &[0, 1, 9, 10]
++        &[0, 1, 2, 6, 7, 3, 8, 9, 10, 11, 13, 15]
 +    };
 +    let x = rect.min.x + 6.0;
-+    let mut y = rect.min.y + 5.0;
-+    for &slot in order {
-+        if (slot == 8 || slot == 11) && rect.height() >= 264.0 {
-+            p.line_segment([pos2(x + 6.0, y + 4.0), pos2(x + 22.0, y + 4.0)], Stroke::new(1.0, app.tokens.separator));
-+            y += 9.0;
-+        }
-+        if y + 58.0 > rect.max.y {
++    let mut y = rect.min.y + if short { 4.0 } else { 8.0 };
++    let mut more = compact;
++    for (i, &slot) in order.iter().enumerate() {
++        let divider = !short && (slot == 8 || slot == 11);
++        let rest = if compact || i + 1 < order.len() { 58.0 } else { 28.0 };
++        if y + rest + if divider { 11.0 } else { 0.0 } > rect.max.y {
++            more = true;
 +            break;
++        }
++        if divider {
++            p.line_segment([pos2(x + 6.0, y + 4.5), pos2(x + 22.0, y + 4.5)], Stroke::new(1.0, app.tokens.separator));
++            y += 11.0;
 +        }
 +        header::tool_slot(app, ui, &p, slot, crate::state::Tool::SLOTS[slot], cell(x, y + 14.0), held_id);
 +        y += 30.0;
 +    }
-+    let r = cell(x, y + 14.0);
-+    if button(app, ui, r, Icon::Hamburger, false, "tools.more", "More tools").clicked() {
++    if more
++        && rect.height() >= 28.0
++        && button(app, ui, cell(x, (y + 14.0).min(rect.max.y - 14.0)), Icon::Hamburger, false, "tools.more", "More tools").clicked()
++    {
 +        surface(ui.ctx(), "More tools");
 +    }
++}
++
++fn viewer_width(ui: &Ui, text: &str) -> f32 {
++    (ui.painter().layout_no_wrap(text.to_owned(), Tokens::ui(14.0), Color32::WHITE).size().x + 38.0).ceil()
 +}
 +
 +fn viewer(app: &mut App, ui: &mut Ui, rect: Rect, narrow: bool) {
 +    let t = app.tokens;
 +    let top = rect.min.y + 22.0;
-+    let mut x = rect.min.x + 8.0;
-+    let mut right = rect.max.x - 8.0;
++    let mut x = rect.min.x + 12.0;
++    let mut right = rect.max.x - 12.0;
 +    if narrow {
 +        if button(app, ui, cell(x, top), Icon::Folder, false, "ws.project", "Show project").clicked() {
 +            app.show_panel(Panel::Project);
@@ -1774,17 +3350,18 @@ index 0000000..e7070f1
 +            app.show_panel(Panel::Properties);
 +            surface(ui.ctx(), "Properties");
 +        }
++        right -= 4.0;
 +    }
 +    let cid = app.session.active_comp_id();
 +    let current = cid.and_then(|id| app.session.project.item(id)).map(|i| i.name.as_str()).unwrap_or("Composition").to_owned();
-+    let with_guides = rect.width() > 436.0 && ui.max_rect().width() > 600.0;
++    let with_guides = !narrow || rect.width() > 600.0;
 +    let controls = if with_guides { 268.0 } else { 144.0 };
 +    let select = Rect::from_min_size(pos2(x, top - 14.0), vec2((right - x - controls).clamp(52.0, 210.0), 28.0));
 +    let r = ui.interact(select, Id::unique("ws-compositions"), Sense::click()).on_hover_text(&current);
 +    app.auto.add_response("ws.compositions", &r, "Composition");
-+    icons::paint(ui.painter(), Rect::from_center_size(pos2(x + 12.0, top), vec2(16.0, 16.0)), Icon::Comp, t.icon);
-+    let title = widgets::text_fit(ui.painter(), pos2(x + 26.0, top), Align2::LEFT_CENTER, &current, Tokens::ui(13.0), select.width() - 48.0, t.text);
-+    icons::paint(ui.painter(), Rect::from_center_size(pos2(title.max.x + 11.0, top), vec2(12.0, 12.0)), Icon::ChevronDown, t.icon);
++    icons::paint(ui.painter(), Rect::from_center_size(pos2(x + 16.0, top), vec2(16.0, 16.0)), Icon::Comp, t.text);
++    let title = widgets::text_fit(ui.painter(), pos2(x + 30.0, top), Align2::LEFT_CENTER, &current, Tokens::ui(14.0), select.width() - 56.0, t.text);
++    icons::paint(ui.painter(), Rect::from_center_size(pos2(title.max.x + 14.0, top), vec2(16.0, 16.0)), Icon::ChevronDown, t.icon);
 +    egui::Popup::menu(&r).show(|ui| {
 +        let project = app.session.project.clone();
 +        ui.set_max_width((ui.ctx().content_rect().width() - 32.0).clamp(170.0, 300.0));
@@ -1817,34 +3394,43 @@ index 0000000..e7070f1
 +            surface(ui.ctx(), "Viewer controls");
 +            ui.close();
 +        }
++        if ui.button("More tools…").clicked() {
++            surface(ui.ctx(), "More tools");
++            ui.close();
++        }
 +        if ui.button("Tool options…").clicked() {
 +            surface(ui.ctx(), "Tool options");
 +            ui.close();
 +        }
 +    });
 +    if with_guides {
-+        right -= 30.0;
++        right -= 28.0;
 +        let safe = app.ui.viewer.safe_margins;
 +        if button(app, ui, cell(right, top), Icon::Region, safe, "ws.safe", "Title and action safe").clicked() {
 +            app.ui.viewer.safe_margins = !safe;
 +        }
-+        right -= 30.0;
++        right -= 32.0;
 +        let grid = app.ui.viewer.grid;
 +        if button(app, ui, cell(right, top), Icon::Grid, grid, "ws.grid", "Grid").clicked() {
 +            invoke(app, ui, "view.grid", json!({}));
 +        }
 +    }
-+    right -= 30.0;
++    right -= if with_guides { 32.0 } else { 28.0 };
 +    let snap = app.session.state.snapping;
 +    if button(app, ui, cell(right, top), Icon::Link, snap, "header.snapping", "Snapping").clicked() {
 +        invoke(app, ui, "view.snapping", json!({}));
 +    }
 +    let zoom = app.ui.viewer.zoom.unwrap_or_else(|| panels::viewer::last_fit(ui.ctx()));
 +    if with_guides {
-+        right -= 84.0;
++        right -= 10.5;
++        ui.painter().line_segment([pos2(right, top - 8.0), pos2(right, top + 8.0)], Stroke::new(1.0, t.separator));
++        right -= 10.5;
 +        let res = app.viewer_res();
 +        let label = panels::viewer_tools::resolution_label(res, app.viewer_scale(zoom, ui.ctx().pixels_per_point()));
-+        let r = widgets::dropdown(ui, Rect::from_min_size(pos2(right, top - 11.0), vec2(80.0, 22.0)), &label, &t, Id::unique("ws-res"));
++        let text = label.trim_matches(['(', ')']);
++        let w = viewer_width(ui, text).min(110.0);
++        right -= w;
++        let r = widgets::menu_text(ui, Rect::from_min_size(pos2(right, top - 14.0), vec2(w, 28.0)), text, &t, Id::unique("ws-res")).on_hover_text(label);
 +        app.auto.add_response("viewer.resolution", &r, "Resolution");
 +        egui::Popup::menu(&r).show(|ui| {
 +            for (name, id) in [("Full", "full"), ("Half", "half"), ("Third", "third"), ("Quarter", "quarter"), ("Custom…", "custom"), ("Auto", "auto")] {
@@ -1855,7 +3441,8 @@ index 0000000..e7070f1
 +            }
 +        });
 +    }
-+    let mag = Rect::from_min_size(pos2(right - 84.0, top - 11.0), vec2(80.0, 22.0));
++    let width = viewer_width(ui, &format!("{:.0}%", zoom * ui.ctx().pixels_per_point() * 100.0));
++    let mag = Rect::from_min_size(pos2(right - width - 4.0, top - 14.0), vec2(width, 28.0));
 +    let (z, up) = (app.ui.viewer.zoom, app.ui.viewer.fit_up_to_100);
 +    if let Some((z, up)) = panels::viewer_tools::magnification_menu(app, ui, mag, "ws-mag", "viewer.magnification", "magnification", zoom, z, up) {
 +        app.ui.viewer.pan = [0.0, 0.0];
@@ -1869,12 +3456,12 @@ index 0000000..e7070f1
 +    if let Some(comp) = app.session.active_comp_arc() {
 +        let time = panels::timecode(&app.session, &comp, app.session.time());
 +        let end = panels::duration(&app.session, &comp, comp.duration);
-+        let r = ui.painter().text(pos2(rect.min.x + 12.0, cy), Align2::LEFT_CENTER, time, Tokens::ui(12.0), t.text);
++        let r = ui.painter().text(pos2(rect.min.x + 12.0, cy), Align2::LEFT_CENTER, time, Tokens::ui(14.0), t.text);
 +        if ui.interact(r, Id::unique("ws-time"), Sense::click()).on_hover_text("Go to time…").clicked() {
 +            invoke(app, ui, "time.set", json!({}));
 +        }
 +        if rect.width() >= 360.0 {
-+            ui.painter().text(pos2(rect.max.x - 12.0, cy), Align2::RIGHT_CENTER, end, Tokens::ui(12.0), t.text_dim);
++            ui.painter().text(pos2(rect.max.x - 12.0, cy), Align2::RIGHT_CENTER, end, Tokens::ui(14.0), t.text_dim);
 +        }
 +        let mut x = (rect.center().x - 78.0).max(rect.min.x + 102.0);
 +        let playing = app.playback.playing;

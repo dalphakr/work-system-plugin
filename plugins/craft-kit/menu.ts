@@ -7,6 +7,8 @@ export type FileAction = {
   icon?: FileIcon;
   /** A dropdown can use a different icon from its first command. */
   menuIcon?: FileIcon;
+  /** Noninteractive text above the first command of a dropdown. */
+  menuCaption?: string;
   checked?: boolean;
   shortcut?: string;
   counter?: { current: number; total: number };
@@ -53,6 +55,7 @@ export function describeFileAction(action: FileAction, legacy = false) {
     checked,
     shortcut,
     menuIcon,
+    menuCaption,
     counter,
     menuValue,
   } = action;
@@ -64,6 +67,7 @@ export function describeFileAction(action: FileAction, legacy = false) {
     ...(checked !== undefined && { checked }),
     ...(shortcut && { shortcut }),
     ...(menuIcon && { menuIcon }),
+    ...(menuCaption && { menuCaption }),
   };
   if (!navigation)
     return {
@@ -91,6 +95,7 @@ export function describeFileAction(action: FileAction, legacy = false) {
 export function needsMenuFallback(action: FileAction) {
   return !!(
     action.menuIcon ||
+    action.menuCaption ||
     action.counter ||
     action.menuValue ||
     action.navigation ||

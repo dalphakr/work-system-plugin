@@ -18,6 +18,22 @@ const item = {
 const wire = (action, legacy) =>
   JSON.parse(JSON.stringify(describeFileAction(action, legacy)));
 
+test("a menu caption adds no command or placeholder icon", () => {
+  const row = { ...item, icon: undefined, menuCaption: "Saved here" };
+  assert.equal(wire(row).menuCaption, "Saved here");
+  assert.equal(wire(row).icon, undefined);
+  assert.equal(needsMenuFallback(row), true);
+  assert.equal("menuCaption" in describeFileAction(row, true), false);
+  for (const [icon, old] of [
+    ["square", "rectangle"],
+    ["penLine", "pen"],
+    ["rotateCwSquare", "rotate"],
+  ]) {
+    assert.equal(wire({ ...row, icon }).icon, icon);
+    assert.equal(wire({ ...row, icon }, true).icon, old);
+  }
+});
+
 test("a live picker and its neighbors share the old dropdown on legacy hosts", () => {
   for (const navigation of ["previous", "next"]) {
     const action = { ...item, navigation };

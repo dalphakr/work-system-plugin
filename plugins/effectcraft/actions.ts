@@ -191,6 +191,31 @@ function picker(
 
 type Route = { action: string } | { surface: string } | { panel: string };
 type EditorItem = [string, string, Route, ("layer" | "comp")?];
+const menuIcons: Record<string, FileAction["icon"]> = {
+  "New layer": "squarePlus",
+  "Render queue": "listVideo",
+  Composition: "film",
+  Layer: "layers",
+  Animation: "diamond",
+  Effect: "sparkles",
+};
+const commandIcons: Record<string, FileAction["icon"]> = {
+  "comp-settings": "settings2",
+  "comp-trim": "scissors",
+  "comp-crop": "crop",
+  "layer-precompose": "squareStack",
+  "layer-split": "squareSplitHorizontal",
+  "layer-parent": "link",
+  "layer-blend": "blend",
+  "anim-ease": "spline",
+  "anim-interpolate": "chartSpline",
+  "anim-expression": "braces",
+  "anim-track": "crosshair",
+  "effects-controls": "slidersHorizontal",
+  "effects-last": "rotateCcw",
+  "effects-remove": "cancel",
+  shortcuts: "keyboard",
+};
 const groups: [string | undefined, EditorItem[]][] = [
   [
     "New layer",
@@ -408,7 +433,7 @@ export function installActions(
       register(
         {
           id: "project-media",
-          icon: "link",
+          icon: "import",
           label: "Import",
           placement: "toolbar",
         },
@@ -428,12 +453,9 @@ export function installActions(
             menu,
             disabled,
             placement: primary ? "toolbar" : undefined,
-            icon:
-              menu === "New layer"
-                ? "plus"
-                : menu === "Render queue"
-                  ? "video"
-                  : "settings",
+            menuIcon:
+              menu && entries[0]?.[0] === id ? menuIcons[menu] : undefined,
+            icon: commandIcons[id] ?? (menu ? menuIcons[menu] : "settings"),
           },
           true,
           () => page.request("ui.workSystem", { ...route, path: source.path }),
@@ -445,7 +467,7 @@ export function installActions(
         {
           id: "relink",
           label: "Relink footage…",
-          icon: "refresh",
+          icon: "fileSearch",
           disabled: !hasFootage,
         },
         true,

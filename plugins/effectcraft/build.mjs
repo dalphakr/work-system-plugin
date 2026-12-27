@@ -1,5 +1,32 @@
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { buildCraftPlugin } from "@work-system/craft-plugin-kit/build";
+
+// Verified UI-only assets. Document typography and rendering use the original fonts.
+for (const [file, digest] of Object.entries({
+  "fonts/Geist-Medium.ttf":
+    "3aebc245ea49bd6dd1ab5487e47c4dc90d5c54a143cbbbd11aaae741e274af4b",
+  "fonts/Geist-Regular.ttf":
+    "54a0bb58f34f8c1a423ea2079816ac9bcc145ab1a5721a39c59c0cd4d9448a0d",
+  "fonts/GeistMono-Regular.ttf":
+    "b9b2e2ec9cd7d141bbb05ff2925259f9bf6527e637e84d0985096b66e5d670dc",
+  "fonts/lucide.alpha":
+    "3544f2f148c3a47a3eae2343ea11c55f8fc4555cc69c6218bad3797f0b789272",
+  "licenses/Geist-OFL.txt":
+    "71609cbb5c78b5870d712eab73a31d76622635c6ed034ab5cee3b9ecbda8685f",
+  "licenses/GeistMono-OFL.txt":
+    "cc815ed4fc045f0e991abb10395b7932bd028c6a067deb13316d6002105074e6",
+  "licenses/Lucide.txt":
+    "b495047bd93a9b06913511076f504daba17d5bbeb3e0650f3bb53a4220329c57",
+})) {
+  const data = await readFile(new URL(file, import.meta.url));
+  if (createHash("sha256").update(data).digest("hex") !== digest)
+    throw Error(`Unexpected Motion asset: ${file}`);
+}
+process.env.WS_MOTION_ASSETS = fileURLToPath(
+  new URL("./fonts/", import.meta.url),
+);
 
 // The standalone EffectCraft release loads the glue and calls start explicitly.
 const version = "0.26.0";
