@@ -16,6 +16,14 @@ The shared kit connects an application engine to Work System. Each plugin suppli
 
 Register callbacks with [setFileActions](menu.ts) once the document is ready and dispose of them when it closes. The host owns the file header and the single overflow menu. Keep panel actions and contextual tools next to the selection. Implement `preview` with document content and reading navigation only. If an engine must open the file to render a preview, the kit keeps its canvas inert and outside the reading surface.
 
+### Header groups
+
+Import `FileAction` and `setFileActions` from `@work-system/craft-plugin-kit/menu`. Use `placement: "center"` for navigation and `placement: "toolbar"` for right-side commands. Unplaced commands remain in More. Keep a dropdown's rows together with the same `menu` and placement. The first row sets the trigger's `menuIcon`, falling back to its own `icon`. See the [icon names](menu-icons.ts). Set `separator: true` on the first row to start a toolbar group or on a later row to divide menu sections. A `shortcut` displays a keyboard hint. The adapter still handles the key.
+
+The host folds labels and moves whole menus into More when space runs out. Use `presentation: "icon"` for tools that always show a symbol. Publish `checked` on the active tool or choice, and update `disabled` when availability changes. Republish the list on live changes with the same owner. If the editor provides its own narrow controls, omit the corresponding center actions while those controls are present.
+
+A standalone `counter: { current, total }` accepts a one-based integer in `run(value)`. On an older host the callback can receive no value and open the editor's existing chooser. A zoom dropdown uses `menuValue` such as `"88%"` on its rows. For a named picker, keep a normal menu as the legacy fallback and set `navigation` to `"previous"`, `{ menu, name, current, total }` on each choice, or `"next"`. Its counter is display-only. Each choice invokes its own callback with no arguments. Keep names within 32 characters and labels within 80. The kit retries an unsupported registration once with the legacy toolbar description.
+
 Follow the [source build instructions](engine-build.md) for engines adapted with `engine.patch`. Check both the host commands and the remaining engine menus against the pinned upstream source.
 
 ## Engine contract

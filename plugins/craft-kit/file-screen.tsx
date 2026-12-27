@@ -17,7 +17,14 @@ import { adapterRequestAllowed, documentResource } from "./file-resource.ts";
 import { connectHost, errorCode, HostError } from "./host.ts";
 import { hostShortcut } from "./host-keys.ts";
 import { startJob } from "./job.ts";
-import { type FileAction, fileActions, observeFileActions } from "./menu.ts";
+import {
+  acceptsFileAction,
+  describeFileAction,
+  type FileAction,
+  fileActions,
+  needsMenuFallback,
+  observeFileActions,
+} from "./menu.ts";
 import { AttachmentPreview } from "./preview.ts";
 import { editsOnKey, ReadOnlyGuard, shortcutMatcher } from "./read-only.ts";
 import { sourceSave } from "./source-save.ts";
@@ -112,6 +119,7 @@ class CraftFileScreen {
   private preview = false;
   private previewSurface?: AttachmentPreview;
   private menuRevision = 0;
+  private legacyMenu = false;
   private menuSignature = "";
   private menuCommands: FileAction[] = [];
   private theme?: "light" | "dark";
@@ -635,26 +643,8 @@ class CraftFileScreen {
       !doc.reopening &&
       !doc.problem;
     const commands = available ? fileActions() : [];
-    const items = commands.map(
-      ({
-        id,
-        label,
-        group,
-        icon,
-        disabled,
-        placement,
-        menu,
-        presentation,
-      }) => ({
-        placement,
-        presentation,
-        menu,
-        id,
-        label,
-        group,
-        icon,
-        disabled,
-      }),
+    const items = commands.map((item) =>
+      describeFileAction(item, this.legacyMenu),
     );
     const menu = {
       copy: !!available,
@@ -674,9 +664,17 @@ class CraftFileScreen {
         { ...menu, revision },
         this.lifetime.signal,
       )
-      .catch(() => {
-        if (!this.closed && this.menuRevision === revision)
-          this.menuSignature = "";
+      .catch((error: unknown) => {
+        if (this.closed || this.menuRevision !== revision) return;
+        this.menuSignature = "";
+        if (
+          !this.legacyMenu &&
+          errorCode(error) === "invalid_input" &&
+          commands.some(needsMenuFallback)
+        ) {
+          this.legacyMenu = true;
+          this.publishMenu();
+        }
       });
   }
 
@@ -691,13 +689,18 @@ class CraftFileScreen {
   }
 
   private async menuAction(params: unknown) {
-    const { revision, id } = z
-      .object({ revision: z.number().int(), id: z.string() })
+    const { revision, id, value } = z
+      .object({
+        revision: z.number().int(),
+        id: z.string(),
+        value: z.number().optional(),
+      })
       .parse(params);
     if (
       this.closed ||
       this.preview ||
       !this.scope?.fileMenu ||
+      (id.startsWith(":") && value !== undefined) ||
       revision !== this.menuRevision ||
       !this.state.doc?.shown ||
       this.state.doc?.problem ||
@@ -710,9 +713,11 @@ class CraftFileScreen {
     else if (id === ":print") await this.print();
     else {
       const command = this.menuCommands.find((c) => c.id === id);
-      if (!command || command.disabled) return { accepted: false };
+      if (!command || !acceptsFileAction(command, value, this.legacyMenu))
+        return { accepted: false };
       try {
-        await command.run();
+        if (value === undefined) await command.run();
+        else await command.run(value);
       } catch (error) {
         if (!this.closed)
           this.set({

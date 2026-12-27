@@ -442,15 +442,22 @@ export function boardActions(
       .replace(/[\uD800-\uDBFF]$/u, "");
   const title = label(names[current] ?? "", 15) || "Artboard";
   const menu = label(`${title} ${current + 1}/${names.length}`, 32);
+  const picker = {
+    menu: "Artboards",
+    name: label(names[current] ?? "", 32) || "Artboard",
+    current: current + 1,
+    total: names.length,
+  };
   const action = (
     id: string,
     text: string,
-    index: number | string,
+    index: number | "previous" | "next",
     disabled = false,
   ): FileAction => ({
     id: `vc-board-${id}`,
     menu,
     placement: "toolbar",
+    navigation: typeof index === "number" ? picker : index,
     label: text,
     disabled,
     icon: "file",
@@ -464,6 +471,7 @@ export function boardActions(
       id: "vc-boards",
       label: "Choose artboard…",
       menu,
+      navigation: picker,
       icon: "file",
       run: show,
     });
