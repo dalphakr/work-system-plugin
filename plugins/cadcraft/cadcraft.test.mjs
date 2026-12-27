@@ -454,3 +454,25 @@ test("CAD uses the same action IDs in the header and its overflow", async () => 
   );
   assert.deepEqual(call, ["pdfbook", { path: "Sheet.pdf" }]);
 });
+
+test("CAD active tools follow panel visibility and the measured result", async () => {
+  const { activeDrawingTools } = await import("./commands.ts");
+  const ui = { showPalettes: true, webPalette: "properties" };
+  assert.deepEqual(activeDrawingTools({ ui }), ["properties"]);
+  assert.deepEqual(
+    activeDrawingTools({
+      ui: { ...ui, webPalette: "layers" },
+      measuring: true,
+    }),
+    ["layers", "measure"],
+  );
+  assert.deepEqual(
+    activeDrawingTools({ ui: { ...ui, showPalettes: false }, measuring: true }),
+    ["measure"],
+  );
+  assert.deepEqual(activeDrawingTools({ ui: {} }), []);
+  assert.deepEqual(
+    activeDrawingTools({ ui: { ...ui, webPalette: "blocks" } }),
+    [],
+  );
+});

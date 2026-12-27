@@ -30,6 +30,7 @@ export const uiKeys = [
   "showCommandLine",
   "showLayerList",
   "showPalettes",
+  "webPalette",
   "showStatusBar",
   "showToolsets",
   "showViewcube",

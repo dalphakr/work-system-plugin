@@ -8,7 +8,7 @@ import type {
 import { z } from "zod";
 import { fromBase64 as decode } from "../craft-kit/bytes.ts";
 import { type FileAction, setFileActions } from "../craft-kit/menu.ts";
-import { drawingTools, invokeTool } from "./commands.ts";
+import { activeDrawingTools, drawingTools, invokeTool } from "./commands.ts";
 import { openDxf, saveDxf } from "./dxf-save.ts";
 import {
   base64Text,
@@ -45,6 +45,7 @@ const drawingFile = z.object({
 });
 type DrawingFile = z.output<typeof drawingFile>;
 const screen = z.object({
+  measuring: z.boolean().optional(),
   session: z.object({
     documents: z.array(drawingFile),
     running: z.string().nullish(),
@@ -52,6 +53,7 @@ const screen = z.object({
   ui: z.object({
     dialog: z.string().nullish(),
     showPalettes: z.boolean().optional(),
+    webPalette: z.string().nullish(),
     showToolsets: z.boolean().optional(),
   }),
   closePrompt: z.unknown().nullish(),
@@ -218,6 +220,7 @@ type Open = {
   references: References;
   /** An SHX font shown as sample text, not a drawing. */
   font: boolean;
+  reflectTools?: (state: z.output<typeof screen>) => void;
 };
 
 const files = new WeakMap<CraftPage, Open>();
@@ -295,7 +298,8 @@ function listen(page: CraftPage) {
     const file = files.get(page);
     if (!file || !canvas) return;
     const shown = await inspectScreen(page).catch(() => undefined);
-    if (!shown) return;
+    if (!shown || files.get(page) !== file) return;
+    file.reflectTools?.(shown);
     // Said once each time the Write Block dialog opens, before it "writes".
     const wblock = shown.ui.dialog === "wblock";
     if (wblock && !wblockOpen && !previews.get(page)) notice(wblockNotice);
@@ -620,6 +624,7 @@ function drawingActions(page: CraftPage, file: Open) {
         working = true;
         try {
           await invokeTool(page, command, file.name);
+          if (current()) void refresh();
           if (current())
             document
               .getElementById("cadcraft_canvas")
@@ -630,7 +635,33 @@ function drawingActions(page: CraftPage, file: Open) {
       },
     });
   }
-  return setFileActions("cadcraft", actions);
+  let dispose = setFileActions("cadcraft", actions);
+  let active = "";
+  let released = false;
+  const reflect = (state: z.output<typeof screen>) => {
+    if (released || !current()) return;
+    const ids = activeDrawingTools(state);
+    const key = ids.join(",");
+    if (key === active) return;
+    active = key;
+    dispose = setFileActions(
+      "cadcraft",
+      actions.map((action) =>
+        ids.includes(action.id) ? { ...action, checked: true } : action,
+      ),
+    );
+  };
+  async function refresh() {
+    const state = await inspectScreen(page).catch(() => undefined);
+    if (state) reflect(state);
+  }
+  file.reflectTools = reflect;
+  void refresh();
+  return () => {
+    released = true;
+    if (file.reflectTools === reflect) delete file.reflectTools;
+    dispose();
+  };
 }
 
 export const cadcraft: CraftAdapter = {

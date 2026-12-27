@@ -150,13 +150,13 @@ export const drawingTools: readonly Tool[] = [
   {
     id: "all-commands",
     label: "All commands",
-    icon: "format",
+    icon: "command",
     command: "All commands",
   },
   {
     id: "commands",
     label: "Command reference…",
-    icon: "find",
+    icon: "book",
     command: "ui.dialog.commands",
   },
 ];
@@ -181,4 +181,16 @@ export async function invokeTool(
   }
   if (command === "u" || command === "redo") return page.execute(command, {});
   return page.request("ui.menu.invoke", { command });
+}
+
+/** Only the visible inspector and active DIST operation are pressed. */
+export function activeDrawingTools(state: {
+  ui: { showPalettes?: boolean; webPalette?: string | null };
+  measuring?: boolean;
+}) {
+  const panel = state.ui.showPalettes ? state.ui.webPalette : undefined;
+  const ids: string[] = [];
+  if (panel === "layers" || panel === "properties") ids.push(panel);
+  if (state.measuring) ids.push("measure");
+  return ids;
 }

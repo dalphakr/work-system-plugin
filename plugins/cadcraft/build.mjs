@@ -13,7 +13,7 @@ for (const [path, sha256] of Object.entries({
   "fonts/GeistMono-Regular.ttf":
     "b9b2e2ec9cd7d141bbb05ff2925259f9bf6527e637e84d0985096b66e5d670dc",
   "fonts/lucide.alpha":
-    "40716f1a55fd022023d0fa6ebaf7c57c94e2bcc62c0fac2242806ab3311d4cb2",
+    "9d6bfa68e4c682d45e597c8e793183abb238a3e744d7d71ac98b3b6557f69712",
   "licenses/Geist-OFL.txt":
     "71609cbb5c78b5870d712eab73a31d76622635c6ed034ab5cee3b9ecbda8685f",
   "licenses/GeistMono-OFL.txt":
