@@ -37,6 +37,22 @@ index 428772f..7122f7e 100644
          pick_picture_async: Some(Box::new(move |inbox| {
              let ctx = picture_ctx.clone();
              wasm_bindgen_futures::spawn_local(async move {
+diff --git a/crates/ui-egui/build.rs b/crates/ui-egui/build.rs
+index 2551abf..cca9d56 100644
+--- a/crates/ui-egui/build.rs
++++ b/crates/ui-egui/build.rs
+@@ -31,6 +31,11 @@ fn main() {
+         println!("cargo::warning=writing {}: {e}", out.display());
+     }
+     emit_craft_fonts();
++    println!("cargo::rustc-check-cfg=cfg(ws_sheet_fonts)");
++    println!("cargo::rerun-if-env-changed=WS_SHEET_FONT_DIR");
++    if std::env::var_os("WS_SHEET_FONT_DIR").is_some() && std::env::var("CARGO_CFG_TARGET_ARCH").is_ok_and(|arch| arch == "wasm32") {
++        println!("cargo::rustc-cfg=ws_sheet_fonts");
++    }
+ }
+ 
+ /// The optional craft-fonts build input (<https://github.com/storytold/craft-fonts>, recipe from
 diff --git a/crates/ui-egui/src/app.rs b/crates/ui-egui/src/app.rs
 index e5480eb..751bd17 100644
 --- a/crates/ui-egui/src/app.rs
@@ -251,10 +267,18 @@ index 44b518f..6b40130 100644
          .map(|c| (c.id.to_string(), c.label.to_string(), c.menu.join(" › "), c.shortcut_for_platform(mac)))
          .take(40)
 diff --git a/crates/ui-egui/src/formula_bar.rs b/crates/ui-egui/src/formula_bar.rs
-index 00ebf6c..f18e40f 100644
+index 00ebf6c..27d32d6 100644
 --- a/crates/ui-egui/src/formula_bar.rs
 +++ b/crates/ui-egui/src/formula_bar.rs
-@@ -88,8 +88,11 @@ pub struct EditorInfo {
+@@ -9,6 +9,7 @@ use crate::code_editor::{self, FieldOptions, Lang};
+ use crate::editor::formula_refs;
+ use crate::icons::{self, Icon};
+ use crate::theme::{self, Tokens};
++use crate::work_system::controls::{self, Glyph};
+ 
+ /// Lines the formula bar (and the in-cell editor) grows to before it scrolls.
+ pub const MAX_LINES: usize = 5;
+@@ -88,8 +89,11 @@ pub struct EditorInfo {
  
  /// Draws the formula bar: line-count-driven height, Name Box, cancel/enter/Fx buttons, the editable field, muted read-only spill text and the expansion chevron.
  pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
@@ -264,11 +288,11 @@ index 00ebf6c..f18e40f 100644
 +    let embedded = app.work_system();
 +    let locked = app.host_locked();
 +    let format_tools = embedded && !locked && ui.available_width() > 600.0;
-+    let font = if embedded { FontId::monospace(14.0) } else { theme::ui_font(13.0) };
++    let font = if embedded { theme::formula_font() } else { theme::ui_font(13.0) };
      let row_h = ui.ctx().fonts_mut(|f| f.row_height(&font));
      let last = BarLayout::get(ui.ctx());
      // Height follows the content's line count (last frame's), 1 to MAX_LINES; expanded (the
-@@ -97,57 +100,78 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
+@@ -97,57 +101,92 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
      // changes.
      let most = max_lines(ui.ctx().content_rect().height(), ui.available_rect_before_wrap().height(), row_h);
      let lines = if app.ui.formula_bar_expanded { app.ui.formula_bar_lines.clamp(1, most) } else { last.lines.clamp(1, MAX_LINES) };
@@ -280,6 +304,7 @@ index 00ebf6c..f18e40f 100644
      let panel = egui::Panel::top("formula_bar")
          .exact_size(h)
 -        .frame(egui::Frame::NONE.fill(t.window).inner_margin(egui::Margin { left: 8, right: 8, top: 3, bottom: 3 }))
++        .show_separator_line(!embedded)
 +        .frame(egui::Frame::NONE.fill(t.window).inner_margin(egui::Margin::symmetric(8, margin)))
          .show(ui, |ui| {
              // Top-aligned: the Name Box and buttons stay on the first line as the field grows.
@@ -319,26 +344,35 @@ index 00ebf6c..f18e40f 100644
                  }
 -                let fx = crate::widgets::icon_button(ui, Icon::Fx, t.text, "Insert Function", vec2(26.0, 24.0));
 -                if fx.clicked() {
-+                let size = if embedded { vec2(28.0, 28.0) } else { vec2(26.0, 24.0) };
-+                let fx = crate::widgets::icon_button(ui, Icon::Fx, if locked { t.text_dim } else { t.text }, "Insert Function", size);
++                let fx = if locked {
++                    let (rect, response) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
++                    Glyph::Function.paint(ui.painter(), rect.center(), t.text_dim);
++                    response
++                } else if embedded {
++                    controls::button(ui, Glyph::Function, "Insert Function", &t)
++                } else {
++                    crate::widgets::icon_button(ui, Icon::Fx, t.text, "Insert Function", vec2(26.0, 24.0))
++                };
 +                if fx.clicked() && !locked {
                      app.open_dialog("insertFunction", json!({}));
                  }
 -                layout.buttons = cancel.rect.union(fx.rect);
 +                layout.buttons = layout.buttons.union(fx.rect);
 +                if embedded && !locked && !editing && ui.available_width() > 115.0 {
-+                    let sum = crate::widgets::icon_button(ui, Icon::Sum, t.text, "AutoSum", vec2(26.0, 28.0));
++                    let (sum, arrow) = controls::auto_sum(ui, &t);
 +                    if sum.clicked() {
 +                        app.run_or_alert("formulas.autoSum", json!({}));
 +                    }
-+                    let arrow = crate::widgets::icon_button(ui, Icon::Chevron, t.text_dim, "More functions", vec2(18.0, 28.0));
 +                    egui::Popup::menu(&arrow).show(|ui| crate::function_library::auto_sum_menu(app, ui));
 +                    layout.buttons = layout.buttons.union(arrow.rect);
 +                }
                  if let Some(badge) = python_badge(app, ui, &t) {
                      layout.buttons = layout.buttons.union(badge);
                  }
-                 ui.add_space(4.0);
+-                ui.add_space(4.0);
++                if !embedded {
++                    ui.add_space(4.0);
++                }
                  // The formula field fills the rest, as tall as the bar.
 -                let avail = ui.available_width() - 24.0;
 +                let expand = !embedded || editing || app.ui.formula_bar_expanded || last.lines > 1;
@@ -347,11 +381,17 @@ index 00ebf6c..f18e40f 100644
                  let field = Rect::from_min_size(ui.cursor().min, vec2(avail, ui.available_height()));
 -                ui.painter().rect_filled(field, 4.0, t.input_bg);
 -                ui.painter().rect_stroke(field, 4.0, Stroke::new(1.0, t.input_border), StrokeKind::Inside);
+-                let inner = field.shrink2(vec2(6.0, 3.0));
 +                if !embedded || editing {
 +                    ui.painter().rect_filled(field, 4.0, t.input_bg);
 +                    ui.painter().rect_stroke(field, 4.0, Stroke::new(1.0, t.input_border), StrokeKind::Inside);
 +                }
-                 let inner = field.shrink2(vec2(6.0, 3.0));
++                let inner = if embedded {
++                    // Centre the first line without shifting it when the field expands.
++                    field.shrink2(vec2(8.0, ((28.0 - row_h) / 2.0).max(0.0)))
++                } else {
++                    field.shrink2(vec2(6.0, 3.0))
++                };
                  let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
                  let id = egui::Id::unique("gridcraft.formula_bar");
                  // A spill child shows its anchor's formula muted and read-only.
@@ -368,7 +408,7 @@ index 00ebf6c..f18e40f 100644
                      let galley = if active_python(app).is_some() && !read_only {
                          let job = code_editor::layout_job(&text, Lang::Python, &code_editor::font(), color, &t.syntax, inner.width());
                          child.fonts_mut(|f| f.layout_job(job))
-@@ -181,15 +205,35 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
+@@ -181,15 +220,36 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
                  layout.caret = info.caret;
                  ui.allocate_space(vec2(avail, field.height()));
                  let chevron = if app.ui.formula_bar_expanded { Icon::ChevronUp } else { Icon::Chevron };
@@ -379,10 +419,11 @@ index 00ebf6c..f18e40f 100644
 +                if format_tools {
 +                    divider(ui, &t);
 +                    crate::ribbon::number_format(app, ui);
-+                    for (icon, tip, command) in
-+                        [(Icon::DecDec, "Decrease decimals", "home.decreaseDecimal"), (Icon::DecInc, "Increase decimals", "home.increaseDecimal")]
-+                    {
-+                        if crate::widgets::icon_button(ui, icon, t.text, tip, vec2(28.0, 28.0)).clicked() {
++                    for (icon, tip, command) in [
++                        (Glyph::Decrease, "Decrease decimals", "home.decreaseDecimal"),
++                        (Glyph::Increase, "Increase decimals", "home.increaseDecimal"),
++                    ] {
++                        if controls::button(ui, icon, tip, &t).clicked() {
 +                            app.run_or_alert(command, json!({}));
 +                        }
 +                    }
@@ -391,7 +432,7 @@ index 00ebf6c..f18e40f 100644
          });
 +    if embedded {
 +        let r = panel.response.rect;
-+        ui.painter().line_segment([r.left_bottom(), r.right_bottom()], Stroke::new(1.0, t.header_line));
++        ui.painter().rect_filled(Rect::from_min_max(r.left_bottom() - vec2(0.0, 1.0), r.max), 0.0, t.header_line);
 +    }
      layout.handle = resize_handle(app, ui, panel.response.rect, row_h, most);
      ui.ctx().data_mut(|d| d.insert_temp(BarLayout::id(), layout));
@@ -405,7 +446,7 @@ index 00ebf6c..f18e40f 100644
  /// The most lines the bar takes in a window `window_h` tall with `room` left under the ribbon:
  /// half the window, as in Excel (never fewer than the chevron's [`MAX_LINES`]), and no more than
  /// leaves [`KEEP_BELOW`] for the status bar, sheet tabs and a few rows of the grid.
-@@ -385,15 +429,21 @@ fn name_box(app: &mut SheetApp, ui: &mut egui::Ui, t: &Tokens) -> Rect {
+@@ -385,16 +445,35 @@ fn name_box(app: &mut SheetApp, ui: &mut egui::Ui, t: &Tokens) -> Rect {
      let id = egui::Id::unique("gridcraft.name_box");
      let shown = app.name_box_text();
      let mut text = app.name_box.clone().unwrap_or(shown.clone());
@@ -414,25 +455,41 @@ index 00ebf6c..f18e40f 100644
 -    ui.painter().rect_stroke(rect, 4.0, Stroke::new(1.0, t.input_border), StrokeKind::Inside);
 -    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(rect.min + vec2(6.0, 3.0), vec2(96.0, 18.0))));
 +    let embedded = app.work_system();
-+    let size = if embedded { vec2(if ui.available_width() < 250.0 { 56.0 } else { 88.0 }, 28.0) } else { vec2(118.0, 24.0) };
++    let locked = app.host_locked();
++    let font = if embedded { theme::sheet_font(14.0, false) } else { theme::ui_font(13.0) };
++    let size = if embedded {
++        let width = if ui.available_width() < 250.0 { 56.0 } else { 88.0 };
++        let width =
++            if locked { (ui.painter().layout_no_wrap(shown.clone(), font.clone(), t.text).size().x + 16.0).clamp(48.0, width) } else { width };
++        vec2(width, 28.0)
++    } else {
++        vec2(118.0, 24.0)
++    };
 +    let rect = Rect::from_min_size(ui.cursor().min, size);
 +    if !embedded || app.name_box.is_some() {
 +        ui.painter().rect_filled(rect, 4.0, t.input_bg);
 +        ui.painter().rect_stroke(rect, 4.0, Stroke::new(1.0, t.input_border), StrokeKind::Inside);
 +    }
-+    let width = size.x - 22.0;
-+    let input = Rect::from_min_size(rect.min + vec2(6.0, (size.y - 18.0) / 2.0), vec2(width, 18.0));
++    if embedded && !locked && ui.rect_contains_pointer(rect) && app.name_box.is_none() {
++        ui.painter().rect_filled(rect, 8.0, t.hover);
++    }
++    let (pad, width, height) =
++        if embedded { (8.0, size.x - if locked { 16.0 } else { 30.0 }, ui.fonts_mut(|f| f.row_height(&font))) } else { (6.0, size.x - 22.0, 18.0) };
++    let input = Rect::from_min_size(rect.min + vec2(pad, (size.y - height) / 2.0), vec2(width, height));
 +    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(input));
      // The box has no visible label of its own: screen readers and the strict accessibility check
      // need a name (egui 0.37 makes unnamed text inputs a test failure).
      let accessible_name = app.ui.language.tr("Name Box").to_string();
-     let resp = child
+-    let resp = child
 -        .add(TextEdit::singleline(&mut text).id(id).frame(egui::Frame::NONE).font(theme::ui_font(13.0)).desired_width(96.0))
-+        .add(TextEdit::singleline(&mut text).id(id).frame(egui::Frame::NONE).font(theme::ui_font(13.0)).desired_width(width))
-         .accessible_name(accessible_name);
+-        .accessible_name(accessible_name);
++    let edit = TextEdit::singleline(&mut text).id(id).frame(egui::Frame::NONE).font(font).desired_width(width);
++    let edit = if embedded { edit.text_color(t.text).margin(0) } else { edit };
++    let resp = child.add(edit).accessible_name(accessible_name);
      if resp.gained_focus() {
          app.name_box = Some(shown.clone());
-@@ -412,7 +462,7 @@ fn name_box(app: &mut SheetApp, ui: &mut egui::Ui, t: &Tokens) -> Rect {
+     }
+@@ -412,7 +491,7 @@ fn name_box(app: &mut SheetApp, ui: &mut egui::Ui, t: &Tokens) -> Rect {
                  // A new name for the selection, or a place to go.
                  let is_ref = gridcraft_engine::core::RangeRef::parse(target.split('!').next_back().unwrap_or("")).is_some();
                  let known = app.session.active().is_some_and(|d| d.wb.name(&target, d.wb.active_sheet()).is_some() || d.wb.table(&target).is_some());
@@ -441,7 +498,7 @@ index 00ebf6c..f18e40f 100644
                      app.run("edit.goTo", json!({"reference": target}))
                  } else {
                      app.run("formulas.defineName", json!({"name": target}))
-@@ -425,11 +475,11 @@ fn name_box(app: &mut SheetApp, ui: &mut egui::Ui, t: &Tokens) -> Rect {
+@@ -425,12 +504,22 @@ fn name_box(app: &mut SheetApp, ui: &mut egui::Ui, t: &Tokens) -> Rect {
          }
          app.name_box = None;
      }
@@ -451,11 +508,23 @@ index 00ebf6c..f18e40f 100644
      let names: Vec<String> =
          app.session.active().map(|d| d.wb.names.iter().filter(|n| !n.hidden).map(|n| n.name.clone()).collect()).unwrap_or_default();
 -    let mb = Rect::from_min_size(pos2(rect.right() - 16.0, rect.top() + 4.0), vec2(14.0, 16.0));
-+    let mb = Rect::from_min_size(pos2(rect.right() - 16.0, rect.center().y - 8.0), vec2(14.0, 16.0));
-     icons::paint(ui.painter(), mb, Icon::Chevron, t.text_dim);
+-    icons::paint(ui.painter(), mb, Icon::Chevron, t.text_dim);
++    let mb = if embedded {
++        // Read-only workbooks keep Go To and named-range navigation, without
++        // offering the write-only Define Name command.
++        if !locked {
++            Glyph::Chevron.paint(ui.painter(), rect.right_center() - vec2(14.0, 0.0), t.text_dim);
++        }
++        Rect::from_min_max(rect.right_top() - vec2(if locked { 8.0 } else { 22.0 }, 0.0), rect.max)
++    } else {
++        let mb = Rect::from_min_size(pos2(rect.right() - 16.0, rect.center().y - 8.0), vec2(14.0, 16.0));
++        icons::paint(ui.painter(), mb, Icon::Chevron, t.text_dim);
++        mb
++    };
      let r = ui.interact(mb, id.with("drop"), Sense::click());
      egui::Popup::menu(&r).show(|ui| {
-@@ -501,7 +551,13 @@ pub fn editor_widget(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, font:
+         if names.is_empty() {
+@@ -501,7 +590,13 @@ pub fn editor_widget(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, font:
      let refs = formula_refs(&ed.text);
      let t = Tokens::get(ui.ctx());
      let on_sheet = id == egui::Id::unique("gridcraft.cell_editor");
@@ -520,16 +589,24 @@ index a222222..34597e3 100644
      let halign = match st.align.h {
          HAlign::General => match v {
 diff --git a/crates/ui-egui/src/grid/selection.rs b/crates/ui-egui/src/grid/selection.rs
-index 99bc3a0..a10568a 100644
+index 99bc3a0..8922960 100644
 --- a/crates/ui-egui/src/grid/selection.rs
 +++ b/crates/ui-egui/src/grid/selection.rs
-@@ -127,13 +127,13 @@ pub(crate) fn paint_selection(input: SelectionPaintInput<'_>) {
+@@ -123,17 +123,19 @@ pub(crate) fn paint_selection(input: SelectionPaintInput<'_>) {
+         }
+     }
+     if cur_here {
+-        for side in outline_bands(outline.expand(0.5), 2.0, p.clip_rect()) {
++        // Keep the two-pixel stroke inside the range, including at a frozen edge.
++        let border = if app.work_system() { outline.shrink(1.0) } else { outline.expand(0.5) };
++        for side in outline_bands(border, 2.0, p.clip_rect()) {
              p.rect_filled(side, 0.0, t.sel_border);
          }
      }
 -    if active_here && sel.ranges.len() > 1 {
+-        p.rect_stroke(active, 0.0, Stroke::new(1.0, t.sel_border), StrokeKind::Inside);
 +    if active_here && (sel.ranges.len() > 1 || (app.work_system() && !sel.is_single_cell())) {
-         p.rect_stroke(active, 0.0, Stroke::new(1.0, t.sel_border), StrokeKind::Inside);
++        p.rect_stroke(active, 0.0, Stroke::new(if app.work_system() { 2.0 } else { 1.0 }, t.sel_border), StrokeKind::Inside);
      }
      // Fill handle (bottom-right of the current area).
 -    if app.editor.is_none() && range_in_pane(RangeRef::cell(sel.current().end), rows, cols) {
@@ -541,7 +618,7 @@ index 99bc3a0..a10568a 100644
      }
      // Fill-handle drag preview.
 diff --git a/crates/ui-egui/src/grid/show.rs b/crates/ui-egui/src/grid/show.rs
-index e1c5227..d21ba9b 100644
+index e1c5227..66121fc 100644
 --- a/crates/ui-egui/src/grid/show.rs
 +++ b/crates/ui-egui/src/grid/show.rs
 @@ -43,7 +43,7 @@ fn kept_cf(app: &mut SheetApp, wb: &Workbook, si: usize) -> CfCache {
@@ -553,6 +630,15 @@ index e1c5227..d21ba9b 100644
      let available = ui.available_rect_before_wrap();
      // A right-to-left sheet has its vertical scrollbar on the left.
      let rtl = app.session.active().and_then(|d| d.wb.active()).is_some_and(|s| s.right_to_left);
+@@ -225,7 +225,7 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
+     // Headers.
+     if sh.show_headings {
+         let headings = table_headings(&geo, sh, sel.active);
+-        paint_headers(&painter, &geo, sh, &sel, &t, &quads, &headings);
++        paint_headers(&painter, &geo, sh, &sel, &t, &quads, &headings, app.work_system());
+         paint_freeze_handles(&painter, &geo, sh, &app.grid.drag, &t);
+     }
+     crate::outline::paint(&painter, &geo, sh, &t);
 @@ -506,8 +506,10 @@ fn vertical_scrollbar(app: &mut SheetApp, ui: &mut egui::Ui, sh: &Sheet, geo: &G
      let travel = track.height() - thumb_h;
      let thumb_top = track.top() + if extent > 0.0 { travel * (scroll / extent).clamp(0.0, 1.0) } else { 0.0 };
@@ -579,6 +665,101 @@ index e1c5227..d21ba9b 100644
      let mut next = scroll;
      if resp.dragged() && travel > 0.0 {
          next += dir * resp.drag_delta().x / travel * extent;
+@@ -597,20 +601,29 @@ pub(crate) fn paint_headers(
+     t: &Tokens,
+     quads: &[PaneQuad],
+     headings: &[TableHeading],
++    embedded: bool,
+ ) {
+-    let font = theme::ui_font(heading_font_size(geo.z));
++    let size = (12.0 * (geo.z / DISPLAY_SCALE)).max(8.5);
++    let font = if embedded { theme::sheet_font(size, false) } else { theme::ui_font(heading_font_size(geo.z)) };
++    let selected_font = if embedded { theme::sheet_font(size, true) } else { font.clone() };
++    let divider = if embedded { t.sheet_heading_divider() } else { t.header_line };
++    let inset = if embedded { 0.0 } else { 3.0 };
++    let edge = if embedded { 1.0 } else { 2.0 };
+     // The headers' own area: inside the outline bands.
+     let r = Rect::from_min_max(pos2(geo.head_left(), geo.head_top()), geo.rect.max);
+     let top = Rect::from_min_max(pos2(geo.cells.left(), r.top()), pos2(r.right(), geo.cells.top()));
+     let left = Rect::from_min_max(pos2(r.left(), geo.cells.top()), pos2(geo.cells.left(), r.bottom()));
+     p.rect_filled(top, 0.0, t.header_bg);
+     p.rect_filled(left, 0.0, t.header_bg);
+-    let bounds = sel.bounds();
++    // Draw the base rule first. Selected headings replace it on their edge.
++    if embedded {
++        p.rect_filled(Rect::from_min_max(top.left_bottom() - vec2(0., 1.), top.max), 0., divider);
++        p.rect_filled(Rect::from_min_max(left.right_top() - vec2(1., 0.), left.max), 0., divider);
++    }
+     let col_sel = |c: u32| sel.ranges.iter().any(|x| c >= x.start.col && c <= x.end.col);
+     let row_sel = |rr: u32| sel.ranges.iter().any(|x| rr >= x.start.row && rr <= x.end.row);
+     let full_col = |c: u32| sel.ranges.iter().any(|x| x.is_full_cols() && c >= x.start.col && c <= x.end.col);
+     let full_row = |rr: u32| sel.ranges.iter().any(|x| x.is_full_rows() && rr >= x.start.row && rr <= x.end.row);
+-    let _ = bounds;
+     // Hidden columns and rows leave a double divider where they sit, as in Excel.
+     let hidden_mark = Stroke::new(1.0, t.header_text.gamma_multiply(0.6));
+     let mut done_cols = std::collections::HashSet::new();
+@@ -628,18 +641,20 @@ pub(crate) fn paint_headers(
+                 }
+                 let x = geo.x(sh, c);
+                 let cr = Rect::from_min_size(pos2(x, top.top()), vec2(w, top.height()));
+-                if col_sel(c) {
++                let selected = col_sel(c);
++                let font = if selected { &selected_font } else { &font };
++                if selected {
+                     pc.rect_filled(cr, 0.0, if full_col(c) { t.header_all_bg } else { t.header_sel_bg });
+-                    pc.line_segment([pos2(cr.left(), cr.bottom() - 1.0), pos2(cr.right(), cr.bottom() - 1.0)], Stroke::new(2.0, t.accent));
++                    pc.rect_filled(Rect::from_min_max(cr.left_bottom() - vec2(0., edge), cr.max), 0., t.accent);
+                 }
+-                pc.line_segment([pos2(cr.right() - 0.5, cr.top() + 3.0), pos2(cr.right() - 0.5, cr.bottom())], Stroke::new(1.0, t.header_line));
++                pc.line_segment([pos2(cr.right() - 0.5, cr.top() + inset), pos2(cr.right() - 0.5, cr.bottom())], Stroke::new(1.0, divider));
+                 let (before, after) = hidden_around(c, |i| sh.col_width(i));
+                 for x in [before.then_some(cr.left()), after.then_some(cr.right())].into_iter().flatten() {
+                     for dx in [-1.5, 1.5] {
+                         pc.line_segment([pos2(x + dx, cr.top() + 3.0), pos2(x + dx, cr.bottom())], hidden_mark);
+                     }
+                 }
+-                let color = if col_sel(c) { t.header_sel_text } else { t.header_text };
++                let color = if selected { t.header_sel_text } else { t.header_text };
+                 match headings.iter().find(|h| h.col == c) {
+                     Some(h) => {
+                         // The name is cut off at the button, as a cell's text is at its neighbour.
+@@ -669,18 +684,20 @@ pub(crate) fn paint_headers(
+                 }
+                 let y = geo.y(sh, rr);
+                 let cr = Rect::from_min_size(pos2(left.left(), y), vec2(left.width(), h));
+-                if row_sel(rr) {
++                let selected = row_sel(rr);
++                let font = if selected { &selected_font } else { &font };
++                if selected {
+                     pr.rect_filled(cr, 0.0, if full_row(rr) { t.header_all_bg } else { t.header_sel_bg });
+-                    pr.line_segment([pos2(cr.right() - 1.0, cr.top()), pos2(cr.right() - 1.0, cr.bottom())], Stroke::new(2.0, t.accent));
++                    pr.rect_filled(Rect::from_min_max(cr.right_top() - vec2(edge, 0.), cr.max), 0., t.accent);
+                 }
+-                pr.line_segment([pos2(cr.left() + 3.0, cr.bottom() - 0.5), pos2(cr.right(), cr.bottom() - 0.5)], Stroke::new(1.0, t.header_line));
++                pr.line_segment([pos2(cr.left() + inset, cr.bottom() - 0.5), pos2(cr.right(), cr.bottom() - 0.5)], Stroke::new(1.0, divider));
+                 let (before, after) = hidden_around(rr, |i| sh.row_height(i));
+                 for y in [before.then_some(cr.top()), after.then_some(cr.bottom())].into_iter().flatten() {
+                     for dy in [-1.5, 1.5] {
+                         pr.line_segment([pos2(cr.left() + 3.0, y + dy), pos2(cr.right(), y + dy)], hidden_mark);
+                     }
+                 }
+-                let color = if row_sel(rr) { t.header_sel_text } else { t.header_text };
++                let color = if selected { t.header_sel_text } else { t.header_text };
+                 pr.text(cr.center(), Align2::CENTER_CENTER, (rr as u64 + 1).to_string(), font.clone(), color);
+             }
+         }
+@@ -694,8 +711,9 @@ pub(crate) fn paint_headers(
+         pos2(corner.left() + 7.0, corner.bottom() - 3.0),
+     ];
+     p.add(egui::Shape::convex_polygon(tri, Color32::from_gray(190), Stroke::NONE));
+-    p.line_segment([pos2(r.left(), geo.cells.top() - 0.5), pos2(r.right(), geo.cells.top() - 0.5)], Stroke::new(1.0, t.header_line));
+-    p.line_segment([pos2(geo.cells.left() - 0.5, r.top()), pos2(geo.cells.left() - 0.5, r.bottom())], Stroke::new(1.0, t.header_line));
++    let end = if embedded { corner.max } else { r.max };
++    p.line_segment([pos2(r.left(), geo.cells.top() - 0.5), pos2(end.x, geo.cells.top() - 0.5)], Stroke::new(1.0, divider));
++    p.line_segment([pos2(geo.cells.left() - 0.5, r.top()), pos2(geo.cells.left() - 0.5, end.y)], Stroke::new(1.0, divider));
+ }
+ 
+ /// Whether the line before / after visible line `i` is hidden (zero size), so its header edges
 diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
 index cee822b..da521b7 100644
 --- a/crates/ui-egui/src/lib.rs
@@ -712,7 +893,7 @@ index f254665..21b7291 100644
      control_keytip(app, ui, &__k, "checkForUpdates");
      if __k.clicked() {
 diff --git a/crates/ui-egui/src/ribbon/home.rs b/crates/ui-egui/src/ribbon/home.rs
-index c9c8a49..8651c01 100644
+index c9c8a49..4a2ddfe 100644
 --- a/crates/ui-egui/src/ribbon/home.rs
 +++ b/crates/ui-egui/src/ribbon/home.rs
 @@ -163,39 +163,7 @@ pub(super) fn home(app: &mut SheetApp, ui: &mut Ui) {
@@ -795,7 +976,7 @@ index c9c8a49..8651c01 100644
          ui.horizontal(|ui| {
              let (c, ca) = split_button(ui, Icon::Currency, None, "Accounting Number Format");
              control_keytip(app, ui, &ca, "home.accounting");
-@@ -674,13 +630,35 @@ fn size_combo(app: &mut SheetApp, ui: &mut Ui, st: &Style) {
+@@ -674,13 +630,32 @@ fn size_combo(app: &mut SheetApp, ui: &mut Ui, st: &Style) {
      }
  }
  
@@ -808,24 +989,21 @@ index c9c8a49..8651c01 100644
      let sample = app.session.active().and_then(|d| d.wb.active().map(|sh| sh.value(d.selection.active))).unwrap_or_default();
 -    let resp = ui.add_sized([150.0, 24.0], egui::Button::new(egui::RichText::new(lang.tr(&current)).font(theme::ui_font(12.5))));
 +    let resp = if compact {
-+        let t = Tokens::get(ui.ctx());
++        let t = Tokens::workbook(ui.ctx(), app);
 +        let (rect, resp) = ui.allocate_exact_size(vec2(104.0, 28.0), egui::Sense::click());
 +        if resp.hovered() {
-+            ui.painter().rect_filled(rect, 4.0, t.hover);
++            ui.painter().rect_filled(rect, 8.0, t.hover);
 +        }
-+        ui.painter().with_clip_rect(rect.shrink2(vec2(6.0, 0.0))).text(
++        let label = egui::Rect::from_min_max(rect.min, rect.max - vec2(26.0, 0.0));
++        ui.painter().with_clip_rect(label).text(
 +            rect.left_center() + vec2(8.0, 0.0),
 +            egui::Align2::LEFT_CENTER,
 +            lang.tr(&current),
-+            theme::ui_font(14.0),
++            theme::sheet_font(14.0, false),
 +            t.text,
 +        );
-+        crate::icons::paint(
-+            ui.painter(),
-+            egui::Rect::from_center_size(rect.right_center() - vec2(10.0, 0.0), vec2(14.0, 14.0)),
-+            Icon::Chevron,
-+            t.text_dim,
-+        );
++        crate::work_system::controls::Glyph::Chevron.paint(ui.painter(), rect.right_center() - vec2(14.0, 0.0), t.text_dim);
++        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, lang.tr("Number Format")));
 +        resp.on_hover_text(lang.tr("Number Format"))
 +    } else {
 +        ui.add_sized([150.0, 24.0], egui::Button::new(egui::RichText::new(lang.tr(&current)).font(theme::ui_font(12.5))))
@@ -833,7 +1011,7 @@ index c9c8a49..8651c01 100644
      control_keytip(app, ui, &resp, "home.numberFormat");
      let forced = invoke(app, "home.numberFormat");
      let names = ["General", "Number", "Currency", "Accounting", "Short Date", "Long Date", "Time", "Percentage", "Fraction", "Scientific", "Text"];
-@@ -693,7 +671,7 @@ fn number_combo(app: &mut SheetApp, ui: &mut Ui, st: &Style) {
+@@ -693,7 +668,7 @@ fn number_combo(app: &mut SheetApp, ui: &mut Ui, st: &Style) {
          })
          .chain(std::iter::once(("__more", format!("{:>12}", lang.tr("More Number Formats…")))))
          .collect();
@@ -842,7 +1020,7 @@ index c9c8a49..8651c01 100644
          match value.as_str() {
              "__more" => app.open_dialog("formatCells", json!({"tab": "Number"})),
              n => act(app, "home.numberFormat", json!({"format": n})),
-@@ -701,7 +679,7 @@ fn number_combo(app: &mut SheetApp, ui: &mut Ui, st: &Style) {
+@@ -701,7 +676,7 @@ fn number_combo(app: &mut SheetApp, ui: &mut Ui, st: &Style) {
      }
  }
  
@@ -851,7 +1029,7 @@ index c9c8a49..8651c01 100644
      let lang = app.ui.language;
      ui.menu_button("Highlight Cells Rules", |ui| {
          for (label, op) in [("Greater Than…", "greater"), ("Less Than…", "less"), ("Between…", "between"), ("Equal To…", "equal")] {
-@@ -863,3 +841,59 @@ mod cf_menu_tests {
+@@ -863,3 +838,59 @@ mod cf_menu_tests {
          assert!(h.query_all_by_label(more).next().is_some(), "More Rules… stays English");
      }
  }
@@ -996,10 +1174,18 @@ index 20b8da8..5b8d4a8 100644
      pub inbox: Option<Inbox>,
      /// Web: hand PDF bytes to the browser's print flow directly (no download,
 diff --git a/crates/ui-egui/src/tabs.rs b/crates/ui-egui/src/tabs.rs
-index 2c2572b..cbef256 100644
+index 2c2572b..4c540b8 100644
 --- a/crates/ui-egui/src/tabs.rs
 +++ b/crates/ui-egui/src/tabs.rs
-@@ -115,9 +115,73 @@ fn tab_split_handle(app: &mut SheetApp, ui: &mut Ui, split: Rect, bar: (f32, f32
+@@ -9,6 +9,7 @@ use serde_json::json;
+ use crate::SheetApp;
+ use crate::icons::{self, Icon};
+ use crate::theme::{self, Tokens};
++use crate::work_system::controls::{self, Glyph};
+ 
+ /// The rename field asks for focus only while it has not got it yet. Asking again on the frame it lost focus (Enter or a click elsewhere)
+ /// would keep the field focused after it is closed, so the keyboard stayed stuck in the sheet name.
+@@ -115,9 +116,77 @@ fn tab_split_handle(app: &mut SheetApp, ui: &mut Ui, split: Rect, bar: (f32, f32
      }
  }
  
@@ -1009,10 +1195,14 @@ index 2c2572b..cbef256 100644
 +    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
 +        ui.add_space(8.0);
 +        let zoom = app.session.active().and_then(|d| d.wb.active().map(|s| s.zoom)).unwrap_or(100);
-+        let (r, response) = ui.allocate_exact_size(vec2(60.0, 24.0), Sense::click());
-+        let font = theme::ui_font(12.0);
-+        ui.painter().text(r.left_center() + vec2(6.0, 0.0), Align2::LEFT_CENTER, format!("{zoom}%"), font.clone(), t.text_dim);
-+        icons::paint(ui.painter(), Rect::from_center_size(r.right_center() - vec2(8.0, 0.0), vec2(14.0, 14.0)), Icon::Chevron, t.text_dim);
++        let font = theme::sheet_font(12.0, false);
++        let value = ui.painter().layout_no_wrap(format!("{zoom}%"), font.clone(), t.text_dim);
++        let (r, response) = ui.allocate_exact_size(vec2(value.size().x + 30.0, 24.0), Sense::click());
++        if response.hovered() {
++            ui.painter().rect_filled(r, 6.0, t.hover);
++        }
++        ui.painter().galley(r.left_center() + vec2(8., -value.size().y / 2.), value, t.text_dim);
++        Glyph::Chevron.paint(ui.painter(), r.right_center() - vec2(12.0, 0.0), t.text_dim);
 +        if response.on_hover_text(app.ui.language.tr("Zoom")).clicked() {
 +            app.open_dialog("zoom", json!({}));
 +        }
@@ -1035,7 +1225,7 @@ index 2c2572b..cbef256 100644
 +                shown.push((label, value.to_owned()));
 +            }
 +            if !shown.is_empty() {
-+                let (sep, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
++                let (sep, _) = ui.allocate_exact_size(vec2(17.0, 16.0), Sense::hover());
 +                ui.painter().rect_filled(Rect::from_center_size(sep.center(), vec2(1.0, 16.0)), 0.0, t.header_line);
 +            }
 +            for (text, value) in shown.into_iter().rev() {
@@ -1059,8 +1249,8 @@ index 2c2572b..cbef256 100644
 +/// visible strip. Only follow that child in X. Keep the indicator and the hit
 +/// target inside the same fixed row as the new-sheet and zoom controls.
 +fn host_tab_bounds(strip: Rect, x: f32, width: f32) -> (Rect, Rect) {
-+    let tab = Rect::from_center_size(pos2(x, strip.center().y - 1.0), vec2(width, 26.0));
-+    let line = Rect::from_center_size(pos2(x, strip.bottom() - 4.0), vec2((width - 18.0).max(2.0), 2.0));
++    let tab = Rect::from_center_size(pos2(x, strip.bottom() - 15.0), vec2(width, 24.0));
++    let line = Rect::from_center_size(pos2(x, strip.bottom() - 1.0), vec2((width - 16.0).max(2.0), 2.0));
 +    (tab, line)
 +}
 +
@@ -1074,13 +1264,22 @@ index 2c2572b..cbef256 100644
      // Only the controls drawn this frame have a rectangle: a hidden one keeps no stale geometry.
      app.grid.hscroll = None;
      app.grid.tab_split = None;
-@@ -129,11 +193,13 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
+@@ -127,13 +196,20 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
+     if !view.show_sheet_tabs && !view.show_horizontal_scroll {
+         return;
      }
-     egui::Panel::bottom("sheet_tabs").exact_size(32.0).frame(egui::Frame::NONE.fill(t.tab_bar)).show(ui, |ui| {
+-    egui::Panel::bottom("sheet_tabs").exact_size(32.0).frame(egui::Frame::NONE.fill(t.tab_bar)).show(ui, |ui| {
++    let panel = egui::Panel::bottom("sheet_tabs").show_separator_line(!embedded).exact_size(32.0);
++    panel.frame(egui::Frame::NONE.fill(t.tab_bar)).show(ui, |ui| {
          let rect = ui.max_rect();
+-        ui.painter().line_segment([rect.left_top(), rect.right_top()], Stroke::new(1.0, t.ribbon_border));
 +        let strip = rect.intersect(ui.ctx().content_rect());
 +        let strip_painter = ui.painter_at(strip);
-         ui.painter().line_segment([rect.left_top(), rect.right_top()], Stroke::new(1.0, t.ribbon_border));
++        if embedded {
++            ui.painter().rect_filled(Rect::from_min_max(rect.min, rect.right_top() + vec2(0., 1.)), 0., t.ribbon_border);
++        } else {
++            ui.painter().line_segment([rect.left_top(), rect.right_top()], Stroke::new(1.0, t.ribbon_border));
++        }
          ui.horizontal_centered(|ui| {
              ui.spacing_mut().item_spacing.x = 0.0;
              ui.add_space(8.0);
@@ -1089,7 +1288,7 @@ index 2c2572b..cbef256 100644
                  if crate::widgets::icon_button(ui, Icon::Left, t.text_dim, app.ui.language.tr("Previous sheet"), vec2(24.0, 24.0)).clicked() {
                      // Ctrl-click jumps to the first visible sheet, like Excel's tab scroll buttons.
                      let edge =
-@@ -190,6 +256,24 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
+@@ -190,6 +266,24 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
              // After the handle at the scrollbar's left edge is dragged, the tabs and New sheet
              // take the share it was dragged to.
              let tabs_width = match share {
@@ -1104,8 +1303,8 @@ index 2c2572b..cbef256 100644
 +                    let limit = (bar_width - reserve).max(48.0);
 +                    let content: f32 = sheets
 +                        .iter()
-+                        .map(|(_, name, _, active)| {
-+                            let font = if *active { theme::ui_bold(12.0) } else { theme::ui_font(12.0) };
++                        .map(|(_, name, _, _)| {
++                            let font = theme::sheet_font(12.0, true);
 +                            ui.painter().layout_no_wrap(name.clone(), font, t.text).size().x + 18.0
 +                        })
 +                        .sum();
@@ -1114,15 +1313,20 @@ index 2c2572b..cbef256 100644
                  // Without the scroll bar the tabs have the whole bar.
                  _ if !view.show_horizontal_scroll => (bar_width - NEW_SHEET_WIDTH).max(0.0),
                  Some(share) => (bar_width * share - NEW_SHEET_WIDTH).max(0.0),
-@@ -232,16 +316,33 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
+@@ -232,16 +326,44 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                              ui.horizontal(|ui| {
                                  ui.spacing_mut().item_spacing.x = 0.0;
                                  for (i, name, color, active) in sheets {
 -                                    let renaming = app.grid.renaming_tab == Some(i);
 -                                    let font = if active { theme::ui_bold(13.0) } else { theme::ui_font(13.0) };
 +                                    let renaming = !locked && app.grid.renaming_tab == Some(i);
-+                                    let size = if embedded { 12.0 } else { 13.0 };
-+                                    let font = if active { theme::ui_bold(size) } else { theme::ui_font(size) };
++                                    let font = if embedded {
++                                        theme::sheet_font(12.0, true)
++                                    } else if active {
++                                        theme::ui_bold(13.0)
++                                    } else {
++                                        theme::ui_font(13.0)
++                                    };
                                      let tw = ui.painter().layout_no_wrap(name.clone(), font.clone(), t.text).size().x;
 -                                    let w = (tw + 32.0).max(72.0);
 -                                    let (r, resp) = ui.allocate_exact_size(vec2(w, 30.0), Sense::click_and_drag());
@@ -1130,12 +1334,18 @@ index 2c2572b..cbef256 100644
 +                                    let sense = if locked { Sense::click() } else { Sense::click_and_drag() };
 +                                    let (r, resp) = if embedded {
 +                                        let (id, slot) = ui.allocate_space(vec2(w, 24.0));
-+                                        let (hit, line) = host_tab_bounds(strip, slot.center().x, w);
-+                                        if active {
-+                                            let clip = Rect::from_x_y_ranges(ui.clip_rect().x_range(), strip.y_range());
-+                                            strip_painter.with_clip_rect(clip).rect_filled(line, 0.0, t.text);
++                                        // The two-point gap belongs to the scrollable slot, not to the button.
++                                        let (hit, line) = host_tab_bounds(strip, slot.center().x - 1.0, w - 2.0);
++                                        let resp = ui.interact(hit, id, sense);
++                                        let clip = Rect::from_x_y_ranges(ui.clip_rect().x_range(), strip.y_range());
++                                        let painter = strip_painter.with_clip_rect(clip);
++                                        if active || resp.hovered() {
++                                            painter.rect_filled(hit, 6.0, t.tab_active);
 +                                        }
-+                                        (hit, ui.interact(hit, id, sense))
++                                        if active {
++                                            painter.rect_filled(line, 0.0, t.sheet_tab_indicator());
++                                        }
++                                        (hit, resp)
 +                                    } else {
 +                                        ui.allocate_exact_size(vec2(w, 30.0), sense)
 +                                    };
@@ -1153,7 +1363,7 @@ index 2c2572b..cbef256 100644
                                          ui.painter().rect_filled(Rect::from_min_max(pos2(r.left(), r.top() - 2.0), r.max), 4.0, t.tab_active);
                                          ui.painter().rect_stroke(
                                              Rect::from_min_max(pos2(r.left(), r.top() - 2.0), r.max),
-@@ -252,10 +353,10 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
+@@ -252,10 +374,10 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                                      } else if resp.hovered() {
                                          ui.painter().rect_filled(r, 4.0, t.hover);
                                      }
@@ -1166,13 +1376,13 @@ index 2c2572b..cbef256 100644
                                          let band = Rect::from_center_size(pos2(r.center().x, r.bottom() - 3.0), vec2(tw.min(48.0), 2.5));
                                          ui.painter().rect_filled(band, 1.0, t.accent);
                                      }
-@@ -276,13 +377,23 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
+@@ -276,13 +398,23 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                                              app.grid.renaming_tab = None;
                                          }
                                      } else {
 -                                        ui.painter().text(r.center(), Align2::CENTER_CENTER, &name, font, if active { t.accent } else { t.text });
 +                                        let fg = if embedded {
-+                                            if active || resp.hovered() { t.text } else { t.text_dim }
++                                            if active { t.text } else { t.text_dim }
 +                                        } else if active {
 +                                            t.accent
 +                                        } else {
@@ -1191,7 +1401,7 @@ index 2c2572b..cbef256 100644
                                      if resp.double_clicked() {
                                          app.grid.renaming_tab = Some(i);
                                          app.grid.rename_text = name.clone();
-@@ -345,7 +456,7 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
+@@ -345,7 +477,7 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                                          {
                                              app.open_dialog("protectSheet", json!({}));
                                          }
@@ -1200,27 +1410,34 @@ index 2c2572b..cbef256 100644
                                              ui.close();
                                          }
                                      });
-@@ -353,11 +464,17 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
+@@ -353,10 +485,23 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                              });
                          });
                  });
 -                ui.add_space(6.0);
 -                if crate::widgets::icon_button(ui, Icon::Plus, t.text_dim, app.ui.language.tr("New sheet (⇧F11)"), vec2(26.0, 26.0)).clicked() {
-+                ui.add_space(if compact { 2.0 } else { 6.0 });
-+                if !locked
-+                    && crate::widgets::icon_button(ui, Icon::Plus, t.text_dim, app.ui.language.tr("New sheet (⇧F11)"), vec2(24.0, 24.0)).clicked()
-+                {
-                     app.run_or_alert("home.insertSheet", json!({}));
+-                    app.run_or_alert("home.insertSheet", json!({}));
++                if !compact {
++                    ui.add_space(6.0);
                  }
-             }
++                if !locked {
++                    let add = if embedded {
++                        controls::button(ui, Glyph::Plus, "New sheet (⇧F11)", &t)
++                    } else {
++                        crate::widgets::icon_button(ui, Icon::Plus, t.text_dim, app.ui.language.tr("New sheet (⇧F11)"), vec2(24.0, 24.0))
++                    };
++                    if add.clicked() {
++                        app.run_or_alert("home.insertSheet", json!({}));
++                    }
++                }
++            }
 +            if compact {
 +                compact_status(app, ui, &t, rect.width(), view.show_horizontal_scroll);
 +                return;
-+            }
+             }
              if !view.show_horizontal_scroll {
                  return;
-             }
-@@ -597,15 +714,27 @@ fn status_bar_menu(app: &mut SheetApp, ui: &mut Ui) {
+@@ -597,15 +742,31 @@ fn status_bar_menu(app: &mut SheetApp, ui: &mut Ui) {
  #[cfg(test)]
  mod tests {
      use super::{
@@ -1244,7 +1461,11 @@ index 2c2572b..cbef256 100644
 +            assert_eq!(tab.center().x, line.center().x);
 +            assert!(tab.top() > strip.top() && tab.bottom() <= strip.bottom());
 +            assert!(line.top() > tab.center().y + 8.0);
-+            assert!(strip.bottom() - line.bottom() >= 3.0);
++            assert_eq!(tab.height(), 24.0);
++            assert_eq!(line.height(), 2.0);
++            assert_eq!(line.left() - tab.left(), 8.0);
++            assert_eq!(line.bottom() - tab.bottom(), 3.0);
++            assert_eq!(line.bottom(), strip.bottom());
 +        }
 +    }
 +
@@ -1252,10 +1473,18 @@ index 2c2572b..cbef256 100644
          let mut session = gridcraft_engine::Session::default();
          session.new_workbook();
 diff --git a/crates/ui-egui/src/theme.rs b/crates/ui-egui/src/theme.rs
-index 1910a8a..c2e1ce2 100644
+index 1910a8a..9184694 100644
 --- a/crates/ui-egui/src/theme.rs
 +++ b/crates/ui-egui/src/theme.rs
-@@ -300,6 +300,36 @@ impl Tokens {
+@@ -41,6 +41,7 @@ pub use font_setup::{
+ use font_setup::{candidates, craft_font_faces, font_definitions_impl, try_load};
+ #[cfg(test)]
+ pub(crate) use font_setup::{drop_unparseable_fonts, font_parses};
++pub(crate) use font_setup::{formula_font, sheet_font};
+ 
+ #[derive(Clone, Copy, Debug, PartialEq)]
+ pub struct Tokens {
+@@ -300,6 +301,46 @@ impl Tokens {
          if ctx.global_style().visuals.dark_mode { Tokens::dark() } else { Tokens::light() }
      }
  
@@ -1268,19 +1497,21 @@ index 1910a8a..c2e1ce2 100644
 +        }
 +        let dark = t.dark;
 +        t.window = pick(dark, rgb(0xffffff), rgb(0x0a0a0a));
-+        t.text = pick(dark, rgb(0x0a0a0a), rgb(0xfafafa));
++        t.text = pick(dark, Color32::BLACK, Color32::WHITE);
 +        t.text_dim = pick(dark, rgb(0x737373), rgb(0xa3a3a3));
 +        t.tab_bar = t.window;
-+        t.header_bg = pick(dark, rgb(0xfafafa), rgb(0x171717));
-+        t.header_line = pick(dark, rgb(0xf2f2f2), rgb(0x191919));
++        t.tab_active = pick(dark, rgb(0xf5f5f5), rgb(0x171717));
++        t.hover = t.tab_active;
++        t.header_bg = pick(dark, rgb(0xfafafa), rgb(0x0a0a0a));
++        t.header_line = pick(dark, rgb(0xf2f2f2), rgb(0x161616));
 +        t.ribbon_border = t.header_line;
 +        t.header_text = t.text_dim;
-+        t.header_sel_bg = pick(dark, rgb(0xe5ecff), rgb(0x141e2c));
++        t.header_sel_bg = pick(dark, rgb(0xe5ecfd), rgb(0x141d27));
 +        t.header_all_bg = t.header_sel_bg;
-+        t.header_sel_text = pick(dark, rgb(0x1447ff), rgb(0x55a2ff));
++        t.header_sel_text = pick(dark, rgb(0x1d4ed8), rgb(0x60a5fa));
 +        t.accent = t.header_sel_text;
 +        t.sel_border = t.accent;
-+        t.sel_fill = pick(dark, Color32::from_rgba_unmultiplied(35, 96, 255, 31), Color32::from_rgba_unmultiplied(84, 160, 255, 34));
++        t.sel_fill = pick(dark, Color32::from_rgba_unmultiplied(37, 99, 235, 31), Color32::from_rgba_unmultiplied(96, 165, 250, 31));
 +        if app.session.active().and_then(|d| d.wb.active()).is_none_or(|s| s.view == gridcraft_engine::model::SheetViewMode::Normal) {
 +            t.gridline = t.header_line;
 +            t.grid_bg = t.window;
@@ -1289,18 +1520,94 @@ index 1910a8a..c2e1ce2 100644
 +        t
 +    }
 +
++    pub(crate) fn sheet_tab_indicator(&self) -> Color32 {
++        pick(self.dark, rgb(0x171717), rgb(0xe5e5e5))
++    }
++
++    pub(crate) fn sheet_heading_divider(&self) -> Color32 {
++        pick(self.dark, rgb(0xededed), rgb(0x161616))
++    }
++
      /// The ring around a focused control on a popup or menu surface. The sheet's own focus colour
      /// is too dim on the dark popup (2.5:1), so this follows the theme's accent instead.
      pub fn popup_focus_ring(&self) -> Color32 {
+diff --git a/crates/ui-egui/src/theme/font_setup.rs b/crates/ui-egui/src/theme/font_setup.rs
+index 72f5058..c717479 100644
+--- a/crates/ui-egui/src/theme/font_setup.rs
++++ b/crates/ui-egui/src/theme/font_setup.rs
+@@ -62,6 +62,40 @@ pub const MATH_ITALIC: &str = "math-italic";
+ 
+ pub const MATH_BOLD: &str = "math-bold";
+ 
++// The host's controls have their own families. Never register them as workbook
++// fonts or change how document content, print output or standalone UI resolves.
++const SHEET_REGULAR: &str = "ws-sheet-regular";
++const SHEET_MEDIUM: &str = "ws-sheet-medium";
++const SHEET_MONO: &str = "ws-sheet-mono";
++
++pub(crate) fn sheet_font(size: f32, medium: bool) -> FontId {
++    let role = if medium { SHEET_MEDIUM } else { SHEET_REGULAR };
++    FontId::new(size, FontFamily::Name(role.into()))
++}
++
++pub(crate) fn formula_font() -> FontId {
++    FontId::new(14.0, FontFamily::Name(SHEET_MONO.into()))
++}
++
++fn bind_sheet_faces(fonts: &mut FontDefinitions) {
++    for (name, fallback) in [(SHEET_REGULAR, UI), (SHEET_MEDIUM, UI_BOLD), (SHEET_MONO, MONO)] {
++        let chain = fonts.families[&FontFamily::Name(fallback.into())].clone();
++        #[cfg(ws_sheet_fonts)]
++        let chain = {
++            let mut chain = chain;
++            let bytes: &[u8] = match name {
++                SHEET_REGULAR => include_bytes!(concat!(env!("WS_SHEET_FONT_DIR"), "Geist-Regular.ttf")),
++                SHEET_MEDIUM => include_bytes!(concat!(env!("WS_SHEET_FONT_DIR"), "Geist-Medium.ttf")),
++                _ => include_bytes!(concat!(env!("WS_SHEET_FONT_DIR"), "GeistMono-Regular.ttf")),
++            };
++            fonts.font_data.insert(name.to_owned(), Arc::new(FontData::from_static(bytes)));
++            chain.insert(0, name.to_owned());
++            chain
++        };
++        fonts.families.insert(FontFamily::Name(name.into()), chain);
++    }
++}
++
+ pub fn ui_font(size: f32) -> FontId {
+     FontId::new(size, FontFamily::Name(UI.into()))
+ }
+@@ -541,6 +575,7 @@ pub(super) fn font_definitions_impl(
+     // symbols the host image lacks (Japanese, Korean, Thai, Arabic, Georgian and the UI symbols).
+     // Chinese comes from the native-only OFL LXGW face when embedded; a system Han face still
+     // leads, and the barred Noto CJK collection never enters.
++    bind_sheet_faces(&mut fonts);
+     append_craft_faces(&mut fonts);
+     drop_unparseable_fonts(&mut fonts);
+     // Only families egui still has data for count as bound (a dropped face can empty a chain).
+diff --git a/crates/ui-egui/src/widgets.rs b/crates/ui-egui/src/widgets.rs
+index cc0d5e6..cc723e3 100644
+--- a/crates/ui-egui/src/widgets.rs
++++ b/crates/ui-egui/src/widgets.rs
+@@ -44,7 +44,7 @@ pub fn tooltip_shortcut(tip: &str, mac: bool) -> Option<&'static str> {
+ 
+ /// A ribbon tooltip: the translated command name, then its shortcut for this platform, as Excel
+ /// shows them ("Bold (Ctrl+B)" on Windows, "Bold (⌘B)" on macOS).
+-fn tip_text(ui: &Ui, tip: &str) -> String {
++pub(crate) fn tip_text(ui: &Ui, tip: &str) -> String {
+     // A name shared with a two-line ribbon label (Czech "Automatický\nsoučet") reads as one line.
+     let name = tr(ui, tip).replace('\n', " ");
+     let text = match tooltip_shortcut(tip, ui.ctx().os() == egui::os::OperatingSystem::Mac) {
 diff --git a/crates/ui-egui/src/work_system.rs b/crates/ui-egui/src/work_system.rs
 new file mode 100644
-index 0000000..74ee9df
+index 0000000..ff4eda4
 --- /dev/null
 +++ b/crates/ui-egui/src/work_system.rs
-@@ -0,0 +1,102 @@
+@@ -0,0 +1,104 @@
 +//! File-header actions are scoped to the workbook shown by the embedding page.
 +//! Only fixed menu operations are accepted. All parameters come from the live
 +//! selection, never from a filename or from the header.
++pub(crate) mod controls;
++
 +use gridcraft_engine::core::{MAX_COLS, MAX_ROWS, RangeRef};
 +use serde_json::{Value as Json, json};
 +
@@ -1399,4 +1706,122 @@ index 0000000..74ee9df
 +        assert!(insert_at(RangeRef::all(), "column-right").is_err());
 +        assert!(insert_at(RangeRef::all(), "row-below").is_err());
 +    }
++}
+diff --git a/crates/ui-egui/src/work_system/controls.rs b/crates/ui-egui/src/work_system/controls.rs
+new file mode 100644
+index 0000000..9f5e8f0
+--- /dev/null
++++ b/crates/ui-egui/src/work_system/controls.rs
+@@ -0,0 +1,112 @@
++//! Work System controls. Lucide paths (see licenses/Lucide.txt in Sheet)
++//! use a 24-unit view box and a 1.75-unit stroke at every display scale.
++use egui::{Color32, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
++
++use crate::theme::Tokens;
++
++const UNIT: f32 = 16.0 / 24.0;
++
++#[derive(Clone, Copy)]
++pub(crate) enum Glyph {
++    Function,
++    Decrease,
++    Increase,
++    Sum,
++    Chevron,
++    Plus,
++}
++
++impl Glyph {
++    pub(crate) fn paint(self, p: &Painter, center: Pos2, color: Color32) {
++        let point = |x: f32, y: f32| center + vec2(x - 12.0, y - 12.0) * UNIT;
++        let stroke = Stroke::new(1.75 * UNIT, color);
++        let polyline = |coords: &[(f32, f32)]| {
++            let points = coords.iter().map(|&(x, y)| point(x, y)).collect::<Vec<_>>();
++            p.circle_filled(points[0], stroke.width / 2.0, color);
++            p.circle_filled(points[points.len() - 1], stroke.width / 2.0, color);
++            p.add(Shape::line(points, stroke));
++        };
++        match self {
++            Self::Chevron => polyline(&[(6., 9.), (12., 15.), (18., 9.)]),
++            Self::Plus => {
++                polyline(&[(5., 12.), (19., 12.)]);
++                polyline(&[(12., 5.), (12., 19.)]);
++            }
++            Self::Function => {
++                p.rect_stroke(Rect::from_min_max(point(3., 3.), point(21., 21.)), 2.0, stroke, StrokeKind::Middle);
++                for curve in [
++                    [point(9., 17.), point(11., 17.), point(11.8, 16.), point(11.8, 14.2)],
++                    [point(11.8, 10.), point(11.8, 8.), point(12.8, 6.7), point(15., 7.)],
++                ] {
++                    p.add(egui::epaint::CubicBezierShape::from_points_stroke(curve, false, Color32::TRANSPARENT, stroke));
++                }
++                p.line_segment([point(11.8, 14.2), point(11.8, 10.)], stroke);
++                polyline(&[(9., 11.2), (14.7, 11.2)]);
++            }
++            Self::Decrease | Self::Increase => {
++                p.circle_filled(point(3., 11.), stroke.width / 2.0, color);
++                let zero = |x| {
++                    p.rect_stroke(Rect::from_min_max(point(x, 3.), point(x + 5., 11.)), 2.0, stroke, StrokeKind::Middle);
++                };
++                zero(6.);
++                polyline(&[(10., 18.), (20., 18.)]);
++                if matches!(self, Self::Increase) {
++                    zero(15.);
++                    polyline(&[(17., 21.), (20., 18.), (17., 15.)]);
++                } else {
++                    polyline(&[(13., 21.), (10., 18.), (13., 15.)]);
++                }
++            }
++            Self::Sum => polyline(&[
++                (18., 7.),
++                (18., 5.),
++                (17.7, 4.3),
++                (17., 4.),
++                (6.5, 4.),
++                (6., 4.4),
++                (6.1, 4.8),
++                (10.6, 10.8),
++                (11., 12.),
++                (10.6, 13.2),
++                (6.1, 19.2),
++                (6., 19.6),
++                (6.5, 20.),
++                (17., 20.),
++                (17.7, 19.7),
++                (18., 19.),
++                (18., 17.),
++            ]),
++        }
++    }
++}
++
++fn describe(ui: &Ui, response: Response, name: &str) -> Response {
++    let label = crate::widgets::tip_text(ui, name);
++    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
++    response.on_hover_text(label)
++}
++
++pub(crate) fn button(ui: &mut Ui, glyph: Glyph, name: &str, t: &Tokens) -> Response {
++    let small = matches!(glyph, Glyph::Plus);
++    let size = if small { 24.0 } else { 28.0 };
++    let (rect, response) = ui.allocate_exact_size(vec2(size, size), Sense::click());
++    if response.hovered() || response.is_pointer_button_down_on() {
++        ui.painter().rect_filled(rect, if small { 6.0 } else { 8.0 }, t.hover);
++    }
++    glyph.paint(ui.painter(), rect.center(), if small { t.text_dim } else { t.text });
++    describe(ui, response, name)
++}
++
++/// A single visual group retains both quick insertion and the function menu.
++pub(crate) fn auto_sum(ui: &mut Ui, t: &Tokens) -> (Response, Response) {
++    let (id, bounds) = ui.allocate_space(vec2(44.0, 28.0));
++    let (left, right) = bounds.split_left_right_at_x(bounds.center().x);
++    let quick = ui.interact(left, id.with("sum"), Sense::click());
++    let menu = ui.interact(right, id.with("functions"), Sense::click());
++    if quick.hovered() || menu.hovered() {
++        ui.painter().rect_filled(bounds, 8.0, t.hover);
++    }
++    Glyph::Sum.paint(ui.painter(), bounds.center() - vec2(8.0, 0.0), t.text);
++    Glyph::Chevron.paint(ui.painter(), bounds.center() + vec2(8.0, 0.0), t.text_dim);
++    (describe(ui, quick, "AutoSum"), describe(ui, menu, "More functions"))
 +}

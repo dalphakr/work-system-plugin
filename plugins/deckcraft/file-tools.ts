@@ -199,7 +199,8 @@ export async function fileTools(tools: Tools) {
         ...toolbar,
         id: "new-slide",
         label: "New slide",
-        icon: "plus",
+        icon: "squarePlus",
+        separator: true,
         disabled: status.master,
       },
       cmd("slide.new"),
@@ -211,6 +212,7 @@ export async function fileTools(tools: Tools) {
         id: "insert-tools",
         label: "Insert tools…",
         icon: "format",
+        menuIcon: "shapes",
       },
       tab("Insert"),
       true,
@@ -260,12 +262,23 @@ export async function fileTools(tools: Tools) {
       },
     );
     add(
-      { ...slide, id: "layout", label: "Layout", icon: "file" },
+      {
+        ...slide,
+        id: "layout",
+        label: "Layout",
+        icon: "layoutTemplate",
+        menuIcon: "panelsTopLeft",
+      },
       tab("Slide layout"),
       true,
     );
     add(
-      { ...slide, id: "reset-layout", label: "Reset layout", icon: "refresh" },
+      {
+        ...slide,
+        id: "reset-layout",
+        label: "Reset layout",
+        icon: "rotateCcw",
+      },
       cmd("slide.reset"),
       true,
     );
@@ -274,13 +287,13 @@ export async function fileTools(tools: Tools) {
         ...slide,
         id: "duplicate-slide",
         label: "Duplicate slide",
-        icon: "plus",
+        icon: "copyPlus",
       },
       cmd("slide.duplicate"),
       true,
     );
     add(
-      { ...slide, id: "add-section", label: "Add section", icon: "plus" },
+      { ...slide, id: "add-section", label: "Add section", icon: "listPlus" },
       cmd("section.add"),
       true,
     );
@@ -289,13 +302,13 @@ export async function fileTools(tools: Tools) {
         menu: "Slide",
         id: "slide-master",
         label: status.master ? "Close master" : "Slide master",
-        icon: "file",
+        icon: "panelsTopLeft",
       },
       cmd(status.master ? "view.closeMaster" : "view.slideMaster"),
       true,
     );
     add(
-      { menu: "Slide", id: "design", label: "Design", icon: "format" },
+      { menu: "Slide", id: "design", label: "Design", icon: "palette" },
       tab("Design"),
       true,
     );
@@ -316,12 +329,18 @@ export async function fileTools(tools: Tools) {
       true,
     );
     add(
-      { ...show, id: "transitions", label: "Transitions", icon: "play" },
+      {
+        ...show,
+        id: "transitions",
+        label: "Transitions",
+        icon: "galleryHorizontalEnd",
+        menuIcon: "projector",
+      },
       tab("Transitions"),
       true,
     );
     add(
-      { ...show, id: "animations", label: "Animations", icon: "play" },
+      { ...show, id: "animations", label: "Animations", icon: "sparkles" },
       tab("Animations"),
       true,
     );
@@ -330,7 +349,7 @@ export async function fileTools(tools: Tools) {
         ...show,
         id: "show-settings",
         label: "Slide show settings…",
-        icon: "settings",
+        icon: "settings2",
       },
       dialog("setupShow"),
       true,
@@ -349,7 +368,8 @@ export async function fileTools(tools: Tools) {
       {
         ...media,
         id: "insert-media",
-        icon: "image",
+        icon: "imagePlus",
+        menuIcon: "images",
         label: "Insert from project…",
       },
       insert,
@@ -359,7 +379,7 @@ export async function fileTools(tools: Tools) {
       {
         ...media,
         id: "reconnect-media",
-        icon: "link",
+        icon: "link2",
         label: "Reconnect…",
         disabled: !links.length,
       },
@@ -380,17 +400,18 @@ export async function fileTools(tools: Tools) {
         ...review,
         id: "comments",
         label: "Presentation comments",
-        icon: "file",
+        icon: "messagesSquare",
+        menuIcon: "messageSquareText",
       },
       cmd("view.pane", { pane: "comments", toggle: true }),
     );
     add(
-      { ...review, id: "spelling", label: "Spelling", icon: "text" },
+      { ...review, id: "spelling", label: "Spelling", icon: "spellCheck" },
       dialog("spelling"),
       true,
     );
     add(
-      { ...review, id: "language", label: "Language", icon: "text" },
+      { ...review, id: "language", label: "Language", icon: "languages" },
       dialog("language"),
       true,
     );
@@ -404,7 +425,10 @@ export async function fileTools(tools: Tools) {
       cmd("app.replace"),
       true,
     );
-    add({ id: "view", label: "View settings…", icon: "settings" }, tab("View"));
+    add(
+      { id: "view", label: "View settings…", icon: "slidersHorizontal" },
+      tab("View"),
+    );
     add(
       { id: "preferences", label: "Preferences…", icon: "settings" },
       cmd("app.preferences"),

@@ -483,6 +483,15 @@ test("the host header opens native tools, presentation and export presets on the
   assert.equal(get("redo").disabled, false);
   assert.equal(get("reconnect-media").disabled, true);
   assert.equal(get("forget-media").disabled, true);
+  assert.equal(get("new-slide").icon, "squarePlus");
+  assert.equal(get("new-slide").separator, true);
+  assert.equal(get("insert-tools").menuIcon, "shapes");
+  assert.equal(get("insert-tools").icon, "format");
+  assert.equal(get("present").icon, "play");
+  assert.equal(get("layout").menuIcon, "panelsTopLeft");
+  assert.equal(get("transitions").menuIcon, "projector");
+  assert.equal(get("insert-media").menuIcon, "images");
+  assert.equal(get("comments").menuIcon, "messageSquareText");
   assert.equal(get("comments").menu, "Review");
   assert.equal(get("insert-media").menu, "Project media");
   assert.equal(get("export-handouts").group, "export");

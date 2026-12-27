@@ -61,8 +61,358 @@ index 1aec916..336f337 100644
      /// The folder user fonts are stored in, if any ([`FontDb::load_user_fonts`]).
      pub fn user_font_dir(&self) -> Option<PathBuf> {
          self.read_user().dir.clone()
+diff --git a/crates/ui-egui/assets/Geist-Regular.ttf b/crates/ui-egui/assets/Geist-Regular.ttf
+new file mode 100644
+index 0000000000000000000000000000000000000000..b0cc40e4f0c876045b4dbb2767565a50b8ce052f
+GIT binary patch
+literal 32060
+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
+Jh(WaV{{qrS8E60i
+
+literal 0
+HcmV?d00001
+
 diff --git a/crates/ui-egui/src/app.rs b/crates/ui-egui/src/app.rs
-index 498beb9..1655023 100644
+index 498beb9..d578584 100644
 --- a/crates/ui-egui/src/app.rs
 +++ b/crates/ui-egui/src/app.rs
 @@ -24,6 +24,7 @@ mod frame;
@@ -73,6 +423,31 @@ index 498beb9..1655023 100644
  
  #[cfg(test)]
  pub(crate) use commands::works_without_document;
+@@ -40,6 +41,15 @@ static APP_SIZES: std::sync::LazyLock<std::sync::Arc<craft::theme::AppSizes>> =
+     std::sync::Arc::new(craft::theme::AppSizes { all, ..Default::default() })
+ });
+ 
++static WORKSPACE_SIZES: std::sync::LazyLock<std::sync::Arc<craft::theme::AppSizes>> = std::sync::LazyLock::new(|| {
++    let mut sizes = (**APP_SIZES).clone();
++    // The productivity page view uses 1.5 times the section gap for its margins.
++    for (key, value) in [("size.bar.status", 32.0), ("size.bar.options", 40.0), ("space.gap.section", 16.0 / 1.5)] {
++        sizes.all.insert(key.into(), craft::theme::SizeValue::Number(value));
++    }
++    std::sync::Arc::new(sizes)
++});
++
+ impl WordApp {
+     /// Creates the app: adopts the system locale, then initializes the document session, UI state,
+     /// services, printing, canvas, dialogs, previews and font tracking.
+@@ -229,7 +239,7 @@ impl WordApp {
+             .alt_code_pages(AltCodePages::new(ansi, oem))
+             .set(ComponentSet::Productivity);
+         env.motion = self.ui.animations.motion_drawn(self.software_drawing);
+-        env.sizes = std::sync::Arc::clone(&APP_SIZES);
++        env.sizes = if self.embedded() { std::sync::Arc::clone(&WORKSPACE_SIZES) } else { std::sync::Arc::clone(&APP_SIZES) };
+         env
+     }
+ 
 diff --git a/crates/ui-egui/src/app/commands.rs b/crates/ui-egui/src/app/commands.rs
 index b882e80..6843ac8 100644
 --- a/crates/ui-egui/src/app/commands.rs
@@ -130,14 +505,17 @@ index 4359c6d..dee5195 100644
          self.previews.fonts_changed();
          ctx.request_repaint();
 diff --git a/crates/ui-egui/src/app/frame.rs b/crates/ui-egui/src/app/frame.rs
-index 0242d08..479cea3 100644
+index 0242d08..0ccea52 100644
 --- a/crates/ui-egui/src/app/frame.rs
 +++ b/crates/ui-egui/src/app/frame.rs
-@@ -95,13 +95,16 @@ impl WordApp {
+@@ -95,13 +95,19 @@ impl WordApp {
          let dropped = self.ribbon_dropped;
          let key = self.windows.window_key();
          let ribbon_out = std::cell::RefCell::new(None);
 +        let embedded = self.embedded();
++        if embedded {
++            crate::workspace_ui::install(ui.ctx());
++        }
 +        let expanded = !embedded || self.chrome.workspace.expanded || self.session.view.read_mode;
 +        let selection = embedded && !expanded && !self.chrome.workspace.read_only && crate::ribbon::selection_visible(self);
          let shell = AppShell::new(key)
@@ -151,7 +529,7 @@ index 0242d08..479cea3 100644
              .top(Slot::new("screenBar").screen_bar(), WordApp::screen_bar_slot_version, chrome::screen_bar::show)
              // The ribbon is a tab strip over a group row: its slots are as tall as it is and stack it. A slot of the
              // default size is one options bar high and lays its content in one line, which put the groups beside the
-@@ -115,7 +118,7 @@ impl WordApp {
+@@ -115,7 +121,7 @@ impl WordApp {
                      }
                  }
              })
@@ -160,7 +538,7 @@ index 0242d08..479cea3 100644
                  if !stale(app) {
                      let shown = ribbon::show(app, ui);
                      // A measuring run lays out no tabs; when the real run then replays, keep the last real output.
-@@ -126,7 +129,18 @@ impl WordApp {
+@@ -126,7 +132,18 @@ impl WordApp {
              })
              // As tall as the bar: a failure's line under the message puts Install below the first line, and a slot of
              // the default size (one options bar high) clips it, so a press on it reached nothing.
@@ -171,7 +549,7 @@ index 0242d08..479cea3 100644
 +                language_packs::pack_bar,
 +            )
 +            .top(
-+                Slot::new("selection").size(SlotSize::Content).visible(selection),
++                Slot::new("selection").size(SlotSize::OptionsBar).visible(selection),
 +                |_| None,
 +                |ui, _, app| {
 +                    crate::ribbon::selection_tools(ui, app);
@@ -180,7 +558,7 @@ index 0242d08..479cea3 100644
              .status(true, WordApp::status_bar_slot_version, chrome::status_bar::show)
              .body(|ui, _cx, app: &mut WordApp| {
                  if stale(app) {
-@@ -143,6 +157,7 @@ impl WordApp {
+@@ -143,6 +160,7 @@ impl WordApp {
                      if app.session.md_source.is_some() {
                          crate::md_source::show(app, ui);
                      } else {
@@ -188,7 +566,7 @@ index 0242d08..479cea3 100644
                          canvas::show(app, ui);
                      }
                  });
-@@ -163,8 +178,10 @@ impl WordApp {
+@@ -163,8 +181,10 @@ impl WordApp {
          self.ribbon_dropped = out.dropped;
          // Keytips run outside the ribbon slots so legacy sequences and their hint still work when
          // no ribbon shows (Focus, Full Screen View) and anchor under the slim screen bar.
@@ -203,10 +581,10 @@ index 0242d08..479cea3 100644
                  self.chrome.last_ribbon = Some(craft::menu::RibbonOutput {
 diff --git a/crates/ui-egui/src/app/workspace.rs b/crates/ui-egui/src/app/workspace.rs
 new file mode 100644
-index 0000000..e44a1c9
+index 0000000..6ccab3b
 --- /dev/null
 +++ b/crates/ui-egui/src/app/workspace.rs
-@@ -0,0 +1,155 @@
+@@ -0,0 +1,176 @@
 +//! One embedded editor, one project document. Only the fixed actions below enter the
 +//! interactive command path. The page cannot supply a command id, path or arguments.
 +use super::command_board::command_enabled;
@@ -218,6 +596,7 @@ index 0000000..e44a1c9
 +    pub(crate) read_only: bool,
 +    pub(crate) expanded: bool,
 +    pub(crate) auto_fit: bool,
++    pub(crate) host_menu: bool,
 +}
 +
 +impl WordApp {
@@ -248,7 +627,7 @@ index 0000000..e44a1c9
 +        let doc = self.session.document_id();
 +        let action = p.get("action").and_then(Value::as_str).unwrap_or("");
 +        if action == "mount" && p.get("doc").and_then(Value::as_u64) == Some(doc) {
-+            self.chrome.workspace = Workspace { linked: Some(doc), read_only: true, expanded: false, auto_fit: true };
++            self.chrome.workspace = Workspace { linked: Some(doc), read_only: true, expanded: false, auto_fit: true, host_menu: false };
 +            self.ui.backstage = false;
 +            self.chrome.search = false;
 +            self.ui.tab = "Home".into();
@@ -264,6 +643,13 @@ index 0000000..e44a1c9
 +        }
 +        if !self.embedded() || self.chrome.workspace.linked != p.get("doc").and_then(Value::as_u64) {
 +            return Err("The project document changed.".into());
++        }
++        if action == "hostFocus" {
++            self.chrome.workspace.host_menu = p.get("away").and_then(Value::as_bool).unwrap_or(false);
++            if let Some(ctx) = &self.ctx {
++                ctx.request_repaint();
++            }
++            return Ok(json!({}));
 +        }
 +        if action == "access" {
 +            let read_only = p.get("readOnly").and_then(Value::as_bool).unwrap_or(true);
@@ -354,12 +740,25 @@ index 0000000..e44a1c9
 +        }
 +        let paper = self.session.layout().pages.first().map_or(816.0, |page| page.w * (96.0 / 72.0));
 +        let view = &mut self.session.view;
-+        if width < paper + 48.0 {
-+            view.fit = "pageWidth".into();
++        // The reference uses stepped zoom for a Letter page. Preserve the
++        // actual page size and also fit wider paper, including landscape.
++        let target = if width <= 400.0 {
++            0.4_f32
++        } else if width <= 472.0 {
++            0.46
++        } else if width <= 537.0 {
++            0.54
++        } else if width <= 602.0 {
++            0.62
++        } else if width <= 684.0 {
++            0.7
++        } else if width <= 864.0 {
++            0.8
 +        } else {
-+            view.fit.clear();
-+            view.zoom = 1.0;
-+        }
++            1.0
++        };
++        view.fit.clear();
++        view.zoom = target.min((width - 32.0) / paper.max(1.0)).max(0.1);
 +    }
 +}
 diff --git a/crates/ui-egui/src/backstage.rs b/crates/ui-egui/src/backstage.rs
@@ -396,10 +795,61 @@ index c7c491f..031d9b6 100644
          });
      });
 diff --git a/crates/ui-egui/src/canvas.rs b/crates/ui-egui/src/canvas.rs
-index 35d3e1b..f9972de 100644
+index 35d3e1b..f1cb934 100644
 --- a/crates/ui-egui/src/canvas.rs
 +++ b/crates/ui-egui/src/canvas.rs
-@@ -972,7 +972,9 @@ fn show_pages(app: &mut WordApp, ui: &mut Ui, layout: &Arc<DocLayout>, full: Rec
+@@ -870,7 +870,8 @@ fn show_pages(app: &mut WordApp, ui: &mut Ui, layout: &Arc<DocLayout>, full: Rec
+     let dim_body = dims_body(app, layout);
+     let hidden = crate::objects::dragged_off_page(app.canvas.object_gesture.as_ref());
+     let selected = selection_page_rects(app, layout);
+-    let areas = mark_areas(app, layout, &selected);
++    let workspace = app.embedded().then(|| crate::workspace_ui::Palette::new(app.ui_is_dark()));
++    let areas = mark_areas(app, layout, if workspace.is_some() { &[] } else { &selected });
+     let bodies = app.canvas.cached_page_bodies(layout);
+     let show_rulers = app.session.view.ruler
+         && app.session.view.mode == wordcraft_layout::ViewMode::Print
+@@ -900,7 +901,14 @@ fn show_pages(app: &mut WordApp, ui: &mut Ui, layout: &Arc<DocLayout>, full: Rec
+         .filter(|(_, id)| !crate::app::command_board::command_enabled(app, id))
+         .fold(EditSet::NONE, |set, (command, _)| set.with(command));
+     let animations = app.animations_on();
+-    let out = PageView::new(tl!("Document"), &source, &mut state, paper)
++    let pages = PageView::new(tl!("Document"), &source, &mut state, paper);
++    let pages = if let Some(palette) = workspace {
++        use craft::ui::canvas::{PageBorder, PasteboardColor};
++        pages.pasteboard(PasteboardColor::Custom(DataColor::new(palette.muted))).border(PageBorder::None).floating_scrollbars()
++    } else {
++        pages
++    };
++    let out = pages
+         .options(options)
+         // Hide White Space cuts each page to its text area: without the bodies the pages show whole.
+         .bodies(&bodies)
+@@ -916,6 +924,24 @@ fn show_pages(app: &mut WordApp, ui: &mut Ui, layout: &Arc<DocLayout>, full: Rec
+             body_rect = body.rect;
+             body_view = Some(body.view);
+             // Canvas controls take their presses first, then the tool host runs, then the caret shows over them.
++            if let Some(palette) = workspace {
++                for page in body.pages {
++                    let clip = page.rect.intersect(body.view.rect);
++                    if !clip.is_positive() {
++                        continue;
++                    }
++                    let paint = ui.painter_at(clip);
++                    if app.session.view.mode == wordcraft_layout::ViewMode::Print {
++                        paint.rect_stroke(page.rect, 0, egui::Stroke::new(1.0, palette.border), egui::StrokeKind::Inside);
++                    }
++                    for (_, r) in selected.iter().filter(|(n, _)| *n == page.page) {
++                        let bounds = mark_area(page.page, r, MarkKind::Selection).rect;
++                        let screen =
++                            Rect::from_two_pos(page.to_screen(Point::new(bounds.x0, bounds.y0)), page.to_screen(Point::new(bounds.x1, bounds.y1)));
++                        paint.rect_filled(screen, 0, palette.selection);
++                    }
++                }
++            }
+             TextMarks::over(body.pages).areas(&areas).show_at(ui, body.rect);
+             gridlines::show(app, ui, layout, body);
+             hf_boundary::show(app, ui, layout, body);
+@@ -972,7 +998,9 @@ fn show_pages(app: &mut WordApp, ui: &mut Ui, layout: &Arc<DocLayout>, full: Rec
                  };
                  app.canvas.mini_anchor = crate::mini_toolbar::visible_anchor(anchor_rects, body.view.rect, crate::mini_toolbar::starts_rtl(app));
                  // The bar is its own floating layer: shown after the host, it keeps its buttons' presses (S-L410).
@@ -454,10 +904,124 @@ index f630127..99048bb 100644
      }
      app.chrome.search = true;
 diff --git a/crates/ui-egui/src/chrome/status_bar.rs b/crates/ui-egui/src/chrome/status_bar.rs
-index 0d782f8..a625e61 100644
+index 0d782f8..7de732e 100644
 --- a/crates/ui-egui/src/chrome/status_bar.rs
 +++ b/crates/ui-egui/src/chrome/status_bar.rs
-@@ -103,6 +103,18 @@ fn readouts(app: &mut WordApp, ui: &mut Ui) -> (egui::Rect, f32) {
+@@ -30,6 +30,10 @@ pub(crate) fn show(ui: &mut Ui, _cx: &mut BodyCx<'_>, app: &mut WordApp) {
+     if !app.has_document() {
+         return;
+     }
++    if app.embedded() && !app.session.view.read_mode {
++        workspace_status(ui, app);
++        return;
++    }
+     // The controls give way in a narrow window (#5886): the step that fits the room the page left them in the last
+     // pass.
+     let step = app.chrome.status_fit.step();
+@@ -61,6 +65,102 @@ pub(crate) fn show(ui: &mut Ui, _cx: &mut BodyCx<'_>, app: &mut WordApp) {
+     }
+ }
+ 
++/// Draw the linked file readouts on the real status surface. Keep the
++/// application's command targets, context menus and temporary-document controls.
++fn workspace_status(ui: &mut Ui, app: &mut WordApp) {
++    use crate::workspace_ui::{Icon, Palette, face, font, icon};
++    use craft::ui::primitives::PaintSlot;
++    use egui::{Align2, Rect, pos2, vec2};
++    let bar = ui.max_rect();
++    let palette = Palette::new(app.ui_is_dark());
++    palette.bar(ui, bar, false);
++    let y = bar.center().y;
++    let ink = palette.secondary;
++    let width = |ui: &Ui, text: &str| ui.painter().layout_no_wrap(text.to_owned(), font(ui, 12.0, text), ink).size().x.ceil();
++    let button = |ui: &mut Ui, rect: Rect, label: &str, tip: &str, cmd: Option<CommandRef>| {
++        let slot = PaintSlot::reserve(ui.painter());
++        let button = if let Some(command) = cmd { Button::command(command).label(label.to_owned()) } else { Button::new(label.to_owned()) };
++        let out = button.variant(Variant::GHOST).tooltip(TooltipSpec::new(tip.to_owned())).show_at(ui, rect);
++        face(ui, slot, &out.response, false);
++        palette.button(ui, &out.response, false, 6);
++        let mut clip = rect;
++        clip.max.x -= if tip == "Zoom" { 22.0 } else { 4.0 };
++        ui.painter_at(clip).text(pos2(rect.left() + 8.0, y), Align2::LEFT_CENTER, label, font(ui, 12.0, label), ink);
++        out
++    };
++    let fit = app.session.view.fit == "pageWidth" || (app.chrome.workspace.auto_fit && app.session.view.zoom < 1.0);
++    let zoom = if fit { tl!("Fit width").to_string() } else { format!("{:.0}%", app.canvas.zoom() * 100.0) };
++    let zw = width(ui, &zoom) + 30.0;
++    let zr = Rect::from_min_size(pos2(bar.right() - 8.0 - zw, y - 12.0), vec2(zw, 24.0));
++    button(ui, zr, &zoom, "Zoom", Some(CommandRef::with_params("ui.dialog", json!({"name":"zoom"}))));
++    icon(ui, pos2(zr.right() - 12.0, y), Icon::Chevron, ink);
++    let mut x = bar.left() + 8.0;
++    let mut readout = |ui: &mut Ui, label: &str, tip: &str, cmd: Option<CommandRef>| {
++        let w = (width(ui, label) + 16.0).min((zr.left() - x).max(0.0));
++        if w < 16.0 {
++            return None;
++        }
++        let rect = Rect::from_min_size(pos2(x, y - 12.0), vec2(w, 24.0));
++        x += w;
++        Some(button(ui, rect, label, tip, cmd))
++    };
++    let (page, total) = page_in_view(app);
++    let label = crate::i18n::fmt(tl!("Page {page} of {pages}"), &[("page", &page.to_string()), ("pages", &total.to_string())]);
++    readout(ui, &label, "Go To", Some(CommandRef::new("edit.goto")));
++    if let Some(linked) = app.chrome.workspace.linked
++        && linked != app.session.document_id()
++    {
++        if !app.chrome.workspace.expanded {
++            readout(ui, "Editing tools", "Editing tools", Some(CommandRef::new("ui.collapseRibbon")));
++        }
++        readout(ui, "Back to document", &app.title_stem(), Some(CommandRef::with_params("view.switchWindows", json!({"id":linked}))));
++    }
++    let unit = app.ui.status_count;
++    let count = status_count_text(unit, app.cached_status_count(unit), None);
++    if let Some(out) = readout(ui, &count, "Word count", None) {
++        count_actions(ui, app, out, unit);
++    }
++    let lang = crate::ribbon::caret_language(app);
++    let missing = crate::ribbon::caret_missing_dictionary(app);
++    let unreadable = crate::ribbon::caret_unreadable_dictionary(app);
++    let warning = dictionary_problem(&lang, &unreadable, missing);
++    let mut short = lang.replace("(United States)", "(US)").replace("(United Kingdom)", "(UK)");
++    if unreadable.is_some() {
++        short.push_str(" (dictionary unreadable)");
++    } else if missing.is_some() {
++        short.push_str(" (no dictionary)");
++    }
++    if let Some(out) = readout(ui, &short, warning.as_deref().unwrap_or(&lang), None) {
++        language_actions(ui, app, out);
++    }
++    if zr.left() > x {
++        let remainder = Rect::from_min_max(pos2(x, bar.top()), pos2(zr.left(), bar.bottom()));
++        let mut extra = ui.new_child(egui::UiBuilder::new().max_rect(remainder).layout(egui::Layout::left_to_right(egui::Align::Center)));
++        extra.set_clip_rect(remainder.intersect(ui.clip_rect()));
++        if app.session.sel.focus.story != StoryRef::Body && !crate::canvas::in_text_box(app) {
++            let part = match crate::canvas::part_kind(app, app.session.sel.focus.story) {
++                Some(PartKind::Footnote) => tl!("Editing footnote"),
++                Some(PartKind::Endnote) => tl!("Editing endnote"),
++                _ => tl!("Editing header/footer"),
++            };
++            Text::new(part.to_string()).show(&mut extra);
++        }
++        if app.session.doc.settings.track_changes {
++            Text::new(tl!("Track Changes: On").to_string()).show(&mut extra);
++        }
++        missing_fonts(app, &mut extra);
++        if app.session.prefs.overtype
++            && item(&mut extra, tl!("Overtype").to_string(), Some(tl!("Click to switch back to inserting").to_string())).clicked()
++        {
++            let _ = app.run("text.overtype", json!({"value":false}));
++        }
++        if let Some(msg) = status_bar_message(app) {
++            let text = msg.text.clone();
++            msg.tooltip(text).show(&mut extra);
++        }
++    }
++}
++
+ /// The room the status bar keeps beside the page and the controls: its pads at both ends and the gaps before and
+ /// after its end region.
+ const STATUS_FIT_GAP: f32 = 32.0;
+@@ -103,6 +203,18 @@ fn readouts(app: &mut WordApp, ui: &mut Ui) -> (egui::Rect, f32) {
      })
      .x;
      let page = page(ui);
@@ -476,7 +1040,7 @@ index 0d782f8..a625e61 100644
      count(app, ui);
      if app.session.sel.focus.story != StoryRef::Body && !crate::canvas::in_text_box(app) {
          let label = match crate::canvas::part_kind(app, app.session.sel.focus.story) {
-@@ -142,7 +154,7 @@ fn count(app: &mut WordApp, ui: &mut Ui) {
+@@ -142,13 +254,17 @@ fn count(app: &mut WordApp, ui: &mut Ui) {
      let unit = app.ui.status_count;
      let total = app.cached_status_count(unit);
      // A selected picture/shape/text box isn't a text selection: show the total.
@@ -485,7 +1049,28 @@ index 0d782f8..a625e61 100644
          status_count_text(unit, total, None)
      } else {
          let selected = crate::count_in_unit(&app.session.selected_text(), unit);
-@@ -215,7 +227,7 @@ fn missing_fonts(app: &mut WordApp, ui: &mut Ui) {
+         status_count_text(unit, total, Some(selected))
+     };
+     let out = item(ui, text, None);
++    count_actions(ui, app, out, unit);
++}
++
++fn count_actions(ui: &mut Ui, app: &mut WordApp, out: ButtonOutput, unit: crate::StatusCount) {
+     if out.clicked() {
+         let _ = app.run("ui.dialog", json!({"name": "wordCount"}));
+     }
+@@ -178,6 +294,10 @@ fn language(app: &mut WordApp, ui: &mut Ui) {
+     // The tooltip names the language in full: in a narrow window the item's text is shortened (#5886).
+     let tip = dictionary_problem(&lang, &unreadable, missing).unwrap_or_else(|| shown.clone());
+     let out = item(ui, shown, Some(tip));
++    language_actions(ui, app, out);
++}
++
++fn language_actions(ui: &mut Ui, app: &mut WordApp, out: ButtonOutput) {
+     let menu =
+         Menu::new(tl!("Language").to_string()).opened_by(&out.response, Trigger::Click).show(ui, |ui, _| crate::ribbon::language_menu(ui, app));
+     // Dismissed, the menu hands focus back to this item; the page takes the keyboard back, so typing goes on in the
+@@ -215,7 +335,7 @@ fn missing_fonts(app: &mut WordApp, ui: &mut Ui) {
              MenuItem::heading(crate::i18n::tn((count - SHOWN) as u64, "…and {n} more", "…and {n} more")).show(ui);
          }
          Divider::horizontal().show(ui);
@@ -494,23 +1079,6 @@ index 0d782f8..a625e61 100644
              MenuItem::command(CommandRef::with_params("ui.dialog", json!({"name": "fontDownload"})))
                  .label(tl!("Get the Missing Fonts…").to_string())
                  .show(ui);
-@@ -229,6 +241,16 @@ fn missing_fonts(app: &mut WordApp, ui: &mut Ui) {
- /// out (Zoom Out, Zoom In and the percentage stay), at 2 Focus shows its icon alone as well.
- fn controls(app: &mut WordApp, ui: &mut Ui, fit: usize) -> Option<egui::Rect> {
-     use craft::ui::contract::Outcome as _;
-+    if app.embedded() && !app.session.view.read_mode {
-+        let label = if app.session.view.fit == "pageWidth" { tl!("Fit width").to_string() } else { format!("{:.0}%", app.canvas.zoom() * 100.0) };
-+        let zoom = Button::command(CommandRef::with_params("ui.dialog", json!({"name":"zoom"})))
-+            .label(label)
-+            .variant(Variant::GHOST)
-+            .tooltip(tl!("Zoom").to_string())
-+            .trailing_icon(craft::ui::primitives::IconSpec::glyph(&crate::ribbon::common::MENU_ARROW))
-+            .show(ui);
-+        return Some(zoom.response.rect);
-+    }
-     let mut rects = Vec::new();
-     let _ = Row::new().gap(Gap::Section).show(ui, |ui, _| {
-         let focus = if fit >= 2 {
 diff --git a/crates/ui-egui/src/chrome/title_bar.rs b/crates/ui-egui/src/chrome/title_bar.rs
 index 34636ad..dcacd78 100644
 --- a/crates/ui-egui/src/chrome/title_bar.rs
@@ -538,6 +1106,44 @@ index 34636ad..dcacd78 100644
              // Tool glyphs: the old toolbar drew its icons at the standard icon side, not a small glyph.
              let mut button =
                  IconButton::command(crate::icons::for_command(id), CommandRef::new(id.as_str())).glyphs(GlyphRole::Tool).enabled(enabled);
+diff --git a/crates/ui-egui/src/colors.rs b/crates/ui-egui/src/colors.rs
+index d432841..02c23a8 100644
+--- a/crates/ui-egui/src/colors.rs
++++ b/crates/ui-egui/src/colors.rs
+@@ -14,7 +14,7 @@ use craft::keymap::CommandRef;
+ use craft::theme::Srgba;
+ use craft::ui::buttons::{SplitButton, SplitMenu};
+ use craft::ui::choice::{CellMarks, SwatchTable};
+-use craft::ui::contract::{BodyCx, Hover, NoValue, Props as _, Show as _, clicked};
++use craft::ui::contract::{BodyCx, Hover, NoValue, Props as _, Show as _, ShowContainer as _, clicked};
+ use craft::ui::dialog::{DialogId, DialogResult};
+ use craft::ui::menu::{MenuItem, MenuItemOutput};
+ use craft::ui::primitives::{Glyph, IconMark, IconSpec, StrokeWidth};
+@@ -554,6 +554,24 @@ fn color_split(ui: &mut Ui, app: &mut WordApp, label: Label, target: Target, abo
+     })
+ }
+ 
++/// The selection bar opens the existing palettes directly. The Home ribbon
++/// retains its split controls, including applying the last picked color.
++pub(crate) fn selection_palette(ui: &mut Ui, app: &mut WordApp, opener: &egui::Response, highlight: bool) {
++    let label = if highlight { tl!("Text Highlight Color") } else { tl!("Font Color") };
++    craft::ui::menu::Menu::new(label.to_string()).opened_by(opener, craft::ui::contract::Trigger::Click).show(ui, |ui, cx| {
++        if highlight {
++            let _ = highlight_body(ui, app, cx);
++        } else {
++            let auto = CommandRef::with_params("format.color", json!({"color":"auto"}));
++            if MenuItem::new(tl!("Automatic").to_string()).command(auto).check(current_is_auto(app)).show(ui).ran {
++                cx.request_close();
++            }
++            let picked = menu(ui, app, Target::cmd("format.color").remember(Remember::FontColor));
++            close_after(&picked, cx);
++        }
++    });
++}
++
+ /// Font Color: Automatic, the palette and More Colors…; picks are remembered as the button's colour.
+ pub fn font_color_split(ui: &mut Ui, app: &mut WordApp, label: impl Into<Label>, target: Target) -> ColorPick {
+     color_split(ui, app, label.into(), target, Above::Automatic)
 diff --git a/crates/ui-egui/src/control/handler.rs b/crates/ui-egui/src/control/handler.rs
 index 1cc1f7f..13f375d 100644
 --- a/crates/ui-egui/src/control/handler.rs
@@ -603,6 +1209,18 @@ index 932b3e2..1f96f85 100644
              .map(|id| CommandRef::new(id.to_string()))
              .collect()
      } else {
+diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
+index 856fcab..aa3cd20 100644
+--- a/crates/ui-egui/src/lib.rs
++++ b/crates/ui-egui/src/lib.rs
+@@ -80,6 +80,7 @@ pub mod theme;
+ mod undo_marks;
+ pub mod updates_ui;
+ pub mod widgets;
++mod workspace_ui;
+ pub mod window_geometry;
+ mod window_ui;
+ mod windows;
 diff --git a/crates/ui-egui/src/options.rs b/crates/ui-egui/src/options.rs
 index c10bfc4..93ae6c3 100644
 --- a/crates/ui-egui/src/options.rs
@@ -707,10 +1325,83 @@ index ccde799..32adc4c 100644
          let group = RibbonGroup::new(&g.name, g.name.clone(), icons::for_command(first));
          row.group(group, |ui| {
 diff --git a/crates/ui-egui/src/ribbon/home.rs b/crates/ui-egui/src/ribbon/home.rs
-index d09db46..33a4c2a 100644
+index d09db46..ad9bdba 100644
 --- a/crates/ui-egui/src/ribbon/home.rs
 +++ b/crates/ui-egui/src/ribbon/home.rs
-@@ -615,6 +615,11 @@ pub(super) fn home(row: &mut RibbonRow<'_>, app: &mut WordApp) {
+@@ -101,18 +101,25 @@ fn wheel_run_box<R>(
+ }
+ 
+ /// The Home tab's Font box over `current`, the selection's font.
+-fn font_family_box(ui: &mut Ui, app: &mut WordApp, current: &str) {
++fn font_family_box(ui: &mut Ui, app: &mut WordApp, current: &str, at: Option<egui::Rect>) {
+     let key = egui::Id::unique("home.font.wheelRun");
++    let slot = at.map(|_| craft::ui::primitives::PaintSlot::reserve(ui.painter()));
+     let (edit, picked, wheel_commit) = wheel_run_box(
+         ui,
+         key,
+         current,
+         |ui, family| {
+-            let out = crate::widgets::font_box(ui, app, tl!("Font").to_string(), family);
++            let out = match at {
++                Some(rect) => crate::widgets::font_box::font_box_at(ui, app, tl!("Font").to_string(), family, Some(rect)),
++                None => crate::widgets::font_box(ui, app, tl!("Font").to_string(), family),
++            };
+             (out.edit, out.picked)
+         },
+         |picked: &Option<String>| picked.clone(),
+     );
++    if let Some(slot) = slot {
++        crate::workspace_ui::picker(ui, slot, &edit.response, current, crate::workspace_ui::Palette::new(app.ui_is_dark()));
++    }
+     if let Some(f) = &picked {
+         let _ = app.run("format.font", json!({"name": f}));
+         // Enter or a pick from the list hands the keyboard back to the document, as Word does (#9233).
+@@ -125,20 +132,27 @@ fn font_family_box(ui: &mut Ui, app: &mut WordApp, current: &str) {
+ }
+ 
+ /// The Home tab's Font Size box over `current`, the selection's formatted font size.
+-fn font_size_box(ui: &mut Ui, app: &mut WordApp, current: &str) {
++fn font_size_box(ui: &mut Ui, app: &mut WordApp, current: &str, at: Option<egui::Rect>) {
+     let key = egui::Id::unique("home.fontSize.wheelRun");
++    let slot = at.map(|_| craft::ui::primitives::PaintSlot::reserve(ui.painter()));
+     let (edit, _, wheel_commit) = wheel_run_box(
+         ui,
+         key,
+         current,
+         |ui, size| {
+-            let out = craft::ui::pickers::ComboBox::new(tl!("Font Size").to_string(), Bind::given(size.clone()), font_size_entries())
+-                .tooltip(tl!("Font Size").to_string())
+-                .show(ui);
++            let picker = craft::ui::pickers::ComboBox::new(tl!("Font Size").to_string(), Bind::given(size.clone()), font_size_entries())
++                .tooltip(tl!("Font Size").to_string());
++            let out = match at {
++                Some(rect) => picker.show_at(ui, rect),
++                None => picker.show(ui),
++            };
+             (out.edit, ())
+         },
+         |_: &()| None,
+     );
++    if let Some(slot) = slot {
++        crate::workspace_ui::picker(ui, slot, &edit.response, current, crate::workspace_ui::Palette::new(app.ui_is_dark()));
++    }
+     if let Some(v) = edit.events.committed()
+         && let Ok(x) = v.trim().parse::<f64>()
+     {
+@@ -324,10 +338,10 @@ pub(super) fn home(row: &mut RibbonRow<'_>, app: &mut WordApp) {
+         icon_only(ui, |ui| {
+             two_rows(ui, |ui, at| {
+                 if at == 0 {
+-                    font_family_box(ui, app, st.get("font").and_then(Value::as_str).unwrap_or(""));
++                    font_family_box(ui, app, st.get("font").and_then(Value::as_str).unwrap_or(""), None);
+                     // Given, not bound: a bound local rebuilt from the engine each frame cancels the typed draft (#8921).
+                     let size = st.get("size").and_then(Value::as_f64).map(format_font_size).unwrap_or_default();
+-                    font_size_box(ui, app, &size);
++                    font_size_box(ui, app, &size, None);
+                     for (icon, tip, id) in [("grow", "Increase Font Size", "format.growFont"), ("shrink", "Decrease Font Size", "format.shrinkFont")]
+                     {
+                         IconButton::command(crate::icons::spec(icon), CommandRef::new(id))
+@@ -615,6 +629,11 @@ pub(super) fn home(row: &mut RibbonRow<'_>, app: &mut WordApp) {
              });
          });
      });
@@ -722,86 +1413,112 @@ index d09db46..33a4c2a 100644
      row.group(ribbon_group("voice", "Voice", "dictate", None), |ui| {
          Button::command(CommandRef::new("tools.dictate"))
              .icon(IconId::new("dictate"))
-@@ -631,6 +636,84 @@ pub(super) fn home(row: &mut RibbonRow<'_>, app: &mut WordApp) {
+@@ -631,6 +650,110 @@ pub(super) fn home(row: &mut RibbonRow<'_>, app: &mut WordApp) {
      });
  }
  
-+/// The embedded editor reuses the Home pickers and commands, outside the page transform.
++/// The embedded editor uses the real Home pickers, command state, and
++/// keyboard handling. Only the compact bar's layout and button faces differ.
 +pub(crate) fn selection_tools(ui: &mut Ui, app: &mut WordApp) {
-+    use craft::ui::layout::RowAlign;
-+    use craft::ui::layout_components::Row;
-+    let width = ui.available_width();
++    use crate::workspace_ui::{Icon, Palette, face, icon};
++    use craft::ui::primitives::PaintSlot;
++    let area = ui.max_rect();
++    let palette = Palette::new(app.ui_is_dark());
++    if app.chrome.workspace.host_menu {
++        ui.painter().rect_filled(area, 0, palette.muted);
++        return;
++    }
++    palette.bar(ui, area, true);
++    let width = area.width();
 +    let wide = width > 600.0;
-+    let st = wordcraft_engine::cmd::format::cached_state(&app.session);
 +    let text = !app.session.sel.is_collapsed() && crate::mini_toolbar::context_menu_visible(app);
-+    let tabs = super::contextual_tabs(&app.session);
-+    Stack::new().gap(Gap::None).show(ui, |ui, _| {
-+        ui.add_space(6.0);
++    if text {
++        let st = wordcraft_engine::cmd::format::cached_state(&app.session);
++        let row = if wide {
++            419.0
++        } else if width >= 280.0 {
++            222.0
++        } else {
++            153.0
++        };
++        let mut x = (area.center().x - row / 2.0).round();
++        let y = (area.center().y - 14.0).floor();
++        let take = |x: &mut f32, w: f32| {
++            let rect = egui::Rect::from_min_size(egui::pos2(*x, y), vec2(w, 28.0));
++            *x += w;
++            rect
++        };
++        let rule = |ui: &Ui, x: &mut f32| {
++            let r = take(x, 13.0);
++            ui.painter().rect_filled(r.shrink2(vec2(6.0, 4.0)), 0, palette.border);
++        };
++        if wide {
++            font_family_box(ui, app, st.get("font").and_then(Value::as_str).unwrap_or(""), Some(take(&mut x, 104.0)));
++            let size = st.get("size").and_then(Value::as_f64).map(format_font_size).unwrap_or_default();
++            font_size_box(ui, app, &size, Some(take(&mut x, 52.0)));
++            rule(ui, &mut x);
++        }
++        let paint = |ui: &Ui, slot, resp: &egui::Response, on: bool, glyph| {
++            face(ui, slot, resp, false);
++            palette.button(ui, resp, on, 8);
++            icon(ui, resp.rect.center(), glyph, if resp.enabled() { palette.foreground } else { palette.secondary });
++        };
++        for (id, key, glyph, tip) in [
++            ("format.bold", "bold", Icon::Bold, "Bold"),
++            ("format.italic", "italic", Icon::Italic, "Italic"),
++            ("format.underline", "underline", Icon::Underline, "Underline"),
++            ("format.strikethrough", "strike", Icon::Strike, "Strikethrough"),
++        ] {
++            let on = st.get(key).is_some_and(|v| match v {
++                Value::Bool(on) => *on,
++                Value::String(s) => !s.is_empty() && s != "none",
++                _ => false,
++            });
++            let slot = PaintSlot::reserve(ui.painter());
++            let toggle = ToggleButton::command(CommandRef::new(id)).selected(on).tooltip(tl!(tip).to_string()).show_at(ui, take(&mut x, 28.0));
++            paint(ui, slot, &toggle.edit.response, on, glyph);
++        }
++        if width >= 280.0 {
++            rule(ui, &mut x);
++            for (highlight, glyph, tip) in [(false, Icon::Baseline, "Text color"), (true, Icon::Highlighter, "Highlight")] {
++                let slot = PaintSlot::reserve(ui.painter());
++                let btn = Button::new(tl!(tip).to_string()).tooltip(tl!(tip).to_string()).show_at(ui, take(&mut x, 28.0));
++                paint(ui, slot, &btn.response, false, glyph);
++                crate::colors::selection_palette(ui, app, &btn.response, highlight);
++            }
++        }
++        rule(ui, &mut x);
++        let link = CommandRef::with_params("ui.dialog", json!({"name":"link"}));
++        for (command, glyph, tip) in [(link, Icon::Link, "Link"), (CommandRef::new("format.clear"), Icon::Clear, "Clear formatting")]
++            .into_iter()
++            .take(if wide { 2 } else { 1 })
++        {
++            let slot = PaintSlot::reserve(ui.painter());
++            let btn = Button::command(command).label(tl!(tip).to_string()).tooltip(tl!(tip).to_string()).show_at(ui, take(&mut x, 28.0));
++            paint(ui, slot, &btn.response, false, glyph);
++        }
++    } else {
++        let tabs = super::contextual_tabs(&app.session);
++        use craft::ui::layout::RowAlign;
++        use craft::ui::layout_components::Row;
 +        Row::new().fill_width().align(RowAlign::Center).gap(Gap::None).show(ui, |ui, _| {
-+            if text {
-+                icon_only(ui, |ui| {
-+                    if wide {
-+                        font_family_box(ui, app, st.get("font").and_then(Value::as_str).unwrap_or(""));
-+                        let size = st.get("size").and_then(Value::as_f64).map(format_font_size).unwrap_or_default();
-+                        font_size_box(ui, app, &size);
-+                        Divider::vertical().show(ui);
-+                    }
-+                    for (id, key, icon, tip) in [
-+                        ("format.bold", "bold", "bold", "Bold"),
-+                        ("format.italic", "italic", "italic", "Italic"),
-+                        ("format.underline", "underline", "underline", "Underline"),
-+                        ("format.strikethrough", "strike", "strike", "Strikethrough"),
-+                    ] {
-+                        let on = st.get(key).is_some_and(|value| match value {
-+                            Value::Bool(on) => *on,
-+                            Value::String(s) => !s.is_empty() && s != "none",
-+                            _ => false,
-+                        });
-+                        ToggleButton::command(CommandRef::new(id))
-+                            .icon(crate::icons::spec(icon))
-+                            .icon_only()
-+                            .selected(on)
-+                            .tooltip(tl!(tip).to_string())
-+                            .show(ui);
-+                    }
-+                    if width >= 280.0 {
-+                        Divider::vertical().show(ui);
-+                        crate::colors::font_color_split(ui, app, tl!("Font Color"), Target::cmd("format.color").remember(Remember::FontColor));
-+                        crate::colors::highlight_split(ui, app, tl!("Text Highlight Color").to_string());
-+                    }
-+                    Divider::vertical().show(ui);
-+                    IconButton::command(IconId::new("wordcraft.link"), CommandRef::with_params("ui.dialog", json!({"name": "link"})))
-+                        .label(tl!("Link").to_string())
-+                        .tooltip(tl!("Link").to_string())
-+                        .show(ui);
-+                    if wide {
-+                        IconButton::command(crate::icons::spec("clear"), CommandRef::new("format.clear"))
-+                            .label(tl!("Clear All Formatting").to_string())
-+                            .tooltip(tl!("Clear All Formatting").to_string())
-+                            .show(ui);
-+                    }
-+                });
-+            } else if !tabs.is_empty() {
-+                if tabs.len() > 1 && width < 400.0 {
-+                    menu_button(ui, Button::new(tl!("More tools").to_string()), tl!("More tools").to_string(), None, |ui, _| {
-+                        for tab in &tabs {
-+                            if MenuItem::new(tl!(*tab).to_string()).show(ui).ran {
-+                                let _ = app.run("ui.tab", json!({"tab":tab}));
-+                            }
-+                        }
-+                    });
-+                } else {
++            if tabs.len() > 1 && width < 400.0 {
++                menu_button(ui, Button::new(tl!("More tools").to_string()), tl!("More tools").to_string(), None, |ui, _| {
 +                    for tab in &tabs {
-+                        if Button::new(tl!(*tab).to_string()).variant(Variant::GHOST).show(ui).clicked() {
++                        if MenuItem::new(tl!(*tab).to_string()).show(ui).ran {
 +                            let _ = app.run("ui.tab", json!({"tab":tab}));
 +                        }
++                    }
++                });
++            } else {
++                for tab in &tabs {
++                    if Button::new(tl!(*tab).to_string()).variant(Variant::GHOST).show(ui).clicked() {
++                        let _ = app.run("ui.tab", json!({"tab":tab}));
 +                    }
 +                }
 +            }
 +        });
-+        ui.add_space(6.0);
-+        Divider::horizontal().show(ui);
-+    });
++    }
 +}
 +
  #[cfg(test)]
@@ -847,7 +1564,7 @@ index 0b8808e..cc49811 100644
              .label(tl!("New\nWindow").to_string())
              .icon(IconId::new("newWindow"))
 diff --git a/crates/ui-egui/src/widgets/font_box.rs b/crates/ui-egui/src/widgets/font_box.rs
-index 73f92d4..31886b1 100644
+index 73f92d4..2a1322e 100644
 --- a/crates/ui-egui/src/widgets/font_box.rs
 +++ b/crates/ui-egui/src/widgets/font_box.rs
 @@ -9,6 +9,9 @@ use craft::ui::runtime::env::Label;
@@ -860,7 +1577,28 @@ index 73f92d4..31886b1 100644
  use crate::WordApp;
  
  /// A catalog a dialog form holds; forms compare equal when they hold the same catalog.
-@@ -108,7 +111,14 @@ impl WordApp {
+@@ -89,11 +92,19 @@ pub fn font_picker<'a>(
+ /// The ribbon's and mini toolbar's font box over `family`. Add Font… and Load System Installed
+ /// Fonts… run their commands here; the output carries the pick and its hover preview.
+ pub fn font_box(ui: &mut Ui, app: &mut WordApp, label: impl Into<Label>, family: &mut String) -> FontPickerOutput {
++    font_box_at(ui, app, label, family, None)
++}
++
++pub(crate) fn font_box_at(ui: &mut Ui, app: &mut WordApp, label: impl Into<Label>, family: &mut String, at: Option<egui::Rect>) -> FontPickerOutput {
+     let warning = app.font_box_warning(family);
+     let rows = actions();
+     let catalog = app.font_catalog();
+     // PLAN: assumed `UiState::font_picker: FontPickerSettings`, replacing `recent_fonts` (app-hub).
+-    let out = font_picker(label, Bind::bound(family), &catalog, Bind::bound(&mut app.ui.font_picker), &rows, warning.as_deref()).show(ui);
++    let picker = font_picker(label, Bind::bound(family), &catalog, Bind::bound(&mut app.ui.font_picker), &rows, warning.as_deref());
++    let out = match at {
++        Some(rect) => picker.show_at(ui, rect),
++        None => picker.show(ui),
++    };
+     if let Some(command) = out.action.and_then(action_command) {
+         let _ = app.run(command, json!({}));
+     }
+@@ -108,7 +119,14 @@ impl WordApp {
          if let Some(catalog) = &self.font_catalog {
              return Arc::clone(catalog);
          }
@@ -1001,4 +1739,147 @@ index 0000000..df13740
 +        assert!(!open.listed_families().iter().any(|name| name == "Project Serif"));
 +        assert!(open.listed_families().iter().any(|name| name == "Inter"));
 +    }
++}
+diff --git a/crates/ui-egui/src/workspace_ui.rs b/crates/ui-egui/src/workspace_ui.rs
+new file mode 100644
+index 0000000..3206462
+--- /dev/null
++++ b/crates/ui-egui/src/workspace_ui.rs
+@@ -0,0 +1,137 @@
++//! Embedded editor controls. All measurements are logical UI pixels. Selection,
++//! typography and the page transform are independent of document rendering.
++use craft::behavior::kurbo::{BezPath, PathEl, flatten};
++use craft::ui::primitives::PaintSlot;
++use egui::{Align2, Color32, FontFamily, FontId, Pos2, Rect, Response, Stroke, StrokeKind, Ui, pos2, vec2};
++
++#[derive(Clone, Copy)]
++pub(crate) struct Palette {
++    pub background: Color32,
++    pub foreground: Color32,
++    pub muted: Color32,
++    pub secondary: Color32,
++    pub border: Color32,
++    pub input: Color32,
++    pub selection: Color32,
++}
++
++impl Palette {
++    pub fn new(dark: bool) -> Self {
++        let tone = |light, night| Color32::from_gray(if dark { night } else { light });
++        let blue = if dark { [96, 165, 250] } else { [37, 99, 235] };
++        Self {
++            background: tone(255, 10),
++            foreground: tone(0, 255),
++            muted: tone(245, 23),
++            secondary: tone(115, 163),
++            border: if dark { Color32::from_white_alpha(13) } else { Color32::from_black_alpha(13) },
++            input: tone(229, 64),
++            selection: Color32::from_rgba_unmultiplied(blue[0], blue[1], blue[2], 61),
++        }
++    }
++
++    pub fn bar(self, ui: &Ui, rect: Rect, top: bool) {
++        ui.painter().rect_filled(rect, 0, self.background);
++        let y = if top { rect.bottom() - 1.0 } else { rect.top() };
++        ui.painter().rect_filled(Rect::from_min_size(pos2(rect.left(), y), vec2(rect.width(), 1.0)), 0, self.border);
++    }
++
++    pub fn button(self, ui: &Ui, r: &Response, on: bool, radius: u8) {
++        if on || r.hovered() || r.has_focus() {
++            ui.painter().rect_filled(r.rect, radius, self.muted);
++        }
++        if on || r.has_focus() {
++            ui.painter().rect_stroke(r.rect, radius, Stroke::new(1.0, self.input), StrokeKind::Inside);
++        }
++    }
++}
++
++// Keep Geist out of the document catalog and out of the layout/font embedding path.
++pub(crate) fn install(ctx: &egui::Context) {
++    let family = FontFamily::Name("Docs interface".into());
++    if !ctx.fonts(|f| f.definitions().families.contains_key(&family)) {
++        let face = egui::FontData::from_static(include_bytes!("../assets/Geist-Regular.ttf"));
++        ctx.add_font(egui::FontInsert::new("Docs Geist", face, vec![egui::InsertFontFamily { family, priority: egui::FontPriority::Highest }]));
++        ctx.request_repaint();
++    }
++}
++
++pub(crate) fn font(ui: &Ui, size: f32, text: &str) -> FontId {
++    let face = FontId::new(size, FontFamily::Name("Docs interface".into()));
++    if ui.ctx().fonts_mut(|f| f.definitions().families.contains_key(&face.family) && f.has_glyphs(&face, text)) {
++        face
++    } else {
++        FontId::proportional(size)
++    }
++}
++
++// Use the actual widget's response, command, focus, input and popup. Substitute
++// the embedded face in its paint slot, without adding a second hit target.
++// A focused editable field keeps the picker's caret, draft and IME rendering.
++pub(crate) fn face(ui: &Ui, slot: PaintSlot, response: &Response, field: bool) -> bool {
++    if field && craft::ui::runtime::focus::has(ui.ctx(), response.id) {
++        return false;
++    }
++    drop(slot.take_after(ui.ctx()));
++    true
++}
++
++pub(crate) fn picker(ui: &Ui, slot: PaintSlot, response: &Response, value: &str, palette: Palette) {
++    if !face(ui, slot, response, true) {
++        return;
++    }
++    palette.button(ui, response, false, 8);
++    let r = response.rect;
++    let color = if response.enabled() { palette.foreground } else { palette.secondary };
++    let mut clip = r;
++    clip.max.x -= 26.0;
++    ui.painter_at(clip).text(pos2(r.left() + 8.0, r.center().y), Align2::LEFT_CENTER, value, font(ui, 14.0, value), color);
++    icon(ui, pos2(r.right() - 14.0, r.center().y), Icon::Chevron, palette.secondary);
++}
++
++// Lucide paths from the approved editor, 24-unit view box, 16px at 1.75.
++// See licenses/Lucide.txt in the plugin.
++#[derive(Clone, Copy)]
++pub(crate) enum Icon {
++    Bold,
++    Italic,
++    Underline,
++    Strike,
++    Baseline,
++    Highlighter,
++    Link,
++    Clear,
++    Chevron,
++}
++
++pub(crate) fn icon(ui: &Ui, center: Pos2, glyph: Icon, ink: Color32) {
++    let path = match glyph {
++        Icon::Bold => "M6 12h9a4 4 0 0 1 0 8H7a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h7a4 4 0 0 1 0 8",
++        Icon::Italic => "M19 4H10 M14 20H5 M15 4L9 20",
++        Icon::Underline => "M6 4v6a6 6 0 0 0 12 0V4 M4 20H20",
++        Icon::Strike => "M16 4H9a3 3 0 0 0-2.83 4 M14 12a4 4 0 0 1 0 8H6 M4 12H20",
++        Icon::Baseline => "M4 20h16 M6 16l6-12 6 12 M8 12h8",
++        Icon::Highlighter => "M9 11l-6 6v3h9l3-3 M22 12l-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4",
++        Icon::Link => "M10 13a5 5 0 0 0 7.54 .54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71 M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71",
++        Icon::Clear => "M4 7V4h16v3 M5 20h6 M13 4 8 20 M15 15l5 5 M20 15l-5 5",
++        Icon::Chevron => "M6 9l6 6 6-6",
++    };
++    let Ok(path) = BezPath::from_svg(path) else { return };
++    let scale = 16.0 / 24.0;
++    let stroke = Stroke::new(1.75 * scale, ink);
++    let mut points = Vec::new();
++    let draw = |points: &mut Vec<Pos2>| {
++        if points.len() >= 2 {
++            ui.painter().add(egui::Shape::line(std::mem::take(points), stroke));
++        }
++    };
++    flatten(path.iter(), 0.08, |el| {
++        if matches!(el, PathEl::MoveTo(_)) {
++            draw(&mut points);
++        }
++        if let PathEl::LineTo(p) | PathEl::MoveTo(p) = el {
++            points.push(center + vec2((p.x as f32 - 12.0) * scale, (p.y as f32 - 12.0) * scale));
++        }
++    });
++    draw(&mut points);
 +}

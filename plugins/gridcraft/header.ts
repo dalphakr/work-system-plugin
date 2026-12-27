@@ -8,18 +8,27 @@ type Item = {
   placement?: "toolbar";
   menu?: "Insert" | "Format" | "Data";
   icon?: FileAction["icon"];
+  separator?: boolean;
+  menuIcon?: FileAction["icon"];
+  shortcut?: string;
 };
 
 const menu = (
   menu: Item["menu"],
-  entries: [string, string, Item["icon"]?][],
+  entries: [
+    string,
+    string,
+    Item["icon"]?,
+    Pick<Item, "separator" | "menuIcon" | "shortcut">?,
+  ][],
 ): Item[] =>
-  entries.map(([id, label, icon]) => ({
+  entries.map(([id, label, icon, options]) => ({
     id,
     label,
     placement: "toolbar",
     menu,
     icon,
+    ...options,
   }));
 
 // Header order also determines the order in the narrow overflow menu.
@@ -27,35 +36,40 @@ const commands: Item[] = [
   { id: "undo", label: "Undo", icon: "undo", placement: "toolbar" },
   { id: "redo", label: "Redo", icon: "redo", placement: "toolbar" },
   ...menu("Insert", [
-    ["row-above", "Row above", "plus"],
-    ["row-below", "Row below"],
-    ["column-left", "Column left"],
-    ["column-right", "Column right"],
-    ["chart", "Chart"],
-    ["insert-project-picture", "Project picture…", "image"],
-    ["link", "Link", "link"],
+    [
+      "row-above",
+      "Row above",
+      "betweenHorizontalStart",
+      { separator: true, menuIcon: "plus" },
+    ],
+    ["row-below", "Row below", "betweenHorizontalEnd"],
+    ["column-left", "Column left", "betweenVerticalStart"],
+    ["column-right", "Column right", "betweenVerticalEnd"],
+    ["chart", "Chart", "chartColumn", { separator: true }],
+    ["insert-project-picture", "Project picture…", "imagePlus"],
+    ["link", "Link", "link", { shortcut: "⌘K" }],
   ]),
   ...menu("Format", [
-    ["bold", "Bold", "format"],
+    ["bold", "Bold", "letterText"],
     ["italic", "Italic"],
     ["underline", "Underline"],
     ["strike", "Strikethrough"],
-    ["text-color", "Text color"],
+    ["text-color", "Text color", undefined, { separator: true }],
     ["fill-color", "Fill color"],
     ["borders", "Borders"],
     ["alignment", "Alignment"],
-    ["conditional", "Conditional formatting…"],
+    ["conditional", "Conditional formatting…", undefined, { separator: true }],
     ["format-cells", "Format cells…"],
     ["clear-formats", "Clear formatting"],
   ]),
   ...menu("Data", [
-    ["sort-asc", "Sort A to Z", "table"],
+    ["sort-asc", "Sort A to Z", "table2"],
     ["sort-desc", "Sort Z to A"],
     ["filter", "Filter"],
     ["freeze", "Freeze panes"],
-    ["validation", "Data validation…"],
+    ["validation", "Data validation…", undefined, { separator: true }],
     ["names", "Named ranges…"],
-    ["recalculate", "Recalculate", "refresh"],
+    ["recalculate", "Recalculate", "refresh", { separator: true }],
   ]),
   { id: "find", label: "Find and replace", icon: "find" },
   { id: "page-setup", label: "Page setup…", icon: "settings" },

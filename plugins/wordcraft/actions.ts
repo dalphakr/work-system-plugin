@@ -2,19 +2,30 @@ import type { CraftPage } from "@work-system/craft-plugin-kit/types";
 import type { FileAction } from "../craft-kit/menu.ts";
 import { notice, screen } from "./screen.ts";
 
-type Item = [id: string, label: string, icon?: FileAction["icon"]];
+type Item = [
+  id: string,
+  label: string,
+  icon?: FileAction["icon"],
+  detail?: Pick<
+    FileAction,
+    "separator" | "menuIcon" | "shortcut" | "presentation"
+  >,
+];
 const insert: Item[] = [
-  ["table", "Table…", "plus"],
-  ["picture", "Picture…", "image"],
-  ["page-break", "Page break"],
-  ["footnote", "Footnote"],
-  ["contents", "Table of contents…"],
-  ["header", "Header"],
-  ["footer", "Footer"],
-  ["insert-tools", "More insert tools"],
+  ["table", "Table", "table", { separator: true, menuIcon: "plus" }],
+  ["picture", "Picture…", "imagePlus"],
+  [
+    "page-break",
+    "Page break",
+    "separatorHorizontal",
+    { separator: true, shortcut: "⌘↩" },
+  ],
+  ["footnote", "Footnote", "asterisk", { shortcut: "⌥⌘F" }],
+  ["contents", "Table of contents", "tableOfContents"],
+  ["header", "Header and footer", "panelTop"],
 ];
 const format: Item[] = [
-  ["style", "Paragraph style", "text"],
+  ["style", "Paragraph style", "text", { menuIcon: "letterText" }],
   ["alignment", "Alignment…"],
   ["spacing", "Line spacing…"],
   ["bullets", "Bulleted list"],
@@ -24,7 +35,7 @@ const format: Item[] = [
   ["font", "Font…"],
 ];
 const review: Item[] = [
-  ["track", "Track changes", "pen"],
+  ["track", "Track changes", "pen", { menuIcon: "bookCheck" }],
   ["accept-all", "Accept all changes"],
   ["reject-all", "Reject all changes"],
   ["spelling", "Spelling and grammar"],
@@ -33,11 +44,13 @@ const review: Item[] = [
   ["review-tools", "More review tools"],
 ];
 const tools: Item[] = [
-  ["find", "Find and replace", "find"],
-  ["outline", "Outline"],
-  ["ruler", "Show ruler"],
-  ["page-setup", "Page setup…"],
+  ["find", "Find and replace", "replace"],
+  ["outline", "Outline", "listTree"],
+  ["ruler", "Show ruler", "ruler"],
+  ["page-setup", "Page setup…", "fileCog"],
   ["tools", "All editing tools", "settings"],
+  ["footer", "Footer"],
+  ["insert-tools", "More insert tools"],
   ["commands", "Search commands…"],
   ["info", "Document information"],
   ["options", "Options…", "settings"],
@@ -96,12 +109,13 @@ export async function attachActions(
   const invoke = (action: string, extra: Record<string, unknown> = {}) =>
     page.execute("ui.workSystem", { action, doc, ...extra });
   const menu = (items: Item[], name?: string, toolbar = true): FileAction[] =>
-    items.map(([id, label, icon]) => {
+    items.map(([id, label, icon, detail]) => {
       const view = id === "outline" || id === "find" || id === "ruler";
       return {
         id,
         label: locked && id === "find" ? "Find…" : label,
         ...(icon ? { icon } : {}),
+        ...detail,
         ...(name ? { menu: name } : {}),
         ...(toolbar ? { placement: "toolbar" as const } : {}),
         disabled: locked && !view,
@@ -136,8 +150,8 @@ export async function attachActions(
   const render = () =>
     publish([
       ...menu([
-        ["undo", "Undo", "undo"],
-        ["redo", "Redo", "redo"],
+        ["undo", "Undo", "undo", { presentation: "icon" }],
+        ["redo", "Redo", "redo", { presentation: "icon" }],
       ]),
       ...(expanded
         ? []

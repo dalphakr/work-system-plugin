@@ -97,6 +97,102 @@ index cdf1acf..5ada3b4 100644
      let st = s.doc()?;
      let scale = finite_scale(f64_or(p, "scale", 2.0));
      let transparent = bool_or(p, "transparentBackground", false);
+diff --git a/crates/engine/src/cmd/text.rs b/crates/engine/src/cmd/text.rs
+index bc79dcc..ebab08a 100644
+--- a/crates/engine/src/cmd/text.rs
++++ b/crates/engine/src/cmd/text.rs
+@@ -33,8 +33,7 @@ use formatting::{fonts_used, replace_font};
+ pub(crate) use formatting::{format_body, format_para, format_run, format_run_levels, link_text};
+ pub use ime::{IME_SURROUNDING_MAX_BYTES, ImeSurrounding, cell_range_underlines, composition_underlines, ime_surrounding, range_underlines};
+ use ime::{commit, compose};
+-pub(crate) use layout::ctx_for;
+-pub use layout::{caret_color, caret_line, fit_text_box, layout_for, text_frame, text_pos_at};
++pub use layout::{caret_color, caret_line, ctx_for, fit_text_box, layout_for, text_frame, text_pos_at};
+ 
+ /// Catalogue text-editing, selection, autocorrect, font, IME, and surrounding-deletion commands
+ /// with their parameter docs and enabled predicates.
+diff --git a/crates/engine/src/cmd/text/layout.rs b/crates/engine/src/cmd/text/layout.rs
+index 866eb73..8926e7c 100644
+--- a/crates/engine/src/cmd/text/layout.rs
++++ b/crates/engine/src/cmd/text/layout.rs
+@@ -93,7 +93,7 @@ fn fit_shrink_scale(s: &mut Session, id: ShapeId) -> Result<()> {
+     Ok(())
+ }
+ 
+-pub(crate) fn ctx_for<'a>(doc: &'a Presentation, sel: &Selection) -> Option<Ctx<'a>> {
++pub fn ctx_for<'a>(doc: &'a Presentation, sel: &Selection) -> Option<Ctx<'a>> {
+     match sel.target {
+         Target::Slides => doc.slides.get(sel.slide).and_then(|s| Ctx::for_slide(doc, s)),
+         Target::Master { master } => doc.masters.get(master).map(|m| Ctx::for_master(doc, m)),
+diff --git a/crates/engine/src/tools.rs b/crates/engine/src/tools.rs
+index 2b7f78d..8a1fdda 100644
+--- a/crates/engine/src/tools.rs
++++ b/crates/engine/src/tools.rs
+@@ -322,14 +322,24 @@ impl ToolState {
+ 
+ /// Handle positions in slide coordinates for a box (8 resize + rotate).
+ pub fn box_handles(x: &Xfrm) -> ([Point; 8], Point) {
++    box_handles_with_gap(x, 20.0)
++}
++
++/// The web canvas supplies four logical pixels in document units as the
++/// pointer tolerance. Draw and hit-test the same 18 px stem at every zoom.
++pub fn pointer_handles(x: &Xfrm, tolerance: f64) -> ([Point; 8], Point) {
++    let gap = if cfg!(target_arch = "wasm32") && tolerance > 0.0 { tolerance * (18.0 / 4.0) } else { 20.0 };
++    box_handles_with_gap(x, gap)
++}
++
++fn box_handles_with_gap(x: &Xfrm, gap: f64) -> ([Point; 8], Point) {
+     let a = x.affine();
+     let (w, h) = (x.w, x.h);
+     let local = [(0.0, 0.0), (w / 2.0, 0.0), (w, 0.0), (w, h / 2.0), (w, h), (w / 2.0, h), (0.0, h), (0.0, h / 2.0)];
+     let pts = local.map(|(px, py)| a * Point::new(px, py));
+     // The rotation handle sits above the top edge (in the shape's rotated frame).
+     let up = if x.flip_v { 1.0 } else { -1.0 };
+-    let rot =
+-        Affine::translate(Vec2::new(x.x + w / 2.0, x.y + h / 2.0)) * Affine::rotate(x.rot.to_radians()) * Point::new(0.0, up * (h / 2.0 + 20.0));
++    let rot = Affine::translate(Vec2::new(x.x + w / 2.0, x.y + h / 2.0)) * Affine::rotate(x.rot.to_radians()) * Point::new(0.0, up * (h / 2.0 + gap));
+     (pts, rot)
+ }
+ 
+diff --git a/crates/engine/src/tools/pointer.rs b/crates/engine/src/tools/pointer.rs
+index bf195b9..0225eda 100644
+--- a/crates/engine/src/tools/pointer.rs
++++ b/crates/engine/src/tools/pointer.rs
+@@ -1,7 +1,7 @@
+ use super::hit::{EditZone, contains_rect, edit_zone, edited_box, hit_shape, in_table_cell, is_text_first, shape_in_front};
+ use super::{
+     Arc, DRAW_TABLE, Drag, HistoryEntry, Hit, Mods, Point, PointerEvent, PointerKind, Rect, Result, Session, ShapeId, ShapeKind, TABLE_ERASER,
+-    TextTarget, ToolKind, Value, Xfrm, box_handles, cmd, is_freeform_tool, json, wordart_handles, xfrm_of,
++    TextTarget, ToolKind, Value, Xfrm, cmd, is_freeform_tool, json, pointer_handles, wordart_handles, xfrm_of,
+ };
+ 
+ impl Session {
+@@ -61,7 +61,7 @@ impl Session {
+                         return Some(Hit::Warp { id: *id, index: hd.index });
+                     }
+                 }
+-                let (pts, rot) = box_handles(&x);
++                let (pts, rot) = pointer_handles(&x, tol);
+                 if (rot - p).hypot() <= tol * 1.8 && st.selection.text.is_none() {
+                     return Some(Hit::Rotate { id: *id });
+                 }
+diff --git a/crates/ui-egui/build.rs b/crates/ui-egui/build.rs
+index a862e0e..6f7734b 100644
+--- a/crates/ui-egui/build.rs
++++ b/crates/ui-egui/build.rs
+@@ -15,6 +15,11 @@ fn main() {
+     // The compiled channel and the version the binary was built as. The desktop crate's build
+     // script reads the same two variables, so the About dialog, the window name and the version
+     // query agree in one build.
++    println!("cargo::rerun-if-env-changed=WS_SLIDES_FONT_DIR");
++    println!("cargo::rustc-check-cfg=cfg(slides_ui_fonts)");
++    if std::env::var_os("WS_SLIDES_FONT_DIR").is_some() && std::env::var("CARGO_CFG_TARGET_ARCH").is_ok_and(|arch| arch == "wasm32") {
++        println!("cargo::rustc-cfg=slides_ui_fonts");
++    }
+     println!("cargo::rerun-if-env-changed=DECKCRAFT_BUILD_CHANNEL");
+     println!("cargo::rerun-if-env-changed=DECKCRAFT_VERSION");
+     println!("cargo::rustc-check-cfg=cfg(deckcraft_nightly_v1)");
 diff --git a/crates/ui-egui/src/app.rs b/crates/ui-egui/src/app.rs
 index 845f591..9b62c1e 100644
 --- a/crates/ui-egui/src/app.rs
@@ -616,20 +712,53 @@ index 5a9ed4a..4af281e 100644
      ui.horizontal(|ui| {
          egui::ComboBox::from_id_salt("backstage_save_type")
 diff --git a/crates/ui-egui/src/canvas.rs b/crates/ui-egui/src/canvas.rs
-index 9a2768d..6cd5918 100644
+index 9a2768d..b4db2c6 100644
 --- a/crates/ui-egui/src/canvas.rs
 +++ b/crates/ui-egui/src/canvas.rs
-@@ -68,6 +68,9 @@ pub fn layout(app: &SlideApp, avail: Rect) -> (Rect, f32) {
+@@ -61,6 +61,13 @@ fn mods(ui: &Ui) -> Mods {
+     ui.input(|i| Mods { shift: i.modifiers.shift, alt: i.modifiers.alt, cmd: i.modifiers.command || i.modifiers.ctrl })
+ }
+ 
++fn canvas_margin(_app: &SlideApp) -> f32 {
++    #[cfg(target_arch = "wasm32")]
++    return if _app.workspace.wide { 24.0 } else { 16.0 };
++    #[cfg(not(target_arch = "wasm32"))]
++    return 28.0;
++}
++
+ /// The slide's rect on screen for the current zoom.
+ pub fn layout(app: &SlideApp, avail: Rect) -> (Rect, f32) {
+     let Some(d) = app.session.active() else { return (avail, 1.0) };
+@@ -68,8 +75,10 @@ pub fn layout(app: &SlideApp, avail: Rect) -> (Rect, f32) {
      // Loaded sizes are repaired; a zero or non-finite side would still make the fit infinite.
      let side = |v: f64| if v.is_finite() { (v as f32).max(1.0) } else { 1.0 };
      let (sw, sh) = (side(page.width), side(page.height));
-+    #[cfg(target_arch = "wasm32")]
-+    let margin = if app.workspace.wide { 24.0 } else { 16.0 };
+-    let margin = 28.0;
+-    let fit = ((avail.width() - margin * 2.0) / sw).min((avail.height() - margin * 2.0) / sh).max(0.05);
++    let margin = canvas_margin(app);
++    let fit = ((avail.width() - margin * 2.0).max(1.0) / sw).min((avail.height() - margin * 2.0).max(1.0) / sh);
 +    #[cfg(not(target_arch = "wasm32"))]
-     let margin = 28.0;
-     let fit = ((avail.width() - margin * 2.0) / sw).min((avail.height() - margin * 2.0) / sh).max(0.05);
++    let fit = fit.max(0.05);
      // A zoom from outside the editor's own controls (settings, the control protocol) is kept in range.
-@@ -254,7 +257,11 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
+     let scale = app.ui.zoom.filter(|z| z.is_finite() && *z > 0.0).map_or(fit, |z| z.clamp(*crate::ZOOM_RANGE.start(), *crate::ZOOM_RANGE.end()));
+     let size = vec2(sw * scale, sh * scale);
+@@ -188,7 +197,14 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
+     if let Some(o) = anchored_offset(last, content_rect, scale, zooming.then_some(hover).flatten(), avail) {
+         offset = o;
+     }
+-    let overflow = vec2((content_rect.width() + 56.0 - avail.width()).max(0.0), (content_rect.height() + 56.0 - avail.height()).max(0.0));
++    // Fit always recenters, including after switching panels, resizing or
++    // leaving a panned zoom. Only explicit zoom can scroll the web canvas.
++    let overflow = if cfg!(target_arch = "wasm32") && app.ui.zoom.is_none() {
++        egui::Vec2::ZERO
++    } else {
++        let padding = 2.0 * canvas_margin(app);
++        (content_rect.size() + vec2(padding, padding) - avail.size()).max(egui::Vec2::ZERO)
++    };
+     // Scroll bars on the axes that overflow (#1157). They sit over the canvas edge and take their
+     // presses before the slide does; the rulers keep their strips.
+     let inset = if app.ui.ruler { 16.0 } else { 0.0 };
+@@ -254,7 +270,11 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
      let xf = Xf { origin: slide_rect.min, scale };
      let painter = ui.painter_at(avail);
      // Shadow + slide.
@@ -642,7 +771,7 @@ index 9a2768d..6cd5918 100644
      let px = ((slide_rect.width() * ppp).round().max(1.0) as u32, (slide_rect.height() * ppp).round().max(1.0) as u32);
      let now = ui.input(|i| i.time);
      let gifs = slide_gifs(app, now);
-@@ -271,7 +278,12 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
+@@ -271,7 +291,12 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
              let idx = d.selection.slide;
              let doc = d.doc.clone();
              let frame = anim.as_ref().map(|(tl, t)| (tl, *t));
@@ -657,10 +786,21 @@ index 9a2768d..6cd5918 100644
          Some((Target::Master { master }, d)) => master_tex(ui.ctx(), &d.doc, master, None, px, visible, typing_into),
          Some((Target::Layout { master, layout }, d)) => master_tex(ui.ctx(), &d.doc, master, Some(layout), px, visible, typing_into),
 diff --git a/crates/ui-egui/src/canvas/overlays.rs b/crates/ui-egui/src/canvas/overlays.rs
-index ff59a8e..d256ec8 100644
+index ff59a8e..f86abff 100644
 --- a/crates/ui-egui/src/canvas/overlays.rs
 +++ b/crates/ui-egui/src/canvas/overlays.rs
-@@ -83,7 +83,12 @@ fn selection_handles(app: &SlideApp, st: &DocState, painter: &egui::Painter, xf:
+@@ -75,15 +75,21 @@ fn selection_handles(app: &SlideApp, st: &DocState, painter: &egui::Painter, xf:
+             continue;
+         }
+         if st.selection.shapes.len() == 1 || !editing_this {
+-            let (hs, rot) = box_handles(&x);
++            let (hs, rot) = deckcraft_engine::tools::pointer_handles(&x, (4.0 / xf.scale) as f64);
+             let rot_s = xf.to_screen(rot);
+             if !editing_this && sh.ph.as_ref().is_none_or(|_| true) {
+                 let top_mid = xf.to_screen(hs[1]);
+-                painter.line_segment([top_mid, rot_s], sel_stroke);
++                let stem = if cfg!(target_arch = "wasm32") { Stroke::new(1.0, Color32::from_gray(115)) } else { sel_stroke };
++                painter.line_segment([top_mid, rot_s], stem);
                  rotate_handle(painter, rot_s, t);
              }
              for h in hs {
@@ -674,7 +814,7 @@ index ff59a8e..d256ec8 100644
              }
              let geo = deckcraft_render::shape_geometry(sh, x.w, x.h);
              for hd in &geo.handles {
-@@ -251,6 +256,10 @@ pub(crate) fn text_marks(st: &deckcraft_engine::DocState, ts: &deckcraft_engine:
+@@ -251,6 +257,10 @@ pub(crate) fn text_marks(st: &deckcraft_engine::DocState, ts: &deckcraft_engine:
  }
  
  fn rotate_handle(p: &egui::Painter, c: Pos2, t: &Tokens) {
@@ -1345,7 +1485,7 @@ index e7b1c05..0a70900 100644
              thumbs_width: 236.0,
              thumbs_scroll: 0.0,
 diff --git a/crates/ui-egui/src/status.rs b/crates/ui-egui/src/status.rs
-index 2b25e65..8ed3910 100644
+index 2b25e65..10066c8 100644
 --- a/crates/ui-egui/src/status.rs
 +++ b/crates/ui-egui/src/status.rs
 @@ -181,6 +181,24 @@ pub fn notes_pane(app: &mut SlideApp, ui: &mut Ui) {
@@ -1373,7 +1513,7 @@ index 2b25e65..8ed3910 100644
      let (idx, uid) = (st.selection.slide, st.uid);
      // Save an edited draft once the field has lost focus or another slide is shown (before
      // anything reloads it), to the slide it was written on.
-@@ -193,119 +211,112 @@ pub fn notes_pane(app: &mut SlideApp, ui: &mut Ui) {
+@@ -193,119 +211,118 @@ pub fn notes_pane(app: &mut SlideApp, ui: &mut Ui) {
          }
      }
      let notes = app.session.active().and_then(|st| st.current_slide()).map(|s| s.notes.clone()).unwrap_or_default();
@@ -1387,7 +1527,8 @@ index 2b25e65..8ed3910 100644
 +        app.notes_buf = (uid, idx, crate::notes::Draft::new(&notes));
 +    }
 +    let mut draft = app.notes_buf.2.clone();
-+    let look = crate::notes::Look { size: 13.0, color: None };
++    let look = crate::notes::Look { size: if compact { 12.0 } else { 13.0 }, color: compact.then(|| Tokens::get(ui.ctx()).text) };
++    let muted = Tokens::get(ui.ctx()).text_dim;
 +    // Long notes scroll inside the pane instead of spilling over the slide (#221).
 +    let out = egui::ScrollArea::vertical()
 +        .max_height(ui.available_height())
@@ -1426,11 +1567,16 @@ index 2b25e65..8ed3910 100644
 -                    let o = out.galley_pos.to_vec2();
 -                    crate::squiggles::paint(ui.painter(), egui::pos2(ra.left(), y) + o, egui::pos2(rb.left(), y) + o, 1.0);
 +            crate::notes::editor(ui, &mut draft, &look, |e| {
-+                e.id(id)
-+                    .hint_text(if compact { "Add speaker notes" } else { "Click to add notes" })
-+                    .frame(egui::Frame::NONE)
-+                    .desired_width(f32::INFINITY)
-+                    .desired_rows(if compact { 1 } else { 2 })
++                let field = e.id(id).frame(egui::Frame::NONE).desired_width(f32::INFINITY);
++                if compact {
++                    field
++                        .hint_text(egui::RichText::new("Add speaker notes").font(theme::font(12.0)).color(muted))
++                        .font(theme::font(12.0))
++                        .margin(egui::Margin::ZERO)
++                        .desired_rows(1)
++                } else {
++                    field.hint_text("Click to add notes").desired_rows(2)
+                 }
 +            })
 +        })
 +        .inner;
@@ -1484,7 +1630,7 @@ index 2b25e65..8ed3910 100644
 +                if ui.button(egui::RichText::new("Delete Repeated Word").strong()).clicked() {
 +                    changed = Some(splice(ls + from, ""));
 +                    ui.close();
-                 }
++                }
 +            } else if w.suggestions.is_empty() {
 +                ui.label(egui::RichText::new("(no spelling suggestions)").weak());
              }
@@ -1593,7 +1739,7 @@ index 2b25e65..8ed3910 100644
  
  #[cfg(test)]
 diff --git a/crates/ui-egui/src/theme.rs b/crates/ui-egui/src/theme.rs
-index 25f10b1..db06283 100644
+index 25f10b1..80700e5 100644
 --- a/crates/ui-egui/src/theme.rs
 +++ b/crates/ui-egui/src/theme.rs
 @@ -118,13 +118,17 @@ impl Tokens {
@@ -1617,6 +1763,27 @@ index 25f10b1..db06283 100644
      }
  }
  
+@@ -227,6 +231,20 @@ pub fn font_definitions(extra: &[std::sync::Arc<deckcraft_fonts::FontFace>]) ->
+             }
+         }
+     }
++    // The web editor uses the host's typefaces for chrome. Keep the full fallback
++    // chains for non-Latin labels and leave the presentation font catalog alone.
++    #[cfg(slides_ui_fonts)]
++    {
++        const REGULAR: &[u8] = include_bytes!(concat!(env!("WS_SLIDES_FONT_DIR"), "Geist-Regular.ttf"));
++        const MEDIUM: &[u8] = include_bytes!(concat!(env!("WS_SLIDES_FONT_DIR"), "Geist-Medium.ttf"));
++        for (name, face) in [("Geist Regular", REGULAR), ("Geist Medium", MEDIUM)] {
++            defs.font_data.insert(name.to_owned(), std::sync::Arc::new(FontData::from_static(face)));
++        }
++        defs.families.entry(FontFamily::Proportional).or_default().insert(0, "Geist Regular".to_owned());
++        for name in ["bold", craft_ui::fonts::SEMIBOLD] {
++            defs.families.entry(FontFamily::Name(name.into())).or_default().insert(0, "Geist Medium".to_owned());
++        }
++    }
+     add_fallback_faces(&mut defs, extra);
+     // The Japanese interface face (the first one when Inter isn't embedded) hints its en and em
+     // dashes, bars thinner than a pixel, down to nothing, so they drew as gaps in interface text;
 diff --git a/crates/ui-egui/src/widgets.rs b/crates/ui-egui/src/widgets.rs
 index 238259e..bc1cd4c 100644
 --- a/crates/ui-egui/src/widgets.rs
@@ -1643,24 +1810,27 @@ index 238259e..bc1cd4c 100644
  
 diff --git a/crates/ui-egui/src/workspace.rs b/crates/ui-egui/src/workspace.rs
 new file mode 100644
-index 0000000..75cb6d4
+index 0000000..aa2994b
 --- /dev/null
 +++ b/crates/ui-egui/src/workspace.rs
-@@ -0,0 +1,480 @@
+@@ -0,0 +1,538 @@
 +//! Single-document web layout. The host owns the header and all file navigation.
 +//! These controls operate directly on the active DeckCraft session and its undo stack.
 +
 +use crate::{
 +    SlideApp, ViewMode,
-+    icons::{self, Icon},
++    icons::Icon,
 +    ribbon,
 +    theme::{self, Tokens},
 +    widgets,
 +};
 +use deckcraft_engine::Target;
 +use deckcraft_model::{ColorRef, Fill, Shape};
-+use egui::{Align, Align2, Color32, Layout, Rect, Response, RichText, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
++use egui::{Align, Align2, Color32, Layout, Rect, Response, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
 +use serde_json::{Value, json};
++
++mod glyph;
++use glyph::Glyph;
 +
 +#[derive(Default)]
 +pub(crate) struct Workspace {
@@ -1677,18 +1847,19 @@ index 0000000..75cb6d4
 +    t.chrome = t.card;
 +    t.field_bg = t.card;
 +    t.text_field = level(250, 24);
-+    t.canvas = level(245, 24);
-+    t.text = level(10, 250);
++    t.canvas = level(245, 23);
++    t.text = level(0, 255);
 +    t.text_dim = level(115, 163);
-+    t.separator = level(240, 35);
-+    t.border = level(229, 53);
++    t.separator = level(242, 22);
++    t.border = level(229, 64);
 +    t.card_border = t.border;
-+    t.hover = level(245, 38);
++    t.hover = level(245, 23);
 +    t.selected = t.hover;
 +    t.accent = t.text;
 +    t.accent_text = t.card;
 +    t.contextual = t.text;
 +    t.selection = Color32::from_gray(85);
++    t.handle_fill = Color32::WHITE;
 +    t.handle_stroke = Color32::from_gray(82);
 +    t
 +}
@@ -1697,18 +1868,26 @@ index 0000000..75cb6d4
 +    let _ = app.run(id, params);
 +}
 +
-+fn icon(ui: &mut Ui, glyph: Icon, label: &str, enabled: bool, on: bool) -> Response {
++fn icon(ui: &mut Ui, glyph: Glyph, label: &str, enabled: bool, on: bool) -> Response {
 +    let t = Tokens::get(ui.ctx());
 +    let (rect, response) = ui.allocate_exact_size(vec2(28.0, 28.0), if enabled { Sense::click() } else { Sense::hover() });
 +    if on || (enabled && response.hovered()) {
-+        ui.painter().rect_filled(rect, 6.0, t.hover);
++        ui.painter().rect_filled(rect, 8.0, t.hover);
 +    }
-+    icons::paint(ui.painter(), rect.shrink(6.0), glyph, t.text, !enabled);
++    let muted = matches!(glyph, Glyph::PanelRightClose | Glyph::StickyNote | Glyph::BookOpen | Glyph::Minus | Glyph::Plus);
++    let ink = if !enabled {
++        t.text_faint
++    } else if muted && !response.hovered() && !on {
++        t.text_dim
++    } else {
++        t.text
++    };
++    glyph.paint(ui.painter(), rect.center(), ink);
 +    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
 +    response.on_hover_text(label)
 +}
 +
-+fn action(app: &mut SlideApp, ui: &mut Ui, glyph: Icon, label: &str, command: &str, on: bool) {
++fn action(app: &mut SlideApp, ui: &mut Ui, glyph: Glyph, label: &str, command: &str, on: bool) {
 +    if icon(ui, glyph, label, ribbon::enabled(app, command), on).clicked() {
 +        run(app, command, json!({}));
 +    }
@@ -1722,104 +1901,124 @@ index 0000000..75cb6d4
 +    child
 +}
 +
-+pub(crate) fn footer(app: &mut SlideApp, ui: &mut Ui) {
-+    app.workspace.wide = wide(ui);
++fn divider(ui: &mut Ui, compact: bool) {
 +    let t = Tokens::get(ui.ctx());
-+    egui::Panel::bottom("slide_footer").exact_size(36.0).resizable(false).frame(egui::Frame::NONE.fill(t.card)).show(ui, |ui| {
-+        let Some(st) = app.session.active() else { return };
-+        let count = st.doc.slides.len();
-+        let master = st.selection.target != Target::Slides;
-+        let label = if master { "Close master".to_owned() } else { format!("Slide {} of {count}", (st.selection.slide + 1).min(count)) };
-+        let rect = ui.max_rect();
-+        ui.painter().line_segment([rect.left_top(), rect.right_top()], Stroke::new(1.0, t.separator));
-+        let rect = rect.shrink2(vec2(8.0, 4.0));
-+        let mut right = row(ui, rect, true);
-+        action(app, &mut right, Icon::ZoomIn, "Zoom in", "view.zoomIn", false);
-+        let zoom = app.ui.zoom.map(|z| format!("{:.0}%", z * 100.0)).unwrap_or_else(|| "Fit".to_owned());
-+        let (zoom_box, trigger) = right.allocate_exact_size(vec2(56.0, 28.0), Sense::click());
-+        if trigger.hovered() {
-+            right.painter().rect_filled(zoom_box, 6.0, t.hover);
-+        }
-+        right.painter().text(zoom_box.center() - vec2(7.0, 0.0), Align2::CENTER_CENTER, &zoom, theme::font(12.0), t.text_dim);
-+        widgets::chevron(right.painter(), zoom_box.right_center() - vec2(8.0, 0.0), 3.0, t.text_dim);
-+        trigger.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Zoom, {zoom}")));
-+        egui::Popup::menu(&trigger).show(|ui| {
-+            if ui.button("Fit").clicked() {
-+                run(app, "view.fit", json!({}));
-+                ui.close();
++    let (r, _) = ui.allocate_exact_size(vec2(9.0, 16.0), Sense::hover());
++    let inset = if compact { 2.0 } else { 4.0 };
++    ui.painter().rect_filled(Rect::from_min_size(r.min + vec2(inset, 0.0), vec2(1.0, 16.0)), 0.0, t.separator);
++}
++
++fn caption_width(ui: &Ui, text: &str) -> f32 {
++    ui.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), theme::font(12.0), Color32::WHITE).size().x).ceil()
++}
++
++pub(crate) fn footer(app: &mut SlideApp, ui: &mut Ui) {
++    if wide(ui) != app.workspace.wide {
++        app.workspace.expanded = false;
++        app.workspace.wide = wide(ui);
++    }
++    let compact = ui.ctx().content_rect().width() < 640.0;
++    let pad = if compact { 4.0 } else { 6.0 };
++    let t = Tokens::get(ui.ctx());
++    egui::Panel::bottom("slide_footer").exact_size(36.0).resizable(false).show_separator_line(false).frame(egui::Frame::NONE.fill(t.card)).show(
++        ui,
++        |ui| {
++            let Some(st) = app.session.active() else { return };
++            let count = st.doc.slides.len();
++            let master = st.selection.target != Target::Slides;
++            let label = if master { "Close master".to_owned() } else { format!("Slide {} of {count}", (st.selection.slide + 1).min(count)) };
++            let rect = ui.max_rect();
++            ui.painter().rect_filled(rect.with_max_y(rect.top() + 1.0), 0.0, t.separator);
++            let rect = rect.with_min_y(rect.top() + 1.0).shrink2(vec2(8.0, 3.5));
++            let mut right = row(ui, rect, true);
++            action(app, &mut right, Glyph::Plus, "Zoom in", "view.zoomIn", false);
++            let zoom = app.ui.zoom.map(|z| format!("{:.0}%", z * 100.0)).unwrap_or_else(|| "Fit".to_owned());
++            let zoom_width = caption_width(&right, &zoom) + 22.0 + 2.0 * pad;
++            let (zoom_box, trigger) = right.allocate_exact_size(vec2(zoom_width, 28.0), Sense::click());
++            if trigger.hovered() {
++                right.painter().rect_filled(zoom_box, 8.0, t.hover);
 +            }
-+            for percent in [25, 50, 75, 100, 125, 150, 200, 400] {
-+                if ui.button(format!("{percent}%")).clicked() {
-+                    run(app, "view.zoom", json!({"percent":percent}));
++            let ink = if trigger.hovered() { t.text } else { t.text_dim };
++            right.painter().text(zoom_box.left_center() + vec2(pad, 0.0), Align2::LEFT_CENTER, &zoom, theme::font(12.0), ink);
++            Glyph::ChevronDown.paint(right.painter(), zoom_box.right_center() - vec2(pad + 8.0, 0.0), ink);
++            trigger.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Zoom, {zoom}")));
++            egui::Popup::menu(&trigger).show(|ui| {
++                if ui.button("Fit").clicked() {
++                    run(app, "view.fit", json!({}));
 +                    ui.close();
 +                }
++                for percent in [25, 50, 75, 100, 125, 150, 200, 400] {
++                    if ui.button(format!("{percent}%")).clicked() {
++                        run(app, "view.zoom", json!({"percent":percent}));
++                        ui.close();
++                    }
++                }
++                if ui.button("Zoom…").clicked() {
++                    run(app, "view.zoomDialog", json!({}));
++                    ui.close();
++                }
++            });
++            action(app, &mut right, Glyph::Minus, "Zoom out", "view.zoomOut", false);
++            if !master && count > 0 {
++                action(app, &mut right, Glyph::BookOpen, "Reading view", "view.reading", false);
 +            }
-+            if ui.button("Zoom…").clicked() {
-+                run(app, "view.zoomDialog", json!({}));
-+                ui.close();
++            let end = right.available_rect_before_wrap().right();
++            let mut left = row(ui, Rect::from_min_max(rect.min, pos2(end.max(rect.left()), rect.bottom())), false);
++            let button_width = caption_width(&left, &label) + 22.0 + 2.0 * pad;
++            let (r, b) = left.allocate_exact_size(vec2(button_width, 28.0), Sense::click());
++            if b.hovered() {
++                left.painter().rect_filled(r, 8.0, t.hover);
 +            }
-+        });
-+        action(app, &mut right, Icon::ZoomOut, "Zoom out", "view.zoomOut", false);
-+        if !master && count > 0 {
-+            action(app, &mut right, Icon::ViewReadingSmall, "Reading view", "view.reading", false);
-+        }
-+        let end = right.available_rect_before_wrap().right();
-+        let mut left = row(ui, Rect::from_min_max(rect.min, pos2(end.max(rect.left()), rect.bottom())), false);
-+        let button_width = left.fonts_mut(|f| f.layout_no_wrap(label.clone(), theme::font(12.0), t.text_dim).size().x) + 32.0;
-+        let (r, b) = left.allocate_exact_size(vec2(button_width, 28.0), Sense::click());
-+        if b.hovered() {
-+            left.painter().rect_filled(r, 6.0, t.hover);
-+        }
-+        icons::paint(
-+            left.painter(),
-+            Rect::from_center_size(r.left_center() + vec2(12.0, 0.0), vec2(16.0, 16.0)),
-+            Icon::ViewNormalSmall,
-+            t.text_dim,
-+            false,
-+        );
-+        left.painter().text(r.left_center() + vec2(26.0, 0.0), Align2::LEFT_CENTER, &label, theme::font(12.0), t.text_dim);
-+        let hint = if master {
-+            "Close master"
-+        } else if app.workspace.slides {
-+            "Hide slides"
-+        } else {
-+            "Show slides"
-+        };
-+        b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{hint}, {label}")));
-+        if b.on_hover_text(hint).clicked() {
-+            if master {
-+                run(app, "view.closeMaster", json!({}));
-+                app.ui.ribbon_collapsed = true;
++            let ink = if b.hovered() { t.text } else { t.text_dim };
++            Glyph::PanelLeftOpen.paint(left.painter(), r.left_center() + vec2(pad + 8.0, 0.0), ink);
++            left.painter().text(r.left_center() + vec2(pad + 22.0, 0.0), Align2::LEFT_CENTER, &label, theme::font(12.0), ink);
++            let hint = if master {
++                "Close master"
++            } else if app.workspace.slides {
++                "Hide slides"
 +            } else {
-+                app.workspace.slides = app.ui.view != ViewMode::Normal || !app.workspace.slides;
-+                app.ui.view = ViewMode::Normal;
-+                if !app.workspace.slides {
-+                    app.slides_focused = false;
-+                }
-+                if app.workspace.slides && rect.width() < 924.0 {
-+                    app.workspace.expanded = false;
++                "Show slides"
++            };
++            b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{hint}, {label}")));
++            if b.on_hover_text(hint).clicked() {
++                if master {
++                    run(app, "view.closeMaster", json!({}));
++                    app.ui.ribbon_collapsed = true;
++                } else {
++                    app.workspace.slides = app.ui.view != ViewMode::Normal || !app.workspace.slides;
++                    app.ui.view = ViewMode::Normal;
++                    if !app.workspace.slides {
++                        app.slides_focused = false;
++                    }
++                    if app.workspace.slides && !app.workspace.wide {
++                        app.workspace.expanded = false;
++                    }
 +                }
 +            }
-+        }
-+        if master || count == 0 || left.available_width() < 32.0 {
-+            return;
-+        }
-+        left.separator();
-+        if icon(&mut left, Icon::NotesSmall, "Speaker notes", true, app.ui.notes).clicked() {
-+            app.ui.view = ViewMode::Normal;
-+            app.ui.notes = !app.ui.notes;
-+        }
-+        if (!app.ui.notes || app.ui.view == ViewMode::Sorter) && app.ui.view != ViewMode::NotesPage && left.available_width() > 20.0 {
-+            let rect = left.available_rect_before_wrap().shrink2(vec2(0.0, 4.0));
-+            let mut field = left.new_child(UiBuilder::new().max_rect(rect).layout(Layout::top_down(Align::Min)));
-+            field.set_clip_rect(rect.intersect(left.clip_rect()));
-+            crate::status::edit_notes(app, &mut field, true);
-+        }
-+    });
++            if master || count == 0 || left.available_width() < 32.0 {
++                return;
++            }
++            divider(&mut left, compact);
++            let (note, toggle) = left.allocate_exact_size(vec2(16.0, 28.0), Sense::click());
++            let note_ink = if toggle.hovered() || app.ui.notes { t.text } else { t.text_dim };
++            Glyph::StickyNote.paint(left.painter(), note.center(), note_ink);
++            toggle.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Speaker notes"));
++            if toggle.on_hover_text("Speaker notes").clicked() {
++                app.ui.view = ViewMode::Normal;
++                app.ui.notes = !app.ui.notes;
++            }
++            if (!app.ui.notes || app.ui.view == ViewMode::Sorter) && app.ui.view != ViewMode::NotesPage && left.available_width() > 20.0 {
++                let rect = left.available_rect_before_wrap().with_min_x(note.right() + 6.0).shrink2(vec2(0.0, 6.0));
++                let mut field = left.new_child(UiBuilder::new().max_rect(rect).layout(Layout::top_down(Align::Min)));
++                field.set_clip_rect(rect.intersect(left.clip_rect()));
++                crate::status::edit_notes(app, &mut field, true);
++            }
++        },
++    );
 +}
 +
 +fn wide(ui: &Ui) -> bool {
-+    ui.ctx().content_rect().width() >= 940.0
++    ui.ctx().content_rect().width() > 1000.0
 +}
 +
 +fn visible(app: &SlideApp, ui: &Ui) -> bool {
@@ -1839,10 +2038,10 @@ index 0000000..75cb6d4
 +        pos2(anchor.x.clamp(view.left(), (view.right() - 96.0).max(view.left())), anchor.y.clamp(view.top(), (view.bottom() - 32.0).max(view.top())));
 +    let t = Tokens::get(ui.ctx());
 +    egui::Area::new(egui::Id::unique("format_selection")).fixed_pos(pos).movable(false).show(ui.ctx(), |ui| {
-+        let (r, b) = ui.allocate_exact_size(vec2(86.0, 28.0), Sense::click());
-+        ui.painter().rect(r, 6.0, if b.hovered() { t.hover } else { t.card }, Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
-+        icons::paint(ui.painter(), r.shrink2(vec2(6.0, 6.0)).with_max_x(r.left() + 22.0), Icon::Slide, t.text, false);
-+        ui.painter().text(r.left_center() + vec2(28.0, 0.0), Align2::LEFT_CENTER, "Format", theme::font(14.0), t.text);
++        let (r, b) = ui.allocate_exact_size(vec2(85.0, 28.0), Sense::click());
++        ui.painter().rect(r, 8.0, if b.hovered() { t.hover } else { t.card }, Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
++        Glyph::RectangleHorizontal.paint(ui.painter(), r.left_center() + vec2(17.0, 0.0), t.text);
++        ui.painter().text(r.left_center() + vec2(31.0, 0.0), Align2::LEFT_CENTER, "Format", theme::font(14.0), t.text);
 +        b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Format"));
 +        if b.clicked() {
 +            if wide(ui) {
@@ -1856,24 +2055,17 @@ index 0000000..75cb6d4
 +    });
 +}
 +
-+fn heading(ui: &mut Ui, text: &str) {
-+    ui.label(RichText::new(text).font(theme::bold(14.0)));
-+}
-+
-+fn section(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui)) {
++fn section(ui: &mut Ui, title: &str, units: bool, body: impl FnOnce(&mut Ui)) {
 +    let t = Tokens::get(ui.ctx());
-+    let top = ui.next_widget_position();
-+    ui.painter().line_segment([top, top + vec2(ui.available_width(), 0.0)], Stroke::new(1.0, t.separator));
++    let (edge, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
++    ui.painter().rect_filled(edge, 0.0, t.separator);
 +    egui::Frame::NONE.inner_margin(16).show(ui, |ui| {
 +        ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-+        ui.horizontal(|ui| {
-+            heading(ui, title);
-+            if title == "Size and position" {
-+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-+                    ui.label(RichText::new("pt").color(t.text_dim).size(12.0));
-+                });
-+            }
-+        });
++        let (heading, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
++        ui.painter().text(heading.left_center(), Align2::LEFT_CENTER, title, theme::bold(14.0), t.text);
++        if units {
++            ui.painter().text(heading.right_center(), Align2::RIGHT_CENTER, "pt", theme::font(12.0), t.text_dim);
++        }
 +        body(ui);
 +    });
 +}
@@ -1882,12 +2074,22 @@ index 0000000..75cb6d4
 +    let t = Tokens::get(ui.ctx());
 +    let id = ui.scope_id().with(key);
 +    let mut text = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| widgets::fmt_num(value, ""));
-+    let (r, _) = ui.allocate_exact_size(vec2(91.0, 28.0), Sense::hover());
-+    ui.painter().rect_stroke(r, 7.0, Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
-+    ui.painter().text(r.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, key.to_uppercase(), theme::font(12.0), t.text_dim);
-+    let mut input = row(ui, Rect::from_min_max(r.min + vec2(29.0, 0.0), r.max - vec2(5.0, 0.0)), false);
++    let width = if matches!(key, "w" | "x") { 92.0 } else { 91.0 };
++    let (r, _) = ui.allocate_exact_size(vec2(width, 28.0), Sense::hover());
++    ui.painter().rect_stroke(r, 8.0, Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
++    ui.painter().text(r.left_center() + vec2(9.0, 0.0), Align2::LEFT_CENTER, key.to_uppercase(), theme::font(12.0), t.text_dim);
++    let mut input = row(ui, Rect::from_min_max(r.min + vec2(31.0, 0.0), r.max - vec2(9.0, 0.0)), false);
 +    let resp = input
-+        .add(egui::TextEdit::singleline(&mut text).id(id).desired_width(54.0).font(theme::font(14.0)).frame(egui::Frame::NONE))
++        .add(
++            egui::TextEdit::singleline(&mut text)
++                .id(id)
++                .desired_width(width - 40.0)
++                .font(theme::font(14.0))
++                .frame(egui::Frame::NONE)
++                .margin(egui::Margin::ZERO)
++                .min_size(vec2(width - 40.0, 28.0))
++                .align(Align2::LEFT_CENTER),
++        )
 +        .accessible_name(format!("{title} in points"));
 +    if resp.changed() {
 +        ui.data_mut(|d| d.insert_temp(id, text.clone()));
@@ -1933,52 +2135,66 @@ index 0000000..75cb6d4
 +        }
 +        _ => "Automatic".to_owned(),
 +    };
-+    ui.horizontal(|ui| {
-+        let title = if line { "Outline" } else { "Fill" };
-+        ui.label(title);
-+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-+            let (rect, b) = ui.allocate_exact_size(vec2(112.0, 28.0), Sense::click());
-+            if b.hovered() {
-+                ui.painter().rect_filled(rect, 6.0, t.hover);
-+            }
-+            let chip = Rect::from_center_size(rect.left_center() + vec2(12.0, 0.0), vec2(14.0, 14.0));
-+            if let Some(c) = color {
-+                let ink = theme::to_color32(c.resolve(scheme, None));
-+                if line {
-+                    ui.painter().rect_stroke(chip, 3.0, Stroke::new(1.0, ink), egui::StrokeKind::Inside);
-+                } else {
-+                    ui.painter().rect_filled(chip, 3.0, ink);
-+                }
-+            }
-+            let clip = Rect::from_min_max(rect.min + vec2(24.0, 0.0), rect.max - vec2(20.0, 0.0));
-+            ui.painter_at(clip).text(clip.left_center(), Align2::LEFT_CENTER, &label, theme::font(13.0), t.text);
-+            icons::paint(
-+                ui.painter(),
-+                Rect::from_center_size(rect.right_center() - vec2(10.0, 0.0), vec2(14.0, 14.0)),
-+                Icon::ChevronDown,
-+                t.text_dim,
-+                false,
-+            );
-+            b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{title}: {label}")));
-+            widgets::color_popup(&b).show(|ui| {
-+                if line {
-+                    ribbon::outline_menu(app, ui, scheme);
-+                } else if let Some(c) = widgets::color_grid(ui, scheme, Some("No fill")) {
-+                    let params = if let Some(color) = c {
-+                        app.last_fill = ribbon::cref_param(&color);
-+                        json!({"color":app.last_fill})
-+                    } else {
-+                        json!({"none":true})
-+                    };
-+                    run(app, "shape.fill", params);
-+                }
-+                if ui.button("More options…").clicked() {
-+                    run(app, "view.pane", json!({"pane":"format","tab":"fill"}));
-+                    ui.close();
-+                }
-+            });
-+        });
++    let title = if line { "Outline" } else { "Fill" };
++    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());
++    ui.painter().text(r.left_center(), Align2::LEFT_CENTER, title, theme::font(14.0), t.text);
++    let rect = r.with_min_x(r.right() - 112.0);
++    let b = ui.interact(rect, ui.scope_id().with(title), Sense::click());
++    if b.hovered() {
++        ui.painter().rect_filled(rect, 8.0, t.hover);
++    }
++    let chip = Rect::from_center_size(rect.left_center() + vec2(11.0, 0.0), vec2(14.0, 14.0));
++    if let Some(c) = color {
++        let ink = theme::to_color32(c.resolve(scheme, None));
++        if line {
++            ui.painter().rect_stroke(chip, 3.0, Stroke::new(1.0, ink), egui::StrokeKind::Inside);
++        } else {
++            ui.painter().rect_filled(chip, 3.0, ink);
++        }
++    }
++    let offset = if color.is_some() { 26.0 } else { 4.0 };
++    let clip = Rect::from_min_max(rect.min + vec2(offset, 0.0), rect.max - vec2(20.0, 0.0));
++    ui.painter_at(clip).text(clip.left_center(), Align2::LEFT_CENTER, &label, theme::font(14.0), t.text);
++    Glyph::ChevronDown.paint(ui.painter(), rect.right_center() - vec2(12.0, 0.0), t.text_dim);
++    b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{title}: {label}")));
++    widgets::color_popup(&b).show(|ui| {
++        if line {
++            ribbon::outline_menu(app, ui, scheme);
++        } else if let Some(c) = widgets::color_grid(ui, scheme, Some("No fill")) {
++            let params = if let Some(color) = c {
++                app.last_fill = ribbon::cref_param(&color);
++                json!({"color":app.last_fill})
++            } else {
++                json!({"none":true})
++            };
++            run(app, "shape.fill", params);
++        }
++        if ui.button("More options…").clicked() {
++            run(app, "view.pane", json!({"pane":"format","tab":"fill"}));
++            ui.close();
++        }
 +    });
++}
++
++fn dropdown(ui: &mut Ui, label: &str, value: &str, width: f32, enabled: bool, items: impl FnOnce(&mut Ui)) {
++    let t = Tokens::get(ui.ctx());
++    let (r, button) = ui.allocate_exact_size(vec2(width, 28.0), if enabled { Sense::click() } else { Sense::hover() });
++    if enabled && button.hovered() {
++        ui.painter().rect_filled(r, 8.0, t.hover);
++    }
++    ui.painter().rect_stroke(r, 8.0, Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
++    let clip = Rect::from_min_max(r.min + vec2(9.0, 0.0), r.max - vec2(25.0, 0.0));
++    ui.painter_at(clip).text(clip.left_center(), Align2::LEFT_CENTER, value, theme::font(14.0), if enabled { t.text } else { t.text_faint });
++    Glyph::ChevronDown.paint(ui.painter(), r.right_center() - vec2(17.0, 0.0), t.text_dim);
++    button.widget_info(|| egui::WidgetInfo {
++        current_text_value: (!value.is_empty()).then(|| value.to_owned()),
++        ..egui::WidgetInfo::labeled(egui::Role::ComboBox, enabled, label)
++    });
++    if enabled {
++        egui::Popup::menu(&button).width(width.max(140.0)).show(|ui| {
++            egui::ScrollArea::vertical().max_height(360.0).show(ui, items);
++        });
++    }
 +}
 +
 +fn strip(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
@@ -1994,7 +2210,7 @@ index 0000000..75cb6d4
 +    let family = st["font"].as_str().unwrap_or("");
 +    let size = st["size"].as_f64().map(|v| widgets::fmt_num(v, "")).unwrap_or_default();
 +    ui.horizontal(|ui| {
-+        widgets::dropdown(ui, "Font", family, 118.0, enabled, |ui| {
++        dropdown(ui, "Font", family, 119.0, enabled, |ui| {
 +            for f in ribbon::font_families(app) {
 +                if ui.button(f.as_str()).clicked() {
 +                    run(app, "format.font", json!({"family":f}));
@@ -2002,7 +2218,7 @@ index 0000000..75cb6d4
 +                }
 +            }
 +        });
-+        widgets::dropdown(ui, "Font size", &size, 64.0, enabled, |ui| {
++        dropdown(ui, "Font size", &size, 64.0, enabled, |ui| {
 +            for &v in deckcraft_engine::cmd::format::SIZES.iter() {
 +                if ui.button(widgets::fmt_num(v, "")).clicked() {
 +                    run(app, "format.size", json!({"size":v}));
@@ -2013,18 +2229,18 @@ index 0000000..75cb6d4
 +    });
 +    let on = |key: &str| st[key].as_bool().unwrap_or(false);
 +    strip(ui, |ui| {
-+        action(app, ui, Icon::Bold, "Bold", "format.bold", on("bold"));
-+        action(app, ui, Icon::Italic, "Italic", "format.italic", on("italic"));
-+        action(app, ui, Icon::Underline, "Underline", "format.underline", on("underline"));
-+        ui.separator();
-+        let button = icon(ui, Icon::FontColor, "Text color", enabled, false);
++        action(app, ui, Glyph::Bold, "Bold", "format.bold", on("bold"));
++        action(app, ui, Glyph::Italic, "Italic", "format.italic", on("italic"));
++        action(app, ui, Glyph::Underline, "Underline", "format.underline", on("underline"));
++        divider(ui, false);
++        let button = icon(ui, Glyph::Baseline, "Text color", enabled, false);
 +        widgets::color_popup(&button).show(|ui| {
 +            if let Some(c) = widgets::color_grid(ui, scheme, Some("Automatic")) {
 +                let color = c.as_ref().map(ribbon::cref_param).unwrap_or_else(|| json!("tx1"));
 +                run(app, "format.color", json!({"color":color}));
 +            }
 +        });
-+        let more = icon(ui, Icon::More, "More text options", true, false);
++        let more = icon(ui, Glyph::Ellipsis, "More text options", true, false);
 +        egui::Popup::menu(&more).show(|ui| {
 +            ribbon::menu_item(app, ui, Icon::Fonts, "Font…", "format.fontDialog", json!({}));
 +            ribbon::menu_item(app, ui, Icon::AlignLeft, "Paragraph…", "format.paragraphDialog", json!({}));
@@ -2033,11 +2249,11 @@ index 0000000..75cb6d4
 +        });
 +    });
 +    strip(ui, |ui| {
-+        action(app, ui, Icon::AlignLeft, "Align left", "format.alignLeft", st["align"] == "l");
-+        action(app, ui, Icon::AlignCenter, "Center", "format.alignCenter", st["align"] == "ctr");
-+        action(app, ui, Icon::AlignRight, "Align right", "format.alignRight", st["align"] == "r");
-+        ui.separator();
-+        let button = icon(ui, Icon::AlignText, "Vertical alignment", enabled, false);
++        action(app, ui, Glyph::TextAlignStart, "Align left", "format.alignLeft", st["align"] == "l");
++        action(app, ui, Glyph::TextAlignCenter, "Center", "format.alignCenter", st["align"] == "ctr");
++        action(app, ui, Glyph::TextAlignEnd, "Align right", "format.alignRight", st["align"] == "r");
++        divider(ui, false);
++        let button = icon(ui, Glyph::AlignVerticalJustifyCenter, "Vertical alignment", enabled, false);
 +        egui::Popup::menu(&button).show(|ui| {
 +            for (label, value) in [("Top", "top"), ("Middle", "middle"), ("Bottom", "bottom")] {
 +                if ui.button(label).clicked() {
@@ -2046,18 +2262,18 @@ index 0000000..75cb6d4
 +                }
 +            }
 +        });
-+        action(app, ui, Icon::Bullets, "Bullets", "format.bullets", on("bullets"));
++        action(app, ui, Glyph::List, "Bullets", "format.bullets", on("bullets"));
 +    });
 +}
 +
 +fn arrange(app: &mut SlideApp, ui: &mut Ui) {
 +    strip(ui, |ui| {
-+        action(app, ui, Icon::BringToFront, "Bring to front", "arrange.bringToFront", false);
-+        action(app, ui, Icon::SendToBack, "Send to back", "arrange.sendToBack", false);
-+        ui.separator();
-+        let button = icon(ui, Icon::AlignObjects, "Align objects", true, false);
++        action(app, ui, Glyph::BringToFront, "Bring to front", "arrange.bringToFront", false);
++        action(app, ui, Glyph::SendToBack, "Send to back", "arrange.sendToBack", false);
++        divider(ui, false);
++        let button = icon(ui, Glyph::AlignHorizontalJustifyCenter, "Align objects", true, false);
 +        egui::Popup::menu(&button).show(|ui| ribbon::align_menu(app, ui));
-+        let button = icon(ui, Icon::Rotate, "Rotate", true, false);
++        let button = icon(ui, Glyph::RotateCw, "Rotate", true, false);
 +        egui::Popup::menu(&button).show(|ui| {
 +            for (i, label, cmd) in [
 +                (Icon::RotateRight, "Rotate right 90°", "arrange.rotateRight"),
@@ -2068,7 +2284,7 @@ index 0000000..75cb6d4
 +                ribbon::menu_item(app, ui, i, label, cmd, json!({}));
 +            }
 +        });
-+        if icon(ui, Icon::SelectionPane, "Selection pane", true, false).clicked() {
++        if icon(ui, Glyph::Layers, "Selection pane", true, false).clicked() {
 +            run(app, "view.pane", json!({"pane":"selection"}));
 +        }
 +    });
@@ -2087,43 +2303,260 @@ index 0000000..75cb6d4
 +    let single = st.selection.shapes.len() == 1;
 +    let title = if single { sh.name.clone() } else { format!("{} objects", st.selection.shapes.len()) };
 +    let key = (st.uid, st.selection.slide, sh.id.0);
-+    let scheme = st.doc.masters.first().map(|m| m.scheme()).unwrap_or_else(|| deckcraft_model::Theme::default().colors);
++    let scheme = deckcraft_engine::cmd::text::ctx_for(&st.doc, &st.selection)
++        .map(|ctx| ctx.scheme)
++        .unwrap_or_else(|| deckcraft_model::Theme::default().colors);
 +    let t = Tokens::get(ui.ctx());
-+    egui::Panel::right("selection_inspector").resizable(false).exact_size(224.0).frame(egui::Frame::NONE.fill(t.card)).show(ui, |ui| {
-+        ui.spacing_mut().item_spacing.y = 0.0;
-+        let rect = ui.max_rect();
-+        ui.painter().line_segment([rect.left_top(), rect.left_bottom()], Stroke::new(1.0, t.separator));
-+        let (header, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
-+        icons::paint(ui.painter(), Rect::from_center_size(header.left_center() + vec2(24.0, 0.0), vec2(16.0, 16.0)), Icon::Slide, t.text, false);
-+        let label = Rect::from_min_max(header.min + vec2(40.0, 0.0), header.max - vec2(42.0, 0.0));
-+        ui.painter_at(label).text(label.left_center(), Align2::LEFT_CENTER, &title, theme::bold(14.0), t.text);
-+        ui.interact(label, ui.scope_id().with("object_name"), Sense::hover()).on_hover_text(&title);
-+        let mut end = row(ui, Rect::from_center_size(header.right_center() - vec2(24.0, 0.0), vec2(28.0, 28.0)), false);
-+        if icon(&mut end, Icon::ChevronRight, "Hide formatting", true, false).clicked() {
-+            app.workspace.expanded = false;
-+            app.workspace.hidden = wide(ui);
-+        }
-+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-+            ui.push_id(key, |ui| {
-+                if single {
-+                    section(ui, "Size and position", |ui| {
-+                        ui.horizontal(|ui| {
-+                            measure(app, ui, "w", "Width", x.w, true);
-+                            measure(app, ui, "h", "Height", x.h, true);
++    egui::Panel::right("selection_inspector")
++        .resizable(false)
++        .show_separator_line(false)
++        .exact_size(224.0)
++        .frame(egui::Frame::NONE.fill(t.card))
++        .show(ui, |ui| {
++            ui.spacing_mut().item_spacing.y = 0.0;
++            let rect = ui.max_rect();
++            ui.painter().rect_filled(rect.with_max_x(rect.left() + 1.0), 0.0, t.separator);
++            let mut content = ui.new_child(UiBuilder::new().max_rect(rect.with_min_x(rect.left() + 1.0)).layout(Layout::top_down(Align::Min)));
++            let ui = &mut content;
++            let (header, _) = ui.allocate_exact_size(vec2(ui.available_width(), 43.0), Sense::hover());
++            Glyph::RectangleHorizontal.paint(ui.painter(), header.left_center() + vec2(24.0, 0.0), t.text);
++            let label = Rect::from_min_max(header.min + vec2(40.0, 0.0), header.max - vec2(42.0, 0.0));
++            ui.painter_at(label).text(label.left_center(), Align2::LEFT_CENTER, &title, theme::bold(14.0), t.text);
++            ui.interact(label, ui.scope_id().with("object_name"), Sense::hover()).on_hover_text(&title);
++            let mut end = row(ui, Rect::from_center_size(header.right_center() - vec2(26.0, 0.0), vec2(28.0, 28.0)), false);
++            if icon(&mut end, Glyph::PanelRightClose, "Hide formatting", true, false).clicked() {
++                app.workspace.expanded = false;
++                app.workspace.hidden = wide(ui);
++            }
++            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
++                ui.push_id(key, |ui| {
++                    if single {
++                        section(ui, "Size and position", true, |ui| {
++                            ui.horizontal(|ui| {
++                                measure(app, ui, "w", "Width", x.w, true);
++                                measure(app, ui, "h", "Height", x.h, true);
++                            });
++                            ui.horizontal(|ui| {
++                                measure(app, ui, "x", "Horizontal position", x.x, false);
++                                measure(app, ui, "y", "Vertical position", x.y, false);
++                            });
 +                        });
-+                        ui.horizontal(|ui| {
-+                            measure(app, ui, "x", "Horizontal position", x.x, false);
-+                            measure(app, ui, "y", "Vertical position", x.y, false);
-+                        });
++                    }
++                    section(ui, "Appearance", false, |ui| {
++                        appearance(app, ui, &sh, &scheme, false);
++                        appearance(app, ui, &sh, &scheme, true);
 +                    });
-+                }
-+                section(ui, "Appearance", |ui| {
-+                    appearance(app, ui, &sh, &scheme, false);
-+                    appearance(app, ui, &sh, &scheme, true);
++                    section(ui, "Text", false, |ui| text_controls(app, ui, &scheme));
++                    section(ui, "Arrange", false, |ui| arrange(app, ui));
 +                });
-+                section(ui, "Text", |ui| text_controls(app, ui, &scheme));
-+                section(ui, "Arrange", |ui| arrange(app, ui));
 +            });
 +        });
-+    });
++}
+diff --git a/crates/ui-egui/src/workspace/glyph.rs b/crates/ui-egui/src/workspace/glyph.rs
+new file mode 100644
+index 0000000..09e0631
+--- /dev/null
++++ b/crates/ui-egui/src/workspace/glyph.rs
+@@ -0,0 +1,202 @@
++//! Lucide paths in the 24-unit view box, drawn at 16 logical pixels. See the
++//! bundled Lucide.txt for the ISC and MIT licenses. These are UI glyphs only.
++use egui::{Color32, Painter, Pos2, Shape, Stroke, vec2};
++
++#[derive(Copy, Clone)]
++pub(super) enum Glyph {
++    PanelRightClose,
++    RectangleHorizontal,
++    Bold,
++    Italic,
++    Underline,
++    Baseline,
++    Ellipsis,
++    TextAlignStart,
++    TextAlignCenter,
++    TextAlignEnd,
++    AlignVerticalJustifyCenter,
++    List,
++    BringToFront,
++    SendToBack,
++    AlignHorizontalJustifyCenter,
++    RotateCw,
++    Layers,
++    PanelLeftOpen,
++    StickyNote,
++    BookOpen,
++    Minus,
++    Plus,
++    ChevronDown,
++}
++
++impl Glyph {
++    pub(super) fn paint(self, p: &Painter, center: Pos2, ink: Color32) {
++        use Glyph::*;
++        const SCALE: f32 = 16.0 / 24.0;
++        let stroke = Stroke::new(1.75 * SCALE, ink);
++        let point = |x: f32, y: f32| center + vec2(x - 12.0, y - 12.0) * SCALE;
++        let dot = |x, y, r| {
++            p.circle_filled(point(x, y), r * SCALE, ink);
++        };
++        let line = |pts: &[(f32, f32)]| {
++            p.add(Shape::line(pts.iter().map(|&(x, y)| point(x, y)).collect(), stroke));
++            for &(x, y) in [pts.first().unwrap(), pts.last().unwrap()] {
++                dot(x, y, 0.875);
++            }
++        };
++        let h = |x, y, end| line(&[(x, y), (end, y)]);
++        let v = |x, y, end| line(&[(x, y), (x, end)]);
++        // Keep fractional corner radii and stroke widths at every screen density.
++        let rect = |x: f32, y: f32, w: f32, h: f32| {
++            let (r, b) = (x + w, y + h);
++            let mut path = Vec::with_capacity(20);
++            for (cx, cy, start) in [(r - 2., y + 2., -90.), (r - 2., b - 2., 0.), (x + 2., b - 2., 90.), (x + 2., y + 2., 180.)] {
++                for i in 0..=4 {
++                    let a = (start + i as f32 * 22.5).to_radians();
++                    path.push(point(cx + 2. * a.cos(), cy + 2. * a.sin()));
++                }
++            }
++            p.add(Shape::closed_line(path, stroke));
++        };
++        let arc = |x: f32, y: f32, r: f32, start: f32, end: f32| {
++            let n = ((end - start).abs() / 12.).ceil() as usize;
++            line(
++                &(0..=n)
++                    .map(|i| {
++                        let a = (start + (end - start) * i as f32 / n as f32).to_radians();
++                        (x + r * a.cos(), y + r * a.sin())
++                    })
++                    .collect::<Vec<_>>(),
++            );
++        };
++        match self {
++            PanelRightClose | PanelLeftOpen => {
++                rect(3., 3., 18., 18.);
++                let (bar, x) = if matches!(self, PanelRightClose) { (15., 8.) } else { (9., 14.) };
++                v(bar, 3., 21.);
++                line(&[(x, 9.), (x + 3., 12.), (x, 15.)]);
++            }
++            RectangleHorizontal => rect(2., 5., 20., 14.),
++            Bold => {
++                h(6., 12., 15.);
++                arc(15., 16., 4., -90., 90.);
++                line(&[(15., 20.), (7., 20.), (6.3, 19.7), (6., 19.), (6., 5.), (6.3, 4.3), (7., 4.), (14., 4.)]);
++                arc(14., 8., 4., -90., 90.);
++            }
++            Italic => {
++                h(19., 4., 10.);
++                h(14., 20., 5.);
++                line(&[(15., 4.), (9., 20.)]);
++            }
++            Underline => {
++                v(6., 4., 10.);
++                arc(12., 10., 6., 180., 0.);
++                v(18., 10., 4.);
++                h(4., 20., 20.);
++            }
++            Baseline => {
++                h(4., 20., 20.);
++                line(&[(6., 16.), (12., 4.), (18., 16.)]);
++                h(8., 12., 16.);
++            }
++            Ellipsis => {
++                for x in [5., 12., 19.] {
++                    dot(x, 12., 1.875);
++                }
++            }
++            TextAlignStart | TextAlignCenter | TextAlignEnd => {
++                h(3., 5., 21.);
++                let (x1, x2, x3) = match self {
++                    TextAlignStart => (3., 15., 3.),
++                    TextAlignCenter => (7., 17., 5.),
++                    _ => (9., 21., 7.),
++                };
++                h(x1, 12., x2);
++                h(x3, 19., x3 + 14.);
++            }
++            AlignVerticalJustifyCenter => {
++                rect(5., 16., 14., 6.);
++                rect(7., 2., 10., 6.);
++                h(2., 12., 22.);
++            }
++            List => {
++                for y in [5., 12., 19.] {
++                    dot(3., y, 0.875);
++                    h(8., y, 21.);
++                }
++            }
++            BringToFront => {
++                rect(8., 8., 8., 8.);
++                line(&[(4., 10.), (2.6, 9.4), (2., 8.), (2., 4.), (2.6, 2.6), (4., 2.), (8., 2.), (9.4, 2.6), (10., 4.)]);
++                line(&[(14., 20.), (14.6, 21.4), (16., 22.), (20., 22.), (21.4, 21.4), (22., 20.), (22., 16.), (21.4, 14.6), (20., 14.)]);
++            }
++            SendToBack => {
++                rect(14., 14., 8., 8.);
++                rect(2., 2., 8., 8.);
++                line(&[(7., 14.), (7., 15.), (7.6, 16.4), (9., 17.), (10., 17.)]);
++                line(&[(14., 7.), (15., 7.), (16.4, 7.6), (17., 9.), (17., 10.)]);
++            }
++            AlignHorizontalJustifyCenter => {
++                rect(2., 5., 6., 14.);
++                rect(16., 7., 6., 10.);
++                v(12., 2., 22.);
++            }
++            RotateCw => {
++                arc(12., 12., 9., 0., 270.);
++                line(&[(12., 3.), (14.5, 3.35), (16.7, 4.25), (18.74, 5.74), (21., 8.)]);
++                line(&[(21., 3.), (21., 8.), (16., 8.)]);
++            }
++            Layers => {
++                line(&[(2., 7.), (2.6, 6.08), (11.17, 2.18), (12., 2.), (12.83, 2.18), (21.4, 6.08), (22., 7.)]);
++                for y in [7., 12., 17.] {
++                    line(&[(2., y), (2.58, y + 0.91), (11.18, y + 4.82), (12., y + 5.), (12.83, y + 4.82), (21.41, y + 0.92), (22., y)]);
++                }
++            }
++            StickyNote => {
++                line(&[
++                    (21., 9.),
++                    (20.3, 7.29),
++                    (16.71, 3.71),
++                    (15., 3.),
++                    (5., 3.),
++                    (3.6, 3.6),
++                    (3., 5.),
++                    (3., 19.),
++                    (3.6, 20.4),
++                    (5., 21.),
++                    (19., 21.),
++                    (20.4, 20.4),
++                    (21., 19.),
++                    (21., 9.),
++                ]);
++                line(&[(15., 3.), (15., 8.), (15.3, 8.7), (16., 9.), (21., 9.)]);
++            }
++            BookOpen => {
++                v(12., 5., 21.);
++                for s in [1.0_f32, -1.0] {
++                    let at = |x: f32, y: f32| (12.0 + s * x, y);
++                    line(&[
++                        at(0., 5.),
++                        at(1.8, 3.5),
++                        at(4., 3.),
++                        at(8., 3.),
++                        at(9.4, 3.6),
++                        at(10., 5.),
++                        at(10., 17.),
++                        at(9.4, 18.4),
++                        at(8., 19.),
++                        at(4., 19.),
++                        at(1.8, 19.5),
++                        at(0., 21.),
++                    ]);
++                }
++            }
++            Minus => h(5., 12., 19.),
++            Plus => {
++                h(5., 12., 19.);
++                v(12., 5., 19.);
++            }
++            ChevronDown => line(&[(6., 9.), (12., 15.), (18., 9.)]),
++        }
++    }
 +}

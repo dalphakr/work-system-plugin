@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { describeFileAction } from "../craft-kit/menu.ts";
 import {
   anchorPlace,
   clipRange,
@@ -394,6 +395,42 @@ test("the header dispatches native actions only to its own workbook", async () =
     },
   );
   assert.equal(new Set(commands.map(({ id }) => id)).size, commands.length);
+  assert.deepEqual(
+    commands.filter((c) => c.separator).map((c) => c.id),
+    [
+      "row-above",
+      "chart",
+      "text-color",
+      "conditional",
+      "validation",
+      "recalculate",
+    ],
+  );
+  const insert = commands.filter((c) => c.menu === "Insert");
+  assert.equal(describeFileAction(insert[0]).menuIcon, "plus");
+  assert.equal(describeFileAction(insert[0], true).icon, "plus");
+  assert.deepEqual(
+    insert.map((c) => describeFileAction(c).icon),
+    [
+      "betweenHorizontalStart",
+      "betweenHorizontalEnd",
+      "betweenVerticalStart",
+      "betweenVerticalEnd",
+      "chartColumn",
+      "imagePlus",
+      "link",
+    ],
+  );
+  assert.equal(describeFileAction(insert.at(-1)).shortcut, "⌘K");
+  for (const [id, icon, legacy] of [
+    ["bold", "letterText", "format"],
+    ["sort-asc", "table2", "table"],
+    ["insert-project-picture", "imagePlus", "image"],
+  ]) {
+    const action = commands.find((c) => c.id === id);
+    assert.equal(describeFileAction(action).icon, icon);
+    assert.equal(describeFileAction(action, true).icon, legacy);
+  }
   const groups = new Set();
   for (const command of commands) {
     if (command.placement === "toolbar")

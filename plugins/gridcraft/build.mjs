@@ -1,10 +1,24 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import { buildCraftPlugin } from "@work-system/craft-plugin-kit/build";
 
 // Google Fonts ofl/gothica1 at 3ab2d94b73baca0964033f6bcb0346fdba01a374.
-// Only the plugin guest includes these font bytes. The engine is built from the pinned source and engine.patch.
+// Static Latin instances from @fontsource-variable/{geist,geist-mono} 5.3.0.
+// Only Sheet's interface uses these faces. Document fonts are independent.
 for (const [path, sha256] of Object.entries({
+  "fonts/Geist-Regular.ttf":
+    "54a0bb58f34f8c1a423ea2079816ac9bcc145ab1a5721a39c59c0cd4d9448a0d",
+  "fonts/Geist-Medium.ttf":
+    "3aebc245ea49bd6dd1ab5487e47c4dc90d5c54a143cbbbd11aaae741e274af4b",
+  "fonts/GeistMono-Regular.ttf":
+    "b9b2e2ec9cd7d141bbb05ff2925259f9bf6527e637e84d0985096b66e5d670dc",
+  "licenses/Geist-OFL.txt":
+    "71609cbb5c78b5870d712eab73a31d76622635c6ed034ab5cee3b9ecbda8685f",
+  "licenses/GeistMono-OFL.txt":
+    "cc815ed4fc045f0e991abb10395b7932bd028c6a067deb13316d6002105074e6",
+  "licenses/Lucide.txt":
+    "b495047bd93a9b06913511076f504daba17d5bbeb3e0650f3bb53a4220329c57",
   "fonts/GothicA1-Regular.ttf":
     "211151bea98098c579610ab1114bb1bfe909057207db561f357b896d076c21ac",
   "licenses/GothicA1-OFL.txt":
@@ -12,12 +26,15 @@ for (const [path, sha256] of Object.entries({
 })) {
   const bytes = await readFile(new URL(path, import.meta.url));
   if (createHash("sha256").update(bytes).digest("hex") !== sha256)
-    throw Error(`Unexpected GridCraft PDF font asset: ${path}`);
+    throw Error(`Unexpected Sheet asset: ${path}`);
 }
 
 // GridCraft's web release (storytold/gridcraft, MIT OR Apache-2.0). Change the
 // version and the digest from the release's SHA256SUMS.txt together.
 const version = "0.20.0";
+process.env.WS_SHEET_FONT_DIR = fileURLToPath(
+  new URL("./fonts/", import.meta.url),
+);
 const { zip } = await buildCraftPlugin({
   root: new URL(".", import.meta.url),
   id: "gridcraft",

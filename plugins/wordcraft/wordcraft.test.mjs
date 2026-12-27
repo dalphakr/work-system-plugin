@@ -617,6 +617,29 @@ test("the host dispatches each document action only to its linked editor", async
     [...new Set(primary.map((item) => item.menu ?? item.id))],
     ["undo", "redo", "Insert", "Format", "Review"],
   );
+  assert.deepEqual(
+    primary.slice(0, 2).map((i) => i.presentation),
+    ["icon", "icon"],
+  );
+  assert.deepEqual(
+    primary.filter((i) => i.menuIcon).map((i) => i.menuIcon),
+    ["plus", "letterText", "bookCheck"],
+  );
+  assert.deepEqual(
+    primary
+      .filter((i) => i.menu === "Insert")
+      .map((i) => [i.icon, !!i.separator, i.shortcut ?? ""]),
+    [
+      ["table", true, ""],
+      ["imagePlus", false, ""],
+      ["separatorHorizontal", true, "⌘↩"],
+      ["asterisk", false, "⌥⌘F"],
+      ["tableOfContents", false, ""],
+      ["panelTop", false, ""],
+    ],
+  );
+  assert.ok(action("footer"));
+  assert.ok(action("insert-tools"));
   assert.equal(new Set(menu.map(({ id }) => id)).size, menu.length);
   assert.equal(menu.filter((item) => item.group === "export").length, 14);
   assert.equal(
