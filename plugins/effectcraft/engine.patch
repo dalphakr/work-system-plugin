@@ -998,6 +998,340 @@ index e3bb98c..a854df8 100644
      ui.add_space(14.0);
      let links: [(Icon, &str, &str, &'static str); 4] = [
          (Icon::Chat, "Join the ArtCraft Discord", effectcraft_engine::links::DISCORD, "help.discord"),
+diff --git a/crates/ui-egui/src/panels/graph.rs b/crates/ui-egui/src/panels/graph.rs
+index 4a25295..c11fd8b 100644
+--- a/crates/ui-egui/src/panels/graph.rs
++++ b/crates/ui-egui/src/panels/graph.rs
+@@ -496,8 +496,126 @@ fn reference_graph(app: &EffectcraftApp, view: GraphView, plot: Rect, speed: boo
+     }
+ }
+ 
++/// Motion uses round major intervals with the labels *below* the grid lines.
++/// Keep a nearby zero in view without flattening animation around a large offset.
++fn motion_step(raw: f64) -> f64 {
++    let raw = raw.max(1e-9);
++    let mag = 10_f64.powf(raw.log10().floor());
++    let n = raw / mag;
++    [1.0, 2.0, 4.0, 5.0, 10.0].into_iter().find(|multiple| n <= multiple + 1e-10).unwrap_or(10.0) * mag
++}
++
++fn motion_range(mut lo: f64, mut hi: f64) -> (f64, f64) {
++    if !lo.is_finite() || !hi.is_finite() || hi < lo || !(hi - lo).is_finite() {
++        return (0.0, 100.0);
++    }
++    let span = hi - lo;
++    if span < 1e-9 {
++        let margin = (lo.abs() * 0.05).max(1.0);
++        lo -= margin;
++        hi += margin;
++    } else if lo.abs().min(hi.abs()) <= span {
++        lo = lo.min(0.0);
++        hi = hi.max(0.0);
++    }
++    let step = motion_step((hi - lo) / 3.0);
++    let a = (lo / step).floor() * step;
++    let b = (hi / step).ceil() * step;
++    if a.is_finite() && b.is_finite() && b > a && (b - a).is_finite() { (a, b) } else { (lo, hi) }
++}
++
++/// Never accumulate rounding errors or loop on a sub-ULP step at large offsets.
++fn motion_ticks(lo: f64, hi: f64, height: f32) -> (f64, Vec<f64>) {
++    let intervals = (height / 54.0).floor().clamp(1.0, 3.0);
++    let step = motion_step((hi - lo) / f64::from(intervals));
++    let start = (lo / step - 1e-10).ceil();
++    let mut ticks: Vec<f64> = Vec::new();
++    for i in 0..=4 {
++        let v = (start + i as f64) * step;
++        if v > hi + step * 1e-9 {
++            break;
++        }
++        if v.is_finite() && v >= lo - step * 1e-9 && ticks.last().is_none_or(|last| v > *last) {
++            ticks.push(v);
++        }
++    }
++    (step, ticks)
++}
++
++/// The same strokes identify the real series in the plot and in the legend.
++fn motion_line(p: &egui::Painter, points: Vec<Pos2>, color: Color32, dashed: bool) {
++    if points.len() < 2 || points.iter().any(|v| !v.is_finite()) {
++        return;
++    }
++    let stroke = Stroke::new(1.5, color);
++    // A deep manual zoom may put points millions of pixels beyond the view.
++    // Cap tessellation cost without dropping the underlying curve.
++    if dashed && points.windows(2).map(|s| s[0].distance(s[1])).sum::<f32>() <= 65536.0 {
++        p.extend(egui::Shape::dashed_line(&points, stroke, 4.0, 3.0));
++    } else {
++        p.add(egui::Shape::line(points, stroke));
++    }
++}
++
++fn motion_name(c: &Curve<'_>, speed: bool, with_layer: bool) -> String {
++    let mut name = if with_layer { format!("{} · {}", c.layer.name, c.prop.name) } else { c.prop.name.clone() };
++    if shown_dims(c.layer, c.prop) > 1 && (!speed || c.editable) {
++        let axes = if matches!(c.prop.value, Value::Color(_)) {
++            ["R", "G", "B", "A"]
++        } else if c.prop.match_id == "levels" {
++            ["L", "R", "C", "LFE"]
++        } else {
++            ["X", "Y", "Z", "W"]
++        };
++        name.push(' ');
++        name.push_str(axes[c.dim]);
++    }
++    name
++}
++
++fn motion_legend(ui: &mut egui::Ui, p: &egui::Painter, area: Rect, cs: &[Curve<'_>], speed: bool, t: &Tokens, label_width: f32) {
++    let Some(first) = cs.first() else { return };
++    let with_layer = cs.iter().any(|c| c.layer.id != first.layer.id);
++    let right = area.right() - (label_width + 20.0).max(56.0);
++    let available = right - area.left() - 8.0;
++    if available < 52.0 {
++        return;
++    }
++    let measure = |s: &str| p.layout_no_wrap(s.to_owned(), Tokens::ui(12.0), t.text_dim).size().x;
++    let count = cs.len().min((((available - 4.0) / 64.0).floor() as usize).max(1));
++    let mut labels = Vec::with_capacity(count);
++    let mut width = 16.0;
++    let mut clipped = count < cs.len();
++    for c in cs.iter().take(count) {
++        let label = motion_name(c, speed, with_layer);
++        let requested = measure(&label);
++        let budget = ((available - 4.0) / count as f32 - 32.0).max(0.0);
++        let text_w = requested.min(budget);
++        clipped |= requested > text_w;
++        labels.push((label, text_w));
++        width += 20.0 + text_w;
++    }
++    width += 12.0 * (count - 1) as f32;
++    let legend = Rect::from_min_size(pos2(right - width, area.top() + 8.0), vec2(width, 24.0));
++    p.rect_filled(legend, 8.0, t.panel_bg);
++    p.rect_stroke(legend, 8.0, Stroke::new(1.0, t.separator), StrokeKind::Outside);
++    let mut start = legend.left_center() + vec2(8.0, 0.0);
++    for (i, (label, w)) in labels.iter().enumerate() {
++        let c = &cs[i];
++        motion_line(p, vec![start, start + vec2(14.0, 0.0)], c.color, c.color == t.text_dim);
++        widgets::text_fit(p, start + vec2(20.0, 0.0), Align2::LEFT_CENTER, label, Tokens::ui(12.0), w + 0.5, t.text_dim);
++        start.x += 32.0 + w;
++    }
++    if clipped {
++        let response = ui.interact(legend, egui::Id::unique("graph-legend"), Sense::hover());
++        if response.hovered() {
++            response.on_hover_text(cs.iter().map(|c| motion_name(c, speed, with_layer)).collect::<Vec<_>>().join("\n"));
++        }
++    }
++}
++
+ /// The value range that fits every curve point and key handle (with a margin).
+-fn auto_range(cs: &[Curve], speed: bool) -> (f64, f64) {
++fn auto_range(cs: &[Curve], speed: bool, compact: bool) -> (f64, f64) {
+     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+     for c in cs {
+         for (_, v) in &c.pts {
+@@ -517,6 +635,9 @@ fn auto_range(cs: &[Curve], speed: bool) -> (f64, f64) {
+     if speed {
+         lo = lo.min(0.0);
+     }
++    if compact {
++        return motion_range(lo, hi);
++    }
+     if (hi - lo).abs() < 1e-9 {
+         hi = lo + 1.0;
+     }
+@@ -576,16 +697,35 @@ fn fit_on_open(app: &mut EffectcraftApp, ctx: &egui::Context, cs: &[Curve], tm:
+ }
+ 
+ /// Draw the Graph Editor into `area` (the right side of the Timeline) and queue edits.
+-pub(crate) fn show(app: &mut EffectcraftApp, ui: &mut egui::Ui, p: &egui::Painter, view: GraphView, area: Rect, actions: &mut Actions) {
++pub(crate) fn show(app: &mut EffectcraftApp, ui: &mut egui::Ui, p: &egui::Painter, view: GraphView, area: Rect, compact: bool, actions: &mut Actions) {
+     let GraphView { comp, ectx, tm } = view;
+     let t = app.tokens;
+-    let pal = GraphPalette::new(&t);
++    let mut pal = GraphPalette::new(&t);
++    if cfg!(target_arch = "wasm32") {
++        pal.grid = t.separator;
++        pal.handle = t.text_dim;
++        pal.key = t.panel_bg;
++        pal.key_muted = t.hover;
++        pal.box_line = t.text;
++        pal.box_fill = t.panel_bg;
++        pal.dims = [t.text, t.text_dim, t.text, t.text_dim];
++        pal.props = [t.text, t.text_dim, t.text, t.text_dim, t.text, t.text_dim];
++    }
+     let ctx = ui.ctx().clone();
+-    let footer_h = 28.0;
+-    let plot = Rect::from_min_max(area.min + vec2(0.0, 6.0), pos2(area.max.x, area.max.y - footer_h));
++    let footer_h = if compact { 0.0 } else { 28.0 };
++    let plot = if compact {
++        // Follow the same time mapping used by the ruler, comments and key
++        // gestures. Leave space for end keys and for the bottom value label.
++        Rect::from_min_max(pos2(area.left().max(tm.x(0.0)), area.top() + 16.0), pos2(area.right().min(tm.x(comp.duration.seconds())), area.bottom() - 24.0))
++    } else {
++        Rect::from_min_max(area.min + vec2(0.0, 6.0), pos2(area.max.x, area.max.y - footer_h))
++    };
++    if !plot.is_positive() {
++        return;
++    }
+     let bar = Rect::from_min_max(pos2(area.min.x, area.max.y - footer_h), area.max);
+     // Background first so keys and handles (added later) sit on top for hit-testing.
+-    let bg = ui.interact(plot, egui::Id::unique("graph-bg"), Sense::click_and_drag());
++    let bg = ui.interact(if compact { area } else { plot }, egui::Id::unique("graph-bg"), Sense::click_and_drag());
+     p.rect_filled(area, 0.0, pal.bg);
+     app.auto.add("timeline.graph", plot, &app.ui.timeline.graph_mode.clone());
+     let speed = speed_graph(app, comp);
+@@ -593,7 +733,7 @@ pub(crate) fn show(app: &mut EffectcraftApp, ui: &mut egui::Ui, p: &egui::Painte
+     fit_on_open(app, &ctx, &cs, tm, plot, speed);
+ 
+     // Vertical range: auto-zoom to the curves + handles, or the stored manual range.
+-    let auto = auto_range(&cs, speed);
++    let auto = auto_range(&cs, speed, compact);
+     // While a key or handle is being dragged the scale stays put (no feedback loop).
+     let drag_id = egui::Id::unique("graph-dragging");
+     let dragging = ctx.data(|d| d.get_temp::<bool>(drag_id)).unwrap_or(false) && ctx.input(|i| i.pointer.any_down());
+@@ -601,18 +741,32 @@ pub(crate) fn show(app: &mut EffectcraftApp, ui: &mut egui::Ui, p: &egui::Painte
+     if app.ui.timeline.graph_auto_zoom && !dragging {
+         app.ui.timeline.graph_range = Some((lo, hi));
+     }
++    let (lo, hi) = if lo.is_finite() && hi.is_finite() && hi > lo && (hi - lo).is_finite() { (lo, hi) } else { auto };
+     let ymap = |v: f64| plot.max.y - ((v - lo) / (hi - lo)) as f32 * plot.height();
+     let vmap = |y: f32| lo + (plot.max.y - y) as f64 / plot.height() as f64 * (hi - lo);
+ 
+     // Grid + value labels.
+-    let pc = p.with_clip_rect(plot);
+-    let step = nice_step((hi - lo) / 6.0);
+-    let mut gv = (lo / step).ceil() * step;
+-    while gv <= hi {
+-        let y = ymap(gv);
+-        pc.line_segment([pos2(plot.min.x, y), pos2(plot.max.x, y)], Stroke::new(1.0, pal.grid));
+-        pc.text(pos2(plot.min.x + 4.0, y - 1.0), Align2::LEFT_BOTTOM, fmt(gv, step), Tokens::ui(10.0), pal.label);
+-        gv += step;
++    let pc = p.with_clip_rect(if compact { area } else { plot });
++    let mut value_labels = vec![];
++    if compact {
++        let (step, ticks) = motion_ticks(lo, hi, plot.height());
++        for v in ticks {
++            let y = ymap(v);
++            pc.line_segment([pos2(area.left(), y), pos2(area.right(), y)], Stroke::new(1.0, pal.grid));
++            value_labels.push((y, fmt(v, step)));
++        }
++    } else {
++        let step = nice_step((hi - lo) / 6.0);
++        let first = (lo / step).ceil();
++        for i in 0..16 {
++            let gv = (first + i as f64) * step;
++            if gv > hi {
++                break;
++            }
++            let y = ymap(gv);
++            pc.line_segment([pos2(plot.min.x, y), pos2(plot.max.x, y)], Stroke::new(1.0, pal.grid));
++            pc.text(pos2(plot.min.x + 4.0, y - 1.0), Align2::LEFT_BOTTOM, fmt(gv, step), Tokens::ui(10.0), pal.label);
++        }
+     }
+     if cs.is_empty() {
+         p.text(
+@@ -628,9 +782,32 @@ pub(crate) fn show(app: &mut EffectcraftApp, ui: &mut egui::Ui, p: &egui::Painte
+         reference_graph(app, view, plot, speed, &pc, &pal);
+     }
+     // Curves.
+-    for c in &cs {
+-        let pts: Vec<Pos2> = c.pts.iter().map(|(ct, v)| pos2(tm.x(*ct), ymap(*v))).collect();
+-        pc.add(egui::Shape::line(pts, Stroke::new(1.5, c.color)));
++    let draw = |c: &Curve| {
++        let points = c.pts.iter().map(|(ct, v)| pos2(tm.x(*ct), ymap(*v))).collect();
++        if cfg!(target_arch = "wasm32") {
++            motion_line(&pc, points, c.color, c.color == t.text_dim);
++        } else {
++            pc.add(egui::Shape::line(points, Stroke::new(1.5, c.color)));
++        }
++    };
++    if compact {
++        for c in cs.iter().rev() {
++            draw(c);
++        }
++        let mut label_width = 0.0_f32;
++        for (y, text) in value_labels {
++            let galley = pc.layout_no_wrap(text, Tokens::ui(12.0), pal.label);
++            label_width = label_width.max(galley.size().x);
++            // Align the text baseline about 14 points below its grid line.
++            let rect = Align2::RIGHT_CENTER.anchor_size(pos2(area.right() - 8.0, y + 10.0), galley.size());
++            pc.rect_filled(rect.expand2(vec2(2.0, 0.0)), 0.0, pal.bg);
++            pc.galley(rect.min, galley, pal.label);
++        }
++        motion_legend(ui, &pc, area, &cs, speed, &t, label_width);
++    } else {
++        for c in &cs {
++            draw(c);
++        }
+     }
+     // Transform box around several selected keys (inside below the keys, handles above).
+     let sel_keys: Vec<super::graph_tools::SelKey> = cs
+@@ -649,7 +826,7 @@ pub(crate) fn show(app: &mut EffectcraftApp, ui: &mut egui::Ui, p: &egui::Painte
+             // In the speed graph an end key rises with the handle being dragged; skipping it once it
+             // leaves the plot would drop the handle's widget and end the drag at the top edge.
+             let handle_dragged = || ["in", "out"].iter().any(|side| ctx.is_being_dragged(egui::Id::unique(("ghandle", uid, d, k.idx, *side))));
+-            if !plot.expand(6.0).contains(kp) && !handle_dragged() {
++            if !kp.is_finite() || (!plot.expand(6.0).contains(kp) && !handle_dragged()) {
+                 continue;
+             }
+             let kjson = json!({"layer": lid.0, "prop": uid, "time": k.time.seconds()});
+@@ -658,7 +835,11 @@ pub(crate) fn show(app: &mut EffectcraftApp, ui: &mut egui::Ui, p: &egui::Painte
+             for h in &k.handles {
+                 let hp = pos2(tm.x(h.t), ymap(h.v));
+                 pc.line_segment([kp, hp], Stroke::new(1.0, pal.handle));
+-                pc.circle_filled(hp, 3.5, pal.handle);
++                if cfg!(target_arch = "wasm32") {
++                    pc.circle(hp, 3.0, pal.bg, Stroke::new(1.0, pal.handle));
++                } else {
++                    pc.circle_filled(hp, 3.5, pal.handle);
++                }
+                 let side = if h.out { "out" } else { "in" };
+                 let hr = Rect::from_center_size(hp, vec2(10.0, 10.0));
+                 let hresp = ui.interact(hr, egui::Id::unique(("ghandle", uid, d, k.idx, side)), Sense::drag());
+@@ -712,9 +893,26 @@ pub(crate) fn show(app: &mut EffectcraftApp, ui: &mut egui::Ui, p: &egui::Painte
+                 }
+             }
+             // The key itself.
+-            let (col, edge) = key_colors(&t, &pal, c.color, k);
+-            pc.rect_filled(Rect::from_center_size(kp, vec2(7.0, 7.0)), 0.0, col);
+-            pc.rect_stroke(Rect::from_center_size(kp, vec2(7.0, 7.0)), 0.0, Stroke::new(1.0, edge), StrokeKind::Outside);
++            if cfg!(target_arch = "wasm32") {
++                let edge = if k.muted { t.text_dim } else { t.text };
++                let square = Rect::from_center_size(kp, vec2(8.0, 8.0));
++                pc.rect_filled(
++                    square,
++                    0.0,
++                    if k.sel {
++                        edge
++                    } else if k.muted {
++                        pal.key_muted
++                    } else {
++                        pal.bg
++                    },
++                );
++                pc.rect_stroke(square, 0.0, Stroke::new(1.0, edge), StrokeKind::Middle);
++            } else {
++                let (col, edge) = key_colors(&t, &pal, c.color, k);
++                pc.rect_filled(Rect::from_center_size(kp, vec2(7.0, 7.0)), 0.0, col);
++                pc.rect_stroke(Rect::from_center_size(kp, vec2(7.0, 7.0)), 0.0, Stroke::new(1.0, edge), StrokeKind::Outside);
++            }
+             let kr = Rect::from_center_size(kp, vec2(11.0, 11.0));
+             let kresp = ui.interact(kr, egui::Id::unique(("gkey", uid, d, k.idx)), Sense::click_and_drag());
+             app.auto.add(&format!("timeline.graph.key.{uid}.{d}.{}", k.idx), kr, &c.prop.name);
+@@ -773,8 +971,10 @@ pub(crate) fn show(app: &mut EffectcraftApp, ui: &mut egui::Ui, p: &egui::Painte
+     super::graph_tools::transform_box(app, ui, &pc, &sel_keys, tm, &ymap, &vmap, speed, true, &pal, actions);
+ 
+     box_select(ui, &pc, &bg, &key_screens, t.accent, actions);
+-    wheel_zoom(app, ui, plot, (lo, hi));
+-    if button_bar(app, ui, p, comp, ButtonBar::new(&ctx, bar, pal), speed, actions) {
++    wheel_zoom(app, ui, if compact { area } else { plot }, (lo, hi));
++    // Timeline options > Edit work area and time navigator keeps the original
++    // graph type, reference, fit, snapping and interpolation button bar.
++    if !compact && button_bar(app, ui, p, comp, ButtonBar::new(&ctx, bar, pal), speed, actions) {
+         fit_selection(app, &cs, tm, plot, speed);
+     }
+ }
 diff --git a/crates/ui-egui/src/panels/learn.rs b/crates/ui-egui/src/panels/learn.rs
 index fcb98cc..992bc1f 100644
 --- a/crates/ui-egui/src/panels/learn.rs
@@ -2230,7 +2564,7 @@ index 358c4ab..e954d87 100644
      let st = egui::Stroke::new(1.3, t.text);
      let horizontal = matches!(op, "left" | "hcenter" | "right");
 diff --git a/crates/ui-egui/src/panels/timeline.rs b/crates/ui-egui/src/panels/timeline.rs
-index 26be3d2..331b82d 100644
+index 26be3d2..dc08a35 100644
 --- a/crates/ui-egui/src/panels/timeline.rs
 +++ b/crates/ui-egui/src/panels/timeline.rs
 @@ -209,7 +209,12 @@ fn pick_whip(
@@ -2602,7 +2936,7 @@ index 26be3d2..331b82d 100644
 +    // The compact outline shows the property and its live values. Keep the
 +    // per-property navigator, animation drag switches and expression gestures
 +    // in the existing detailed timeline, including its keyboard access.
-+    if !g.tl.cw.workspace() || g.graph_on {
++    if !g.tl.cw.workspace() {
 +        prop_key_navigator(app, ui, g, rc, prop);
 +        prop_stopwatch(app, ui, g, rc, prop);
 +    }
@@ -3007,7 +3341,7 @@ index 26be3d2..331b82d 100644
      let uid = &prop.uid;
  
 -    let name_x = indent + 12.0;
-+    let name_x = if cw.workspace() { cw.name + if cw.vis.parent && !g.graph_on { 16.0 } else { 20.0 } } else { indent + 12.0 };
++    let name_x = if cw.workspace() { cw.name + if cw.vis.parent { 16.0 } else { 20.0 } } else { indent + 12.0 };
      // 3D layers show Rotation as "Z Rotation" next to X/Y Rotation.
      let is_tr_rot = layer.transform().and_then(|t| t.get("rotation")).is_some_and(|r| r.uid == prop.uid);
      let base = if is_tr_rot && prop.name == "Rotation" && layer.is_3d() { "Z Rotation".to_string() } else { prop.name.clone() };
@@ -3073,7 +3407,25 @@ index 26be3d2..331b82d 100644
          pick_whip(
              app,
              ui,
-@@ -4967,15 +5380,22 @@ fn current_time_indicator(app: &mut EffectcraftApp, g: &Rw) {
+@@ -4719,7 +5132,8 @@ fn alt_scale_and_graph(app: &mut EffectcraftApp, ui: &mut egui::Ui, g: &mut Rw,
+     let comp = g.tl.comp.clone();
+     let actions = &mut g.tl.actions;
+     let graph_on = g.graph_on;
+-    let gp = g.gp.clone();
++    let compact = g.tl.footer_h < 10.0;
++    let gp = if compact { g.tl.p.with_clip_rect(rows_rect) } else { g.gp.clone() };
+     if let Some(c) = app.session.active_comp_arc() {
+         super::graph_tools::alt_scale_update(app, &ctx, &c, tm, &mut *actions);
+     }
+@@ -4731,6 +5145,7 @@ fn alt_scale_and_graph(app: &mut EffectcraftApp, ui: &mut egui::Ui, g: &mut Rw,
+             &gp,
+             super::graph::GraphView { comp: &comp, ectx, tm },
+             Rect::from_min_max(pos2(graph_x0, rows_rect.min.y), rows_rect.max),
++            compact,
+             &mut *actions,
+         );
+     }
+@@ -4967,15 +5382,22 @@ fn current_time_indicator(app: &mut EffectcraftApp, g: &Rw) {
      let ruler = g.tl.ruler;
      let p = g.tl.p.clone();
      let cx = tm.x(time.seconds());
@@ -3104,7 +3456,7 @@ index 26be3d2..331b82d 100644
          p.add(egui::Shape::convex_polygon(head, t.cti, Stroke::NONE));
          app.auto.add("timeline.cti", Rect::from_center_size(pos2(cx, ruler.center().y), vec2(12.0, 20.0)), "Current time indicator");
      }
-@@ -5005,6 +5425,9 @@ fn footer_bar(app: &mut EffectcraftApp, ui: &mut egui::Ui, g: &Rw) -> Rect {
+@@ -5005,6 +5427,9 @@ fn footer_bar(app: &mut EffectcraftApp, ui: &mut egui::Ui, g: &Rw) -> Rect {
          let track = Rect::from_min_max(pos2(rect.max.x - 6.0, rows_rect.min.y + 1.0), pos2(rect.max.x - 2.0, rows_rect.max.y - 1.0));
          app.ui.timeline.scroll_y = widgets::scroll_bar(ui, &mut app.auto, "timeline.scroll", track, app.ui.timeline.scroll_y, max_scroll, &t);
      }
@@ -3114,7 +3466,7 @@ index 26be3d2..331b82d 100644
      let tgl = Rect::from_min_size(pos2(footer.min.x + 10.0, footer.min.y + 3.0), vec2(150.0, 18.0));
      let tresp = ui.interact(tgl, egui::Id::unique("tl-toggle-modes"), Sense::click());
      p.text(
-@@ -5041,7 +5464,16 @@ fn footer_zoom(app: &mut EffectcraftApp, ui: &mut egui::Ui, g: &Rw, footer: Rect
+@@ -5041,7 +5466,16 @@ fn footer_zoom(app: &mut EffectcraftApp, ui: &mut egui::Ui, g: &Rw, footer: Rect
      let tm = g.tl.tm;
      let comp = g.tl.comp.clone();
      let p = g.tl.p.clone();
@@ -3132,7 +3484,7 @@ index 26be3d2..331b82d 100644
      // Zoom out / zoom in buttons either side of the slider: the `-` / `=` steps. Everything here
      // zooms around the CTI and sets the one time zoom the layer bars and the Graph Editor share.
      let cti = time.seconds();
-@@ -5050,7 +5482,20 @@ fn footer_zoom(app: &mut EffectcraftApp, ui: &mut egui::Ui, g: &Rw, footer: Rect
+@@ -5050,7 +5484,20 @@ fn footer_zoom(app: &mut EffectcraftApp, ui: &mut egui::Ui, g: &Rw, footer: Rect
          (Icon::MountainSmall, 14.0, zs.min.x - 14.0, "timeline.zoomOutButton", "Zoom Out (Time)", 1.0 / ZOOM_STEP),
          (Icon::MountainLarge, 16.0, zs.max.x + 14.0, "timeline.zoomInButton", "Zoom In (Time)", ZOOM_STEP),
      ] {
@@ -3154,7 +3506,7 @@ index 26be3d2..331b82d 100644
          let resp = ui.interact(r, egui::Id::unique(id), Sense::click()).on_hover_text(crate::i18n::tr(tip));
          icons::paint(&p, Rect::from_center_size(r.center(), vec2(size, size)), icon, if resp.hovered() { t.text } else { t.text_dim });
          app.auto.add(id, r, tip);
-@@ -5058,11 +5503,19 @@ fn footer_zoom(app: &mut EffectcraftApp, ui: &mut egui::Ui, g: &Rw, footer: Rect
+@@ -5058,11 +5505,19 @@ fn footer_zoom(app: &mut EffectcraftApp, ui: &mut egui::Ui, g: &Rw, footer: Rect
              set_zoom(&mut app.ui.timeline, &comp, pps * k, fit_pps, cti, cti_px);
          }
      }
@@ -3176,7 +3528,7 @@ index 26be3d2..331b82d 100644
      // Drag the knob, or click the track to jump there.
      let zresp = ui.interact(zs.expand2(vec2(6.0, 8.0)), egui::Id::unique("tl-zoom"), Sense::click_and_drag());
      app.auto.add("timeline.zoomSlider", zs, "Zoom");
-@@ -5850,6 +6303,7 @@ struct ValueEdit<'a> {
+@@ -5850,6 +6305,7 @@ struct ValueEdit<'a> {
      merge: String,
      scrub: bool,
      proportional: bool,
@@ -3184,7 +3536,7 @@ index 26be3d2..331b82d 100644
  }
  
  impl<'a> ValueEdit<'a> {
-@@ -5862,7 +6316,7 @@ impl<'a> ValueEdit<'a> {
+@@ -5862,7 +6318,7 @@ impl<'a> ValueEdit<'a> {
          // Proportional Scrubbing (After Effects 26.2): Ctrl+Alt (Cmd+Opt) spreads the change over the
          // selected layers by selection order, the first unchanged and the last by all of it.
          let proportional = scrub && ui.input(|i| widgets::proportional_scrub(i.modifiers));
@@ -3193,7 +3545,7 @@ index 26be3d2..331b82d 100644
      }
  
      /// Queues the `prop.set` of one edit; consecutive edits of the property (a scrub) are one undo step.
-@@ -5930,13 +6384,14 @@ fn scalar_editor(app: &mut EffectcraftApp, ui: &mut egui::Ui, ve: &ValueEdit<'_>
+@@ -5930,13 +6386,14 @@ fn scalar_editor(app: &mut EffectcraftApp, ui: &mut egui::Ui, ve: &ValueEdit<'_>
          // A Range Selector's Start, End and Offset count characters with Units = Index (#1814).
          let pct = (matches!(prop.ui, ParamUi::Percent) || prop.match_id == "opacity") && !effectcraft_engine::render::text::in_index_units(layer, uid);
          let suffix = if pct { "%" } else { "" };
@@ -3210,7 +3562,7 @@ index 26be3d2..331b82d 100644
          );
          app.auto.add(&format!("timeline.prop.{uid}.value"), r, &prop.name);
          if let Some(nv) = nv {
-@@ -5968,7 +6423,7 @@ fn vector_editor(app: &mut EffectcraftApp, ui: &mut egui::Ui, ve: &ValueEdit<'_>
+@@ -5968,7 +6425,7 @@ fn vector_editor(app: &mut EffectcraftApp, ui: &mut egui::Ui, ve: &ValueEdit<'_>
      let linkable = feather || size || levels || (pct && prop.match_id == "scale");
      let linked = linkable && app.ui.timeline.is_linked(uid, !(size || levels));
      if linkable {
@@ -3219,7 +3571,7 @@ index 26be3d2..331b82d 100644
          let label = if levels { "Link Channels" } else { "Constrain Proportions" };
          let resp = ui.interact(lr, egui::Id::unique(("tl-link", uid)), Sense::click()).on_hover_text(crate::i18n::tr(label));
          icons::paint(p, lr, Icon::Link, if linked { t.accent } else { t.text_faint });
-@@ -5976,17 +6431,30 @@ fn vector_editor(app: &mut EffectcraftApp, ui: &mut egui::Ui, ve: &ValueEdit<'_>
+@@ -5976,17 +6433,30 @@ fn vector_editor(app: &mut EffectcraftApp, ui: &mut egui::Ui, ve: &ValueEdit<'_>
          if resp.clicked() {
              app.ui.timeline.toggle_link(uid, !(size || levels));
          }
@@ -3255,7 +3607,7 @@ index 26be3d2..331b82d 100644
          );
          app.auto.add(&format!("timeline.prop.{uid}.value.{d}"), r, &prop.name);
          dims.push(r);
-@@ -6016,9 +6484,9 @@ fn vector_editor(app: &mut EffectcraftApp, ui: &mut egui::Ui, ve: &ValueEdit<'_>
+@@ -6016,9 +6486,9 @@ fn vector_editor(app: &mut EffectcraftApp, ui: &mut egui::Ui, ve: &ValueEdit<'_>
              }
              widgets::mark_step(actions.last_mut(), step);
          }
@@ -3268,7 +3620,7 @@ index 26be3d2..331b82d 100644
              x += 6.0;
          }
      }
-@@ -6141,3 +6609,101 @@ fn gradient_editor(app: &mut EffectcraftApp, ui: &mut egui::Ui, ve: &ValueEdit<'
+@@ -6141,3 +6611,101 @@ fn gradient_editor(app: &mut EffectcraftApp, ui: &mut egui::Ui, ve: &ValueEdit<'
  
  #[cfg(test)]
  mod tests;
@@ -3534,10 +3886,10 @@ index 2bf1df1..8d74ea0 100644
          crate::panels::forms::open_form(app, "time.set", &json!({}));
      }
 diff --git a/crates/ui-egui/src/state.rs b/crates/ui-egui/src/state.rs
-index 9bd583e..11bc3bf 100644
+index 9bd583e..6ce0ccb 100644
 --- a/crates/ui-egui/src/state.rs
 +++ b/crates/ui-egui/src/state.rs
-@@ -518,7 +518,11 @@ pub struct TimelineState {
+@@ -518,11 +518,17 @@ pub struct TimelineState {
  }
  
  pub fn default_tl_columns() -> BTreeSet<String> {
@@ -3550,6 +3902,13 @@ index 9bd583e..11bc3bf 100644
  }
  
  fn auto_graph() -> String {
+-    "auto".into()
++    // New Motion sessions open on the value graph. Keep explicit Auto and
++    // Speed choices, including stored preferences and the desktop default.
++    if cfg!(target_arch = "wasm32") { "value" } else { "auto" }.into()
+ }
+ fn yes() -> bool {
+     true
 diff --git a/crates/ui-egui/src/theme.rs b/crates/ui-egui/src/theme.rs
 index bc5f712..9931c82 100644
 --- a/crates/ui-egui/src/theme.rs

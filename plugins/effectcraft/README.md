@@ -53,6 +53,8 @@ Switch compositions above the viewer. Use the tool strip beside it for selection
 
 Scrub the timeline or use the transport under the viewer. Search layers, toggle the graph editor, and use the keyframe controls above the layer list. **⋮ → Tools → Timeline options → Edit work area and time navigator** exposes the work-area handles, per-property animation switches and editable timecode. Choose the gear in that view to return. Right-click the column headings to configure switches and modes. Project search also opens the detailed project columns and footer actions.
 
+Select an animated property and toggle **Graph editor** or press **Shift+F3** to inspect its current values. Drag an editable key to change its time or value. Select a Bézier key to edit its supported handles. For a combined spatial property, edit its timing in the speed graph or separate its dimensions for independent value editing. The detailed timeline under **Timeline options** includes Auto, Value, Speed, Fit, Snap, Reference and the interpolation commands.
+
 Click the current time to go to a specific frame. Drag the link beside **Parent** onto a layer or choose a parent from the list. Use **Solo** to isolate a layer. For an animated property, the arrows in **Transform** step between its keys. Click the diamond to add or remove a key at the current time.
 
 On a text layer, use **Character** and **Paragraph** to edit the selected text. Click a section title to open its full panel, including stroke width and justification. Click a color label to toggle it or type a hex value in the field. Use the plus button beside **Effects** to search the engine catalog, then choose an effect from its category. Click an applied effect's name for all its controls.
