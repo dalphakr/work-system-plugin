@@ -1,6 +1,7 @@
 import type { CraftPage } from "@work-system/craft-plugin-kit/types";
 import type { FileAction } from "../craft-kit/menu.ts";
 import { checkDocument } from "./gridcraft.ts";
+import { menuItems, type SheetMenu } from "./sheet-menu.ts";
 
 type Item = {
   id: string;
@@ -83,22 +84,41 @@ export function editingActions(
   pending: boolean,
   run: (task: () => Promise<unknown>) => Promise<void>,
   picture?: () => Promise<void>,
+  state?: SheetMenu,
+  legacy = false,
 ): FileAction[] {
   if (!writable()) return [];
-  return commands.flatMap((item) => {
+  const items: Omit<FileAction, "run">[] =
+    state && !legacy ? menuItems(commands, state) : commands;
+  return items.flatMap((item) => {
     const choosePicture = item.id === "insert-project-picture";
     if (choosePicture && !picture) return [];
+    const disabled = pending || !!state?.busy || !!item.disabled;
     return [
       {
         ...item,
-        disabled: pending,
+        disabled,
         run: () => {
-          if (pending || !writable()) return;
+          if (disabled || !writable()) return;
           return run(async () => {
-            if (choosePicture) return picture?.();
             const doc = await checkDocument(page);
-            if (writable())
-              await page.request("ui.workSystem", { doc, action: item.id });
+            if (!writable()) return;
+            const target = state ? { target: state.target } : {};
+            if (choosePicture) {
+              if (state)
+                await page.request("ui.workSystem", {
+                  doc,
+                  action: "check-picture",
+                  ...target,
+                });
+              if (writable()) return picture?.();
+              return;
+            }
+            await page.request("ui.workSystem", {
+              doc,
+              action: item.id,
+              ...target,
+            });
           });
         },
       },

@@ -9,6 +9,7 @@ import { displayAccess, gridcraft, setBlankWorkbook } from "./gridcraft.ts";
 import { editingActions } from "./header.ts";
 import { gridPreferences } from "./preferences.ts";
 import { setPrintFont, withPrintFont } from "./print.ts";
+import { type SheetMenu, sheetMenu } from "./sheet-menu.ts";
 import blank from "./templates/Blank.xlsx?url&inline";
 import {
   exportWorkbook,
@@ -49,20 +50,27 @@ function workbookTools(page: CraftPage, name: string) {
   let disposed = false;
   let generation = 0;
   let clear: (() => void) | undefined;
+  const events = new AbortController();
+  let state: SheetMenu | undefined;
+  let timer: number | undefined;
+  let query = 0;
   const current = () => !disposed && space.resourceUri === uri;
   function refresh() {
     if (!current()) return;
     const token = generation;
     const writable = () => current() && !locked && generation === token;
-    const actions: FileAction[] = editingActions(
-      page,
-      writable,
-      pending,
-      run,
-      picker?.selectFiles && /\.xl[st][xm]$/i.test(name)
-        ? () => insertPicture(page, space, picker, writable)
-        : undefined,
-    );
+    const register = (legacy: boolean) =>
+      editingActions(
+        page,
+        writable,
+        pending,
+        run,
+        picker?.selectFiles && /\.xl[st][xm]$/i.test(name)
+          ? () => insertPicture(page, space, picker, writable)
+          : undefined,
+        state,
+        legacy,
+      );
     const exports: FileAction[] = Object.entries(outputs).map(
       ([id, label]) => ({
         id: `export-${id}`,
@@ -74,11 +82,44 @@ function workbookTools(page: CraftPage, name: string) {
           run(() => exportWorkbook(page, space, name, outputType(id), current)),
       }),
     );
-    actions.push(...exports);
-    clear = setFileActions("gridcraft", actions);
+    clear = setFileActions(
+      "gridcraft",
+      [...register(false), ...exports],
+      state ? [...register(true), ...exports] : undefined,
+    );
   }
+  async function syncMenu() {
+    if (locked || !current() || pending) return;
+    const ticket = ++query;
+    try {
+      const next = sheetMenu.parse(await page.request("ui.workSystemMenu"));
+      if (!current() || locked || pending || query !== ticket) return;
+      if (state?.target === next.target && state.busy === next.busy) return;
+      state = next;
+      refresh();
+    } catch {
+      // A window switch can temporarily leave no editable workbook.
+      if (query === ticket && state && current()) {
+        state = undefined;
+        refresh();
+      }
+    }
+  }
+  function schedule() {
+    if (locked || !current() || pending || timer !== undefined) return;
+    timer = window.setTimeout(() => {
+      timer = undefined;
+      void syncMenu();
+    }, 60);
+  }
+  for (const event of ["pointerup", "keyup", "paste", "drop", "focus", "blur"])
+    window.addEventListener(event, schedule, {
+      capture: true,
+      signal: events.signal,
+    });
   async function run(action: () => Promise<unknown>) {
     if (pending || !current()) return;
+    ++query;
     pending = true;
     refresh();
     try {
@@ -93,19 +134,26 @@ function workbookTools(page: CraftPage, name: string) {
     } finally {
       pending = false;
       refresh();
+      schedule();
     }
   }
   refresh();
   return {
+    schedule,
     remove() {
       disposed = true;
+      events.abort();
+      window.clearTimeout(timer);
       clear?.();
     },
     readOnly(active: boolean) {
       if (active === locked) return;
       generation++;
+      ++query;
+      state = undefined;
       locked = active;
       refresh();
+      if (!active) void syncMenu();
     },
   };
 }
@@ -140,6 +188,11 @@ startCraftFile({
       };
     }
     return gridcraft.query(start);
+  },
+  async inspect(page) {
+    const doc = await gridcraft.inspect(page);
+    if (page === accessPage) tools?.schedule();
+    return doc;
   },
   async open(page, name, base64) {
     accessPage = undefined;

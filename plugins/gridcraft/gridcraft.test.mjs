@@ -478,3 +478,98 @@ test("a delayed header action cannot edit after revocation", async () => {
     ["ui.workSystemAccess", { doc: 42, readOnly: true }],
   ]);
 });
+
+test("Sheet registers guarded theme choices, real menu operations and the complete flat fallback", async () => {
+  const { page } = await spreadsheet();
+  const calls = [];
+  page.request = async (method, params) => calls.push([method, params]);
+  const state = {
+    target: "frame",
+    busy: false,
+    undo: false,
+    redo: true,
+    frozen: false,
+    protected: false,
+    bold: true,
+    italic: false,
+    underline: false,
+    strike: false,
+    wrap: false,
+    colors: Array(70).fill("#123456"),
+    text: 14,
+    fill: -1,
+  };
+  const actions = (legacy = false) =>
+    editingActions(
+      page,
+      () => true,
+      false,
+      (task) => task(),
+      async () => {},
+      state,
+      legacy,
+    );
+  const list = actions();
+  const item = (id) => list.find((c) => c.id === id);
+  assert.ok(list.length + 11 <= 256);
+  assert.equal(new Set(list.map((c) => c.id)).size, list.length);
+  assert.deepEqual(
+    list.filter((c) => c.menuRow).map((c) => [c.icon, c.shortcut]),
+    [
+      ["bold", "⌘B"],
+      ["italic", "⌘I"],
+      ["underline", "⌘U"],
+      ["strikethrough", "⇧⌘X"],
+    ],
+  );
+  assert.equal(item("bold").menuIcon, "letterText");
+  assert.equal(item("sort-asc").menuIcon, "table2");
+  assert.equal(item("sort-asc").icon, "arrowDownAZ");
+  assert.equal(item("filter").shortcut, "⇧⌘F");
+  for (const [name, selected] of [
+    ["Text color", "text-color-14"],
+    ["Fill color", "fill-color-reset"],
+  ]) {
+    const palette = list.filter((c) => c.menuPath?.[0].label === name);
+    assert.equal(palette.length, 72);
+    assert.deepEqual(
+      palette.filter((c) => c.checked).map((c) => c.id),
+      [selected],
+    );
+    assert.deepEqual(
+      ["Theme colors", "Standard colors"].map(
+        (g) => palette.filter((c) => c.swatchGroup === g).length,
+      ),
+      [60, 10],
+    );
+  }
+  for (const id of ["undo", "freeze-none"]) {
+    assert.equal(item(id).disabled, true);
+    await item(id).run();
+  }
+  assert.equal(calls.length, 0);
+  for (const id of [
+    "text-color-14",
+    "fill-color-reset",
+    "alignment-left",
+    "borders-more",
+    "freeze-row",
+    "fill-color-more",
+  ]) {
+    await item(id).run();
+    assert.deepEqual(calls.shift(), [
+      "ui.workSystem",
+      { doc: 42, action: id, target: "frame" },
+    ]);
+  }
+  const flat = actions(true);
+  assert.equal(flat.length, 31);
+  assert.equal(
+    flat.some((c) => c.menuPath || c.swatch || c.menuRow),
+    false,
+  );
+  await flat.find((c) => c.id === "text-color").run();
+  assert.equal(calls.shift()[1].action, "text-color");
+  state.busy = true;
+  assert.ok(actions().every((c) => c.disabled));
+});

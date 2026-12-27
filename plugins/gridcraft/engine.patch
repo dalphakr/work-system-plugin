@@ -201,13 +201,14 @@ index 74de61a..b10e92d 100644
              let b64 = gridcraft_engine::io::base64_encode(&bytes);
              match self.run("file.open", json!({"name": &name, "base64": &b64})) {
 diff --git a/crates/ui-egui/src/control.rs b/crates/ui-egui/src/control.rs
-index e882a98..b4c1338 100644
+index e882a98..3ee96e4 100644
 --- a/crates/ui-egui/src/control.rs
 +++ b/crates/ui-egui/src/control.rs
-@@ -307,6 +307,29 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
+@@ -307,6 +307,30 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
          "engine.journal" => ok(json!(app.session.journal.iter().map(|(id, p)| json!({"command": id, "params": p})).collect::<Vec<_>>())),
          "document.inspect" | "sheet.read" | "cell.get" | "selection.stats" => wrap(direct(app, method, p, false)),
          "ui.inspect" => ok(inspect(app, ctx)),
++        "ui.workSystemMenu" => wrap(app.sheet_menu()),
 +        "ui.workSystemAccess" => {
 +            let Some(doc) = p["doc"].as_u64() else { return err("Missing workbook.") };
 +            if !app.work_system() || app.session.active().is_none_or(|d| d.uid != doc) {
@@ -234,6 +235,28 @@ index e882a98..b4c1338 100644
          "ui.ribbon" => {
              app.ui.ribbon_tab = s("tab").unwrap_or("Home").to_string();
              app.ui.ribbon_collapsed = false;
+diff --git a/crates/ui-egui/src/dialogs.rs b/crates/ui-egui/src/dialogs.rs
+index f526861..a30bd5b 100644
+--- a/crates/ui-egui/src/dialogs.rs
++++ b/crates/ui-egui/src/dialogs.rs
+@@ -25,6 +25,7 @@ mod insert_function;
+ mod names;
+ mod paste;
+ mod ref_edit;
++mod sheet_format;
+ mod show;
+ mod sort_dialog;
+ mod spelling;
+@@ -964,6 +965,9 @@ impl Dialog {
+                 let mut d = Dialog::custom("formatCells", "Format Cells", json!({}));
+                 d.tab = p("tab").as_str().unwrap_or("Number").to_string();
+                 if let Ok(st) = app.session.run("cell.get", json!({})) {
++                    if app.work_system() {
++                        d.values.insert("originalStyle".into(), st["style"].clone());
++                    }
+                     d.values.insert("style".into(), st["style"].clone());
+                 }
+                 d
 diff --git a/crates/ui-egui/src/dialogs/command_search.rs b/crates/ui-egui/src/dialogs/command_search.rs
 index 44b518f..6b40130 100644
 --- a/crates/ui-egui/src/dialogs/command_search.rs
@@ -266,6 +289,445 @@ index 44b518f..6b40130 100644
          .filter(|c| q.is_empty() || c.label.to_ascii_lowercase().contains(&q) || c.id.to_ascii_lowercase().contains(&q))
          .map(|c| (c.id.to_string(), c.label.to_string(), c.menu.join(" › "), c.shortcut_for_platform(mac)))
          .take(40)
+diff --git a/crates/ui-egui/src/dialogs/format_cells.rs b/crates/ui-egui/src/dialogs/format_cells.rs
+index 156ec20..a9946b0 100644
+--- a/crates/ui-egui/src/dialogs/format_cells.rs
++++ b/crates/ui-egui/src/dialogs/format_cells.rs
+@@ -7,24 +7,27 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
+     // labels are translated. The Fill tab is keyed by context: the Alignment tab's "Fill" is a
+     // different word in some languages.
+     let lang = app.ui.language;
+-    ui.horizontal(|ui| {
+-        for (tab, key) in [
+-            ("Number", "Number"),
+-            ("Alignment", "Alignment"),
+-            ("Font", "Font"),
+-            ("Border", "Border"),
+-            ("Fill", "Format Cells|Fill"),
+-            ("Protection", "Protection"),
+-        ] {
+-            if ui.selectable_label(d.tab == tab, lang.tr(key)).clicked() {
+-                d.tab = tab.to_string();
++    if !app.work_system() {
++        ui.horizontal(|ui| {
++            for (tab, key) in [
++                ("Number", "Number"),
++                ("Alignment", "Alignment"),
++                ("Font", "Font"),
++                ("Border", "Border"),
++                ("Fill", "Format Cells|Fill"),
++                ("Protection", "Protection"),
++            ] {
++                if ui.selectable_label(d.tab == tab, lang.tr(key)).clicked() {
++                    d.tab = tab.to_string();
++                }
+             }
+-        }
+-    });
+-    ui.separator();
++        });
++        ui.separator();
++    }
+     let mut st: gridcraft_engine::model::Style = d.values.get("style").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+     let sample = app.session.active().and_then(|doc| doc.wb.active().map(|s| s.value(doc.selection.active))).unwrap_or_default();
+     match d.tab.as_str() {
++        "Number" if app.work_system() => super::sheet_format::number(app, ui, d, &mut st.num_fmt),
+         "Number" => {
+             let mut code = st.num_fmt.as_str().to_string();
+             ui.columns(2, |cols| {
+@@ -226,6 +229,9 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
+     if let Ok(v) = serde_json::to_value(&st) {
+         d.values.insert("style".into(), v);
+     }
++    if app.work_system() {
++        return;
++    }
+     let mut open = true;
+     ok_cancel(ui, confirm, &mut open);
+     if *confirm && let Some(style) = d.values.get("style").cloned() {
+diff --git a/crates/ui-egui/src/dialogs/sheet_format.rs b/crates/ui-egui/src/dialogs/sheet_format.rs
+new file mode 100644
+index 0000000..ed9ae09
+--- /dev/null
++++ b/crates/ui-egui/src/dialogs/sheet_format.rs
+@@ -0,0 +1,349 @@
++//! The Sheet surface for Format cells. The draft is owned by the original
++//! dialog, and the same engine command applies changes to the selected cells.
++use super::{Dialog, SheetApp};
++use crate::theme::{self, Tokens};
++use crate::work_system::{marks::Mark, surface};
++use egui::{Align, Align2, Color32, Frame, Layout, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
++use gridcraft_engine::model::NumFmt;
++use serde_json::{Value as Json, json};
++
++const TABS: [&str; 6] = ["Number", "Alignment", "Font", "Border", "Fill", "Protection"];
++const CATEGORIES: [&str; 11] =
++    ["General", "Number", "Currency", "Accounting", "Date", "Time", "Percentage", "Fraction", "Scientific", "Text", "Custom"];
++const PRESETS: [&str; 16] = [
++    "0",
++    "0.00",
++    "#,##0",
++    "#,##0.00",
++    "#,##0;[Red]-#,##0",
++    "0%",
++    "0.00%",
++    "0.00E+00",
++    "# ?/?",
++    "m/d/yyyy",
++    "d-mmm-yy",
++    "mmmm d, yyyy",
++    "h:mm AM/PM",
++    "h:mm:ss",
++    "[h]:mm:ss",
++    "@",
++];
++
++fn tabs(ui: &mut Ui, d: &mut Dialog, t: &Tokens) {
++    let widths = TABS.map(|label| ui.painter().layout_no_wrap(label.into(), theme::sheet_font(14., true), t.text).size().x + 12.);
++    egui::ScrollArea::horizontal().id_salt("cellTabs").auto_shrink([true, true]).show(ui, |ui| {
++        let (r, _) = ui.allocate_exact_size(vec2(widths.iter().sum::<f32>() + 6., 32.), Sense::hover());
++        ui.painter().rect_filled(r, 10., t.hover);
++        let mut x = r.left() + 3.;
++        for (name, width) in TABS.into_iter().zip(widths) {
++            let b = Rect::from_center_size(pos2(x + width / 2., r.center().y), vec2(width, 25.));
++            x += width;
++            let resp = ui.interact(b, ui.scope_id().with(name), Sense::click());
++            if resp.clicked() {
++                d.tab = name.into();
++            }
++            let on = d.tab == name;
++            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, name));
++            if on {
++                ui.painter().rect_filled(b.translate(vec2(0., 1.)), 8., Color32::from_black_alpha(22));
++                ui.painter().rect_filled(b, 8., if t.dark { t.sheet_input() } else { t.window });
++            }
++            let fg = if on || resp.hovered() || resp.has_focus() { t.text } else { t.text_dim };
++            ui.painter().text(b.center(), Align2::CENTER_CENTER, name, theme::sheet_font(14., true), fg);
++        }
++    });
++}
++
++fn list(ui: &mut Ui, t: &Tokens, labels: &[&str], index: Option<usize>, negative: bool) -> Option<usize> {
++    let mut picked = None;
++    let width = ui.available_width();
++    let height = 8. + labels.len() as f32 * 28.;
++    let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
++    ui.painter().rect_stroke(rect, 10., Stroke::new(1., t.header_line), StrokeKind::Inside);
++    for (i, &label) in labels.iter().enumerate() {
++        let b = Rect::from_min_size(rect.min + vec2(4., 4. + 28. * i as f32), vec2(width - 8., 28.));
++        let r = ui.interact(b, ui.scope_id().with((negative, i)), Sense::click());
++        if r.clicked() {
++            picked = Some(i);
++        }
++        let selected = Some(i) == index;
++        r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, label));
++        if selected || r.hovered() || r.has_focus() {
++            ui.painter().rect_filled(b, 8., t.hover);
++        }
++        if r.has_focus() {
++            r.scroll_to_me(None);
++        }
++        let fg = if negative && i % 2 == 1 { Color32::RED } else { t.text };
++        let text = ui.painter_at(b).text(b.left_center() + vec2(8., 0.), Align2::LEFT_CENTER, label, theme::sheet_font(14., selected), fg);
++        if text.right() > b.right() {
++            r.on_hover_text(label);
++        }
++    }
++    picked
++}
++
++fn input(ui: &mut Ui, t: &Tokens, label: &str, value: &mut String, width: f32) -> bool {
++    let (rect, _) = ui.allocate_exact_size(vec2(width, 32.), Sense::hover());
++    if t.dark {
++        ui.painter().rect_filled(rect, 10., Color32::from_gray(21));
++    }
++    let b = rect.shrink2(vec2(10., 4.));
++    let r = ui
++        .put(
++            b,
++            egui::TextEdit::singleline(value)
++                .frame(Frame::NONE)
++                .desired_width(b.width())
++                .font(theme::sheet_font(14., false))
++                .text_color(t.text)
++                .align(Align2::LEFT_CENTER),
++        )
++        .accessible_name(label);
++    let border = if r.has_focus() { t.text_dim } else { t.header_line };
++    ui.painter().rect_stroke(rect, 10., Stroke::new(1., border), StrokeKind::Inside);
++    r.changed()
++}
++
++#[derive(Debug, Clone, Copy, PartialEq)]
++struct Numeric {
++    decimals: usize,
++    grouping: bool,
++    negative: usize,
++}
++
++impl Numeric {
++    fn format(self) -> String {
++        let mut base = String::from(if self.grouping { "#,##0" } else { "0" });
++        if self.decimals > 0 {
++            base.push('.');
++            base.push_str(&"0".repeat(self.decimals));
++        }
++        match self.negative {
++            1 => format!("{base};[Red]{base}"),
++            2 => format!("{base};({base})"),
++            3 => format!("{base};[Red]({base})"),
++            _ => base,
++        }
++    }
++
++    // Do not simplify an unfamiliar multi-section code just by displaying it.
++    fn parse(code: &str) -> Option<Self> {
++        let base = code.split(';').next()?;
++        let decimals = base.split_once('.').map_or(0, |(_, fraction)| fraction.len());
++        if decimals > 30 {
++            return None;
++        }
++        (0..4).map(|negative| Self { decimals, grouping: base.starts_with("#,##"), negative }).find(|n| n.format() == code)
++    }
++}
++
++fn category(code: &str) -> &'static str {
++    if Numeric::parse(code).is_some() {
++        return "Number";
++    }
++    if ["Short Date", "Long Date"].iter().any(|k| gridcraft_engine::cmd::format::format_code_for(k) == code) {
++        return "Date";
++    }
++    CATEGORIES.iter().copied().find(|&k| k != "Custom" && gridcraft_engine::cmd::format::format_code_for(k) == code).unwrap_or("Custom")
++}
++
++fn number_options(ui: &mut Ui, t: &Tokens, code: &mut String, choice: &str) {
++    ui.add_space(12.);
++    if choice == "Number"
++        && let Some(mut numeric) = Numeric::parse(code)
++    {
++        let mut changed = false;
++        ui.allocate_ui_with_layout(vec2(ui.available_width(), 32.), Layout::left_to_right(Align::Center), |ui| {
++            let (r, _) = ui.allocate_exact_size(vec2(112., 32.), Sense::hover());
++            ui.painter().text(r.left_center(), Align2::LEFT_CENTER, "Decimal places", theme::sheet_font(14., true), t.text);
++            ui.add_space(12.);
++            let mut decimal = numeric.decimals.to_string();
++            if input(ui, t, "Decimal places", &mut decimal, 88.) {
++                if let Ok(n) = decimal.parse::<usize>() {
++                    numeric.decimals = n.min(30);
++                    changed = true;
++                } else if decimal.is_empty() {
++                    numeric.decimals = 0;
++                    changed = true;
++                }
++            }
++        });
++        ui.add_space(12.);
++        changed |= surface::check(ui, t, "Use 1000 separator (,)", &mut numeric.grouping, false);
++        ui.add_space(12.);
++        surface::caption(ui, t, "Negative numbers");
++        ui.add_space(12.);
++        let whole = if numeric.grouping { "1,234" } else { "1234" };
++        let sample = if numeric.decimals == 0 { whole.to_owned() } else { format!("{whole}.{}", "0".repeat(numeric.decimals)) };
++        let minus = format!("-{sample}");
++        let paren = format!("({sample})");
++        if let Some(i) = list(ui, t, &[&minus, &sample, &paren, &paren], Some(numeric.negative), true) {
++            numeric.negative = i;
++            changed = true;
++        }
++        if changed {
++            *code = numeric.format();
++        }
++    } else if choice == "Date" {
++        let dates = ["Short Date", "Long Date"];
++        let selected = dates.iter().position(|d| gridcraft_engine::cmd::format::format_code_for(d) == code);
++        if let Some(i) = list(ui, t, &dates, selected, false) {
++            *code = gridcraft_engine::cmd::format::format_code_for(dates[i]).into();
++        }
++    } else if choice == "Custom" {
++        surface::caption(ui, t, "Type (custom format code)");
++        ui.add_space(4.);
++        input(ui, t, "Type (custom format code)", code, ui.available_width());
++        ui.add_space(8.);
++        egui::ScrollArea::vertical().id_salt("formatCodes").max_height(192.).show(ui, |ui| {
++            if let Some(i) = list(ui, t, &PRESETS, PRESETS.iter().position(|&p| p == code), false) {
++                *code = PRESETS[i].into();
++            }
++        });
++    }
++}
++
++pub(super) fn number(app: &SheetApp, ui: &mut Ui, d: &mut Dialog, format: &mut NumFmt) {
++    let t = Tokens::workbook(ui.ctx(), app);
++    let mut code = format.as_str().to_owned();
++    if d.search.is_empty() {
++        d.search = category(&code).to_owned();
++    }
++    ui.allocate_ui_with_layout(vec2(ui.available_width(), 316.), Layout::left_to_right(Align::Min), |ui| {
++        ui.allocate_ui_with_layout(vec2(168., 316.), Layout::top_down(Align::Min), |ui| {
++            if let Some(i) = list(ui, &t, &CATEGORIES, CATEGORIES.iter().position(|&k| k == d.search), false) {
++                let choice = CATEGORIES[i];
++                if d.search != choice && choice != "Custom" {
++                    let key = if choice == "Date" { "Short Date" } else { choice };
++                    code = gridcraft_engine::cmd::format::format_code_for(key).to_owned();
++                }
++                d.search = choice.into();
++            }
++        });
++        ui.add_space(16.);
++        let w = ui.available_width().max(212.);
++        ui.allocate_ui_with_layout(vec2(w, 316.), Layout::top_down(Align::Min), |ui| {
++            let preview = app
++                .session
++                .active()
++                .and_then(|doc| {
++                    let value = doc.wb.active()?.value(doc.selection.active);
++                    Some(gridcraft_engine::display::format(&value, &code, &doc.wb).text)
++                })
++                .unwrap_or_default();
++            surface::caption(ui, &t, "Sample");
++            ui.add_space(4.);
++            let (sample, _) = ui.allocate_exact_size(vec2(w, 32.), Sense::hover());
++            ui.painter().rect_filled(sample, 10., t.hover);
++            ui.painter_at(sample).text(sample.left_center() + vec2(10., 0.), Align2::LEFT_CENTER, preview, theme::sheet_font(14., false), t.text);
++            number_options(ui, &t, &mut code, &d.search);
++        });
++    });
++    if code != format.as_str() {
++        *format = NumFmt::new(&code);
++    }
++}
++
++// Preserve differences between the selected cells. In particular a number
++// format change must not replace their fonts, fills, alignment or protection.
++fn changes(before: &Json, after: &Json) -> Option<Json> {
++    if before == after {
++        return None;
++    }
++    if let (Some(_), Some(fields)) = (before.as_object(), after.as_object()) {
++        return Some(Json::Object(fields.iter().filter_map(|(k, v)| changes(&before[k], v).map(|c| (k.clone(), c))).collect()));
++    }
++    Some(after.clone())
++}
++
++pub(super) fn show(app: &mut SheetApp, ctx: &egui::Context, d: &mut Dialog, open: &mut bool, confirm: &mut bool) -> Rect {
++    let t = Tokens::workbook(ctx, app);
++    let width = (ctx.content_rect().width() - 32.).clamp(72., 560.);
++    let id = egui::Id::unique("sheet.formatCells");
++    let area = egui::Area::new(id)
++        .kind(egui::UiKind::Modal)
++        .order(egui::Order::Foreground)
++        .movable(true)
++        .pivot(Align2::CENTER_CENTER)
++        .default_pos(ctx.content_rect().center());
++    let modal = egui::Modal::new(id).area(area).frame(t.sheet_panel(true)).backdrop_color(Color32::from_black_alpha(26));
++    let shown = modal.show(ctx, |ui| {
++        ui.set_width(width - 32.);
++        ui.spacing_mut().item_spacing = vec2(0., 0.);
++        let (heading, _) = ui.allocate_exact_size(vec2(ui.available_width(), 16.), Sense::hover());
++        ui.painter().text(heading.left_center(), Align2::LEFT_CENTER, "Format cells", theme::sheet_font(16., true), t.text);
++        let close = Rect::from_center_size(heading.right_top() + vec2(-6., 6.), vec2(28., 28.));
++        let x = ui.interact(close, id.with("close"), Sense::click());
++        x.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Close"));
++        if x.hovered() || x.has_focus() {
++            ui.painter().rect_filled(close, 8., t.hover);
++        }
++        Mark::X.paint(ui.painter(), close.center(), 16., t.text);
++        if x.clicked() {
++            *open = false;
++        }
++        ui.add_space(16.);
++        tabs(ui, d, &t);
++        ui.add_space(16.);
++        let height = (ctx.content_rect().height() - 210.).max(40.);
++        egui::ScrollArea::both().id_salt(("formatCells", &d.tab)).auto_shrink([false, true]).max_height(height).show(ui, |ui| {
++            ui.set_width((width - 32.).max(396.));
++            if d.tab != "Number" {
++                ui.spacing_mut().item_spacing = vec2(8., 8.);
++                ui.spacing_mut().interact_size.y = 28.;
++                ui.style_mut().override_font_id = Some(theme::sheet_font(14., false));
++            }
++            super::format_cells::format_cells(app, ui, d, confirm);
++        });
++        ui.add_space(16.);
++        let (footer, _) = ui.allocate_exact_size(vec2(ui.available_width(), 49.), Sense::hover());
++        let band = Rect::from_min_max(footer.min - vec2(15., 0.), footer.max + vec2(15., 15.));
++        ui.painter().rect_filled(band, egui::CornerRadius { nw: 0, ne: 0, sw: 13, se: 13 }, t.hover);
++        ui.painter().rect_filled(Rect::from_min_max(band.min, band.right_top() + vec2(0., 1.)), 0., t.header_line);
++        let mut buttons = ui.new_child(
++            egui::UiBuilder::new().max_rect(Rect::from_min_max(footer.min + vec2(0., 17.), footer.max)).layout(Layout::right_to_left(Align::Center)),
++        );
++        let enabled = !app.host_locked();
++        let ok = surface::button(&mut buttons, &t, "OK", true, false, enabled);
++        buttons.add_space(8.);
++        let cancel = surface::button(&mut buttons, &t, "Cancel", false, false, true);
++        if cancel.clicked() {
++            *open = false;
++        }
++        if *open
++            && enabled
++            && (ok.clicked() || (!egui::Popup::is_any_open(ctx) && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))))
++        {
++            if let (Some(before), Some(after)) = (d.values.get("originalStyle"), d.values.get("style"))
++                && let Some(delta) = changes(before, after)
++            {
++                app.run_or_alert("home.formatCells", json!({"style":delta}));
++            }
++            *confirm = true;
++        }
++    });
++    shown.response.rect
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn a_number_change_leaves_other_cell_properties_alone() {
++        let before = json!({"num_fmt":"General","font":{"bold":true}});
++        let after = json!({"num_fmt":"0.00","font":{"bold":true}});
++        assert_eq!(changes(&before, &after), Some(json!({"num_fmt":"0.00"})));
++        assert_eq!(changes(&before, &before), None);
++    }
++    #[test]
++    fn number_formats_round_trip_without_reinterpreting_custom_sections() {
++        for negative in 0..4 {
++            for grouping in [true, false] {
++                let n = Numeric { decimals: 3, grouping, negative };
++                assert_eq!(Numeric::parse(&n.format()), Some(n));
++            }
++        }
++        assert_eq!(category("0.00;[Blue](0.00);-"), "Custom");
++    }
++}
+diff --git a/crates/ui-egui/src/dialogs/show.rs b/crates/ui-egui/src/dialogs/show.rs
+index d2f1f0b..adc596a 100644
+--- a/crates/ui-egui/src/dialogs/show.rs
++++ b/crates/ui-egui/src/dialogs/show.rs
+@@ -198,7 +198,11 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
+     };
+     let window = super::sort_dialog::window(window, &d.name, ctx, app.ui.language);
+     let (window, collapsed) = place_window(app, ctx, &mut d, window, window_id);
+-    let shown = window.show(ctx, |ui| {
++    let shown_rect = if app.work_system() && d.name == "formatCells" {
++        drop(window);
++        Some(super::sheet_format::show(app, ctx, &mut d, &mut open, &mut confirm))
++    } else {
++        let shown = window.show(ctx, |ui| {
+             if let Some(key) = &collapsed {
+                 let title = d.title.clone();
+                 ref_edit(app, ui, &mut d, key, RefLabel::Named(&title), (width - 40.0).min(380.0));
+@@ -404,7 +408,9 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
+                 _ => form(app, ui, &mut d, &mut confirm, &mut open),
+             }
+         });
+-    window_shown(ctx, &mut d, collapsed.is_some(), shown.map(|r| r.response.rect));
++        shown.map(|r| r.response.rect)
++    };
++    window_shown(ctx, &mut d, collapsed.is_some(), shown_rect);
+     // Hyperlinks inside dialogs (About ▸ Contributors) open through the host's `open_url`, since
+     // the native shell has no browser integration of its own.
+     if let Some(open_url) = &app.services.open_url {
 diff --git a/crates/ui-egui/src/formula_bar.rs b/crates/ui-egui/src/formula_bar.rs
 index 00ebf6c..27d32d6 100644
 --- a/crates/ui-egui/src/formula_bar.rs
@@ -565,8 +1027,319 @@ index 28fb89f..bb5cc19 100644
      let id = egui::Id::unique("gridcraft.cell_editor");
      let mut child = ui.new_child(egui::UiBuilder::new().max_rect(erect.shrink2(vec2(2.0, 1.0))));
      child.set_clip_rect(clip);
+diff --git a/crates/ui-egui/src/grid/geo.rs b/crates/ui-egui/src/grid/geo.rs
+index 7786f40..52af0f0 100644
+--- a/crates/ui-egui/src/grid/geo.rs
++++ b/crates/ui-egui/src/grid/geo.rs
+@@ -3,6 +3,8 @@ use super::{Arc, COL_HEADER_H, CellRef, DISPLAY_SCALE, LineIndex, MAX_COLS, MAX_
+ /// Geometry of the grid for one frame (handles zoom and frozen panes).
+ #[derive(Clone)]
+ pub struct Geo {
++    pub(crate) embedded: bool,
++    pub(crate) open_filter: Option<(u32, u32)>,
+     pub rect: Rect,
+     pub cells: Rect,
+     pub z: f32,
+@@ -91,6 +93,8 @@ impl Geo {
+         }
+         let cells = Rect::from_min_max(pos2(rect.left() + band_w + header_w, rect.top() + band_h + header_h), rect.max);
+         Geo {
++            embedded: false,
++            open_filter: None,
+             rect,
+             cells,
+             z,
+diff --git a/crates/ui-egui/src/grid/interact.rs b/crates/ui-egui/src/grid/interact.rs
+index fdf3039..44c531f 100644
+--- a/crates/ui-egui/src/grid/interact.rs
++++ b/crates/ui-egui/src/grid/interact.rs
+@@ -361,7 +361,8 @@ fn handle_column_header_press(app: &mut SheetApp, input: &InteractionInput<'_>,
+         let c = geo.col_at(sh, p.x);
+         // A Table heading's filter button, while the header names stand in for the letters.
+         if let Some(h) = table_headings(geo, sh, sel.active).into_iter().find(|h| h.col == c && h.button.is_some_and(|b| b.contains(p))) {
+-            app.grid.filter_menu = Some((c, h.header_row, geo.mirror_pos(p)));
++            let at = if geo.embedded { geo.mirror_rect(h.button.unwrap_or(h.rect)).left_bottom() + vec2(0., 4.) } else { geo.mirror_pos(p) };
++            app.grid.filter_menu = Some((c, h.header_row, at));
+             return;
+         }
+         if point_header(app, wb, sh, RangeRef::cols(c, c), mods.shift, mods.command) {
+@@ -469,7 +470,12 @@ fn handle_press(app: &mut SheetApp, input: &InteractionInput<'_>) {
+     }
+     // Filter dropdown buttons.
+     if is_filter_button(sh, geo, p) {
+-        app.grid.filter_menu = Some((c.col, c.row, geo.mirror_pos(p)));
++        let at = if geo.embedded {
++            geo.mirror_rect(super::tables::filter_button_rect(geo, sh, c)).left_bottom() + vec2(0., 4.)
++        } else {
++            geo.mirror_pos(p)
++        };
++        app.grid.filter_menu = Some((c.col, c.row, at));
+         return;
+     }
+     // A dialog's formula box in point mode (New Formatting Rule) takes the reference; the
+diff --git a/crates/ui-egui/src/grid/keyboard.rs b/crates/ui-egui/src/grid/keyboard.rs
+index 393ae68..c5d14eb 100644
+--- a/crates/ui-egui/src/grid/keyboard.rs
++++ b/crates/ui-egui/src/grid/keyboard.rs
+@@ -23,6 +23,7 @@ fn keyboard_elsewhere(app: &SheetApp, ctx: &egui::Context, resp: &egui::Response
+         || other_focus
+         || app.message.is_some()
+         || app.grid.filter_menu.is_some()
++        || (app.work_system() && app.grid.context_menu.is_some())
+         || app.grid.fill_menu.is_some()
+         || matches!(app.grid.drag, Drag::Fill { menu: true, .. })
+         || app.macros.question.is_some()
+diff --git a/crates/ui-egui/src/grid/menus.rs b/crates/ui-egui/src/grid/menus.rs
+index d832c2d..95b084b 100644
+--- a/crates/ui-egui/src/grid/menus.rs
++++ b/crates/ui-egui/src/grid/menus.rs
+@@ -6,6 +6,13 @@ use super::{Arc, Drag, FillTag, RangeRef, Rect, Sense, Sheet, SheetApp, Stroke,
+ /// Draws the filter-header popup: sort, search/select-all, apply/clear, a lazily installed table autofilter, new-open search focus and dismissal.
+ pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_open: bool) {
+     let Some((col, row, at)) = app.grid.filter_menu else { return };
++    if app.host_locked() {
++        app.grid.filter_menu = None;
++        app.grid.filter_search.clear();
++        app.grid.filter_checks = None;
++        app.grid.filter_buttons.clear();
++        return;
++    }
+     let Some(d) = app.session.active() else { return };
+     let wb = d.wb.clone();
+     let si = wb.active_sheet();
+@@ -35,6 +42,16 @@ pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
+     // focus) and the value checkboxes (which would toggle) see it. A focused button keeps it as its click.
+     let on_button = ui.ctx().memory(|m| m.focused()).is_some_and(|f| app.grid.filter_buttons.contains(&f));
+     let enter = !on_button && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
++    if app.work_system() {
++        let (response, close) = crate::work_system::filter::picker(app, ui, col, at, was_open, enter);
++        if close || popup_dismissed(&response, was_open) {
++            app.grid.filter_checks = None;
++            app.grid.filter_search.clear();
++            app.grid.filter_buttons.clear();
++            app.grid.filter_menu = None;
++        }
++        return;
++    }
+     let mut close = false;
+     let area = egui::Area::new(egui::Id::unique("filter_menu")).fixed_pos(at + vec2(-180.0, 10.0)).order(egui::Order::Foreground);
+     let response = area.show(ui.ctx(), |ui| {
+@@ -122,101 +139,126 @@ pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
+ pub(super) fn context_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
+     let Some(at) = app.grid.context_menu else { return };
+     let mut close = false;
+-    let resp = egui::Area::new(egui::Id::unique("cell_context")).fixed_pos(at).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
+-        egui::Frame::popup(ui.style()).show(ui, |ui| {
+-            ui.set_min_width(200.0);
+-            let insert_copied = insert_copied_item(app);
+-            // On a cell with a link Excel offers to edit, open or remove it (#2120).
+-            let link =
+-                app.session.active().and_then(|d| d.wb.active().and_then(|sh| sh.hyperlinks.get(&d.selection.active)).map(|l| l.target.clone()));
+-            let mut items: Vec<(&str, &str)> = vec![
+-                ("Cut", "edit.cut"),
+-                ("Copy", "edit.copy"),
+-                ("Paste", "edit.paste"),
+-                ("Paste Special…", "ui:pasteSpecial"),
+-                ("-", ""),
+-                ("Insert…", "ui:insertCells"),
+-                ("Delete…", "ui:deleteCells"),
+-                ("Clear Contents", "edit.clearContents"),
+-                ("-", ""),
+-                ("Filter by Selected Cell's Value", "ui:filterValue"),
+-                ("Sort A to Z", "data.sortAscending"),
+-                ("Sort Z to A", "data.sortDescending"),
+-                ("-", ""),
+-                ("New Comment", "ui:newComment"),
+-                ("New Note", "ui:newNote"),
+-                ("-", ""),
+-                ("Format Cells…", "ui:formatCells"),
+-                ("Pick From Drop-down List…", "ui:pickList"),
+-                ("Define Name…", "ui:defineName"),
+-                ("Link…", "ui:insertLink"),
+-            ];
+-            if let Some(item) = insert_copied {
+-                items.insert(6, item);
+-            }
+-            if link.is_some()
+-                && let Some(i) = items.iter().position(|(_, id)| *id == "ui:insertLink")
+-            {
+-                items.splice(
+-                    i..=i,
+-                    [("Edit Hyperlink…", "ui:insertLink"), ("Open Hyperlink", "ui:openLink"), ("Remove Hyperlink", "edit.clearHyperlinks")],
+-                );
+-            }
+-            if show_details_offered(app)
+-                && let Some(i) = items.iter().position(|(_, id)| *id == "data.sortDescending")
+-            {
+-                items.insert(i + 1, ("-", ""));
+-                items.insert(i + 2, ("Show Details", "pivot.showDetails"));
+-            }
+-            let lang = crate::i18n::current(ui.ctx());
+-            for (label, id) in items {
+-                if label == "-" {
++    let embedded = app.work_system();
++    let cell_frame = Tokens::workbook(ui.ctx(), app).sheet_panel(false);
++    let contents = |ui: &mut egui::Ui| {
++        ui.set_min_width(200.0);
++        let insert_copied = insert_copied_item(app);
++        // On a cell with a link Excel offers to edit, open or remove it (#2120).
++        let link = app.session.active().and_then(|d| d.wb.active().and_then(|sh| sh.hyperlinks.get(&d.selection.active)).map(|l| l.target.clone()));
++        let mut items: Vec<(&str, &str)> = vec![
++            ("Cut", "edit.cut"),
++            ("Copy", "edit.copy"),
++            ("Paste", "edit.paste"),
++            ("Paste Special…", "ui:pasteSpecial"),
++            ("-", ""),
++            ("Insert…", "ui:insertCells"),
++            ("Delete…", "ui:deleteCells"),
++            ("Clear Contents", "edit.clearContents"),
++            ("-", ""),
++            ("Filter by Selected Cell's Value", "ui:filterValue"),
++            ("Sort A to Z", "data.sortAscending"),
++            ("Sort Z to A", "data.sortDescending"),
++            ("-", ""),
++            ("New Comment", "ui:newComment"),
++            ("New Note", "ui:newNote"),
++            ("-", ""),
++            ("Format Cells…", "ui:formatCells"),
++            ("Pick From Drop-down List…", "ui:pickList"),
++            ("Define Name…", "ui:defineName"),
++            ("Link…", "ui:insertLink"),
++        ];
++        if let Some(item) = insert_copied {
++            items.insert(6, item);
++        }
++        if link.is_some()
++            && let Some(i) = items.iter().position(|(_, id)| *id == "ui:insertLink")
++        {
++            items.splice(
++                i..=i,
++                [("Edit Hyperlink…", "ui:insertLink"), ("Open Hyperlink", "ui:openLink"), ("Remove Hyperlink", "edit.clearHyperlinks")],
++            );
++        }
++        if show_details_offered(app)
++            && let Some(i) = items.iter().position(|(_, id)| *id == "data.sortDescending")
++        {
++            items.insert(i + 1, ("-", ""));
++            items.insert(i + 2, ("Show Details", "pivot.showDetails"));
++        }
++        let lang = crate::i18n::current(ui.ctx());
++        let picked = embedded.then(|| crate::work_system::context::cell_rows(ui, app, &items)).flatten();
++        for (index, (label, id)) in items.into_iter().enumerate() {
++            if label == "-" {
++                if !embedded {
+                     ui.separator();
+-                    continue;
+                 }
+-                if ui.add(egui::Button::new(lang.tr(label)).frame_when_inactive(false).min_size(vec2(190.0, 20.0))).clicked() {
+-                    close = true;
+-                    match id {
+-                        "ui:pasteSpecial" => app.open_dialog("pasteSpecial", json!({})),
+-                        "ui:insertPaste" => app.open_dialog("insertPaste", json!({})),
+-                        "ui:insertCells" => app.open_dialog("insertCells", json!({})),
+-                        "ui:deleteCells" => app.open_dialog("deleteCells", json!({})),
+-                        "ui:formatCells" => app.open_dialog("formatCells", json!({})),
+-                        "ui:newComment" => app.open_dialog("comment", json!({"threaded": true})),
+-                        "ui:newNote" => app.open_dialog("comment", json!({"threaded": false})),
+-                        "ui:defineName" => app.open_dialog("defineName", json!({})),
+-                        "ui:insertLink" => app.open_dialog("insertLink", json!({})),
+-                        "ui:openLink" => {
+-                            if let Some(target) = &link {
+-                                super::interact::follow_link(app, target);
+-                            }
++                continue;
++            }
++            let clicked = if embedded {
++                picked == Some(index)
++            } else {
++                ui.add(egui::Button::new(lang.tr(label)).frame_when_inactive(false).min_size(vec2(190.0, 20.0))).clicked()
++            };
++            if clicked {
++                close = true;
++                match id {
++                    "ui:pasteSpecial" => app.open_dialog("pasteSpecial", json!({})),
++                    "ui:insertPaste" => app.open_dialog("insertPaste", json!({})),
++                    "ui:insertCells" => app.open_dialog("insertCells", json!({})),
++                    "ui:deleteCells" => app.open_dialog("deleteCells", json!({})),
++                    "ui:formatCells" => app.open_dialog("formatCells", json!({})),
++                    "ui:newComment" => app.open_dialog("comment", json!({"threaded": true})),
++                    "ui:newNote" => app.open_dialog("comment", json!({"threaded": false})),
++                    "ui:defineName" => app.open_dialog("defineName", json!({})),
++                    "ui:insertLink" => app.open_dialog("insertLink", json!({})),
++                    "ui:openLink" => {
++                        if let Some(target) = &link {
++                            super::interact::follow_link(app, target);
+                         }
+-                        "ui:pickList" => app.open_dialog("pickList", json!({})),
+-                        "ui:filterValue" => {
+-                            if let Some(d) = app.session.active() {
+-                                let a = d.selection.active;
+-                                let col = col_to_letters(a.col);
+-                                let params =
+-                                    d.wb.active()
+-                                        .map(|sh| gridcraft_engine::cmd::data::filter_by_cell_params(&d.wb, sh, a, &col))
+-                                        .unwrap_or_else(|| json!({"column": col, "values": [], "blanks": true}));
+-                                let has = d.wb.active().is_some_and(|sh| sh.autofilter.is_some());
+-                                if !has {
+-                                    let _ = app.run("data.filter", json!({}));
+-                                }
+-                                app.run_or_alert("data.filterBy", params);
++                    }
++                    "ui:pickList" => app.open_dialog("pickList", json!({})),
++                    "ui:filterValue" => {
++                        if let Some(d) = app.session.active() {
++                            let a = d.selection.active;
++                            let col = col_to_letters(a.col);
++                            let params =
++                                d.wb.active()
++                                    .map(|sh| gridcraft_engine::cmd::data::filter_by_cell_params(&d.wb, sh, a, &col))
++                                    .unwrap_or_else(|| json!({"column": col, "values": [], "blanks": true}));
++                            let has = d.wb.active().is_some_and(|sh| sh.autofilter.is_some());
++                            if !has {
++                                let _ = app.run("data.filter", json!({}));
+                             }
++                            app.run_or_alert("data.filterBy", params);
+                         }
+-                        "edit.copy" | "edit.cut" => {
+-                            app.copy_to_clipboard(ui.ctx(), id);
+-                        }
+-                        "edit.paste" => app.paste_from_clipboard(),
+-                        other => app.run_or_alert(other, json!({})),
+                     }
++                    "edit.copy" | "edit.cut" => {
++                        app.copy_to_clipboard(ui.ctx(), id);
++                    }
++                    "edit.paste" => app.paste_from_clipboard(),
++                    other => app.run_or_alert(other, json!({})),
+                 }
+             }
+-        });
+-    });
++        }
++    };
++    let id = egui::Id::unique("cell_context");
++    let resp = if embedded {
++        let Some(resp) = egui::Popup::new(id, ui.ctx().clone(), at, ui.layer_id())
++            .kind(egui::PopupKind::Menu)
++            .align(egui::RectAlign::BOTTOM_START)
++            .frame(cell_frame)
++            .width(240.)
++            .open(true)
++            .show(contents)
++        else {
++            return;
++        };
++        resp
++    } else {
++        egui::Area::new(id).fixed_pos(at).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
++            egui::Frame::popup(ui.style()).show(ui, contents);
++        })
++    };
+     // A quick right-click presses and releases in one frame, and the menu's corner snaps to the
+     // nearest physical pixel, which can put the pointer just outside it: that press opened the
+     // menu, so it doesn't count as a click elsewhere.
 diff --git a/crates/ui-egui/src/grid/quadrant.rs b/crates/ui-egui/src/grid/quadrant.rs
-index a222222..34597e3 100644
+index a222222..6a427c2 100644
 --- a/crates/ui-egui/src/grid/quadrant.rs
 +++ b/crates/ui-egui/src/grid/quadrant.rs
 @@ -198,7 +198,7 @@ fn paint_backgrounds(q: &mut QuadrantPaint<'_>, cells: &[CellRef], merges: &[Ran
@@ -588,6 +1361,26 @@ index a222222..34597e3 100644
      let direction = crate::text_direction::cell_direction(st.align.reading_order, &text);
      let halign = match st.align.h {
          HAlign::General => match v {
+@@ -677,6 +680,18 @@ fn paint_filter_buttons(q: &QuadrantPaint<'_>, range: RangeRef) {
+         if !range.contains(c) {
+             continue;
+         }
+-        paint_filter_button(p, filter_button_rect(geo, sh, c), active);
++        paint_filter_button(
++            p,
++            filter_button_rect(geo, sh, c),
++            active
++                || geo.embedded
++                    && sh
++                        .autofilter
++                        .as_ref()
++                        .is_some_and(|af| af.range.contains(c) && af.criteria.iter().any(|(o, _)| af.range.start.col + o == c.col)),
++            geo,
++            c.col,
++            c.row,
++        );
+     }
+ }
 diff --git a/crates/ui-egui/src/grid/selection.rs b/crates/ui-egui/src/grid/selection.rs
 index 99bc3a0..8922960 100644
 --- a/crates/ui-egui/src/grid/selection.rs
@@ -618,7 +1411,7 @@ index 99bc3a0..8922960 100644
      }
      // Fill-handle drag preview.
 diff --git a/crates/ui-egui/src/grid/show.rs b/crates/ui-egui/src/grid/show.rs
-index e1c5227..66121fc 100644
+index e1c5227..a6c2d5f 100644
 --- a/crates/ui-egui/src/grid/show.rs
 +++ b/crates/ui-egui/src/grid/show.rs
 @@ -43,7 +43,7 @@ fn kept_cf(app: &mut SheetApp, wb: &Workbook, si: usize) -> CfCache {
@@ -630,7 +1423,16 @@ index e1c5227..66121fc 100644
      let available = ui.available_rect_before_wrap();
      // A right-to-left sheet has its vertical scrollbar on the left.
      let rtl = app.session.active().and_then(|d| d.wb.active()).is_some_and(|s| s.right_to_left);
-@@ -225,7 +225,7 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
+@@ -163,6 +163,8 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
+     if let Some(v) = app.view_mut() {
+         *v = view;
+     }
++    geo.embedded = app.work_system();
++    geo.open_filter = app.grid.filter_menu.map(|(col, row, _)| (col, row));
+     app.grid.cells_rect = Some(geo.mirror_rect(geo.cells));
+     // The selection outline glides to a new selection. It stays on its cells when Animations is
+     // off, when egui's animations are (the headless harness), and while a screenshot is on its way.
+@@ -225,7 +227,7 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
      // Headers.
      if sh.show_headings {
          let headings = table_headings(&geo, sh, sel.active);
@@ -639,7 +1441,7 @@ index e1c5227..66121fc 100644
          paint_freeze_handles(&painter, &geo, sh, &app.grid.drag, &t);
      }
      crate::outline::paint(&painter, &geo, sh, &t);
-@@ -506,8 +506,10 @@ fn vertical_scrollbar(app: &mut SheetApp, ui: &mut egui::Ui, sh: &Sheet, geo: &G
+@@ -506,8 +508,10 @@ fn vertical_scrollbar(app: &mut SheetApp, ui: &mut egui::Ui, sh: &Sheet, geo: &G
      let travel = track.height() - thumb_h;
      let thumb_top = track.top() + if extent > 0.0 { travel * (scroll / extent).clamp(0.0, 1.0) } else { 0.0 };
      let thumb = Rect::from_min_size(pos2(track.left() + 3.0, thumb_top), vec2((track.width() - 6.0).max(0.0), thumb_h));
@@ -652,7 +1454,7 @@ index e1c5227..66121fc 100644
      let mut next = scroll;
      if resp.dragged() && travel > 0.0 {
          next += resp.drag_delta().y / travel * extent;
-@@ -562,8 +564,10 @@ pub(crate) fn horizontal_scrollbar(app: &mut SheetApp, ui: &mut egui::Ui, track:
+@@ -562,8 +566,10 @@ pub(crate) fn horizontal_scrollbar(app: &mut SheetApp, ui: &mut egui::Ui, track:
      let dir = if geo.rtl { -1.0 } else { 1.0 };
      let thumb_left = if geo.rtl { track.right() - thumb_w - offset } else { track.left() + offset };
      let thumb = Rect::from_min_size(pos2(thumb_left, track.top() + 3.0), vec2(thumb_w, (track.height() - 6.0).max(0.0)));
@@ -665,7 +1467,7 @@ index e1c5227..66121fc 100644
      let mut next = scroll;
      if resp.dragged() && travel > 0.0 {
          next += dir * resp.drag_delta().x / travel * extent;
-@@ -597,20 +601,29 @@ pub(crate) fn paint_headers(
+@@ -597,20 +603,29 @@ pub(crate) fn paint_headers(
      t: &Tokens,
      quads: &[PaneQuad],
      headings: &[TableHeading],
@@ -698,7 +1500,7 @@ index e1c5227..66121fc 100644
      // Hidden columns and rows leave a double divider where they sit, as in Excel.
      let hidden_mark = Stroke::new(1.0, t.header_text.gamma_multiply(0.6));
      let mut done_cols = std::collections::HashSet::new();
-@@ -628,18 +641,20 @@ pub(crate) fn paint_headers(
+@@ -628,18 +643,20 @@ pub(crate) fn paint_headers(
                  }
                  let x = geo.x(sh, c);
                  let cr = Rect::from_min_size(pos2(x, top.top()), vec2(w, top.height()));
@@ -723,7 +1525,16 @@ index e1c5227..66121fc 100644
                  match headings.iter().find(|h| h.col == c) {
                      Some(h) => {
                          // The name is cut off at the button, as a cell's text is at its neighbour.
-@@ -669,18 +684,20 @@ pub(crate) fn paint_headers(
+@@ -648,7 +665,7 @@ pub(crate) fn paint_headers(
+                         let pad = 4.0 * (geo.z / DISPLAY_SCALE).max(0.75);
+                         pc.with_clip_rect(room).text(pos2(cr.left() + pad, cr.center().y), Align2::LEFT_CENTER, &h.name, font.clone(), color);
+                         if let Some(b) = h.button {
+-                            paint_filter_button(&pc, b, h.filtered);
++                            paint_filter_button(&pc, b, h.filtered, geo, c, h.header_row);
+                         }
+                     }
+                     None => {
+@@ -669,18 +686,20 @@ pub(crate) fn paint_headers(
                  }
                  let y = geo.y(sh, rr);
                  let cr = Rect::from_min_size(pos2(left.left(), y), vec2(left.width(), h));
@@ -748,7 +1559,7 @@ index e1c5227..66121fc 100644
                  pr.text(cr.center(), Align2::CENTER_CENTER, (rr as u64 + 1).to_string(), font.clone(), color);
              }
          }
-@@ -694,8 +711,9 @@ pub(crate) fn paint_headers(
+@@ -694,8 +713,9 @@ pub(crate) fn paint_headers(
          pos2(corner.left() + 7.0, corner.bottom() - 3.0),
      ];
      p.add(egui::Shape::convex_polygon(tri, Color32::from_gray(190), Stroke::NONE));
@@ -760,6 +1571,43 @@ index e1c5227..66121fc 100644
  }
  
  /// Whether the line before / after visible line `i` is hidden (zero size), so its header edges
+diff --git a/crates/ui-egui/src/grid/tables.rs b/crates/ui-egui/src/grid/tables.rs
+index 7fca436..a75f48b 100644
+--- a/crates/ui-egui/src/grid/tables.rs
++++ b/crates/ui-egui/src/grid/tables.rs
+@@ -3,6 +3,10 @@ use super::{CellRef, Painter, Pos2, RangeRef, Rect, Sheet, Stroke, StrokeKind, T
+ 
+ pub fn filter_button_rect(geo: &Geo, sh: &Sheet, c: CellRef) -> Rect {
+     let rect = geo.cell_rect(sh, c);
++    if geo.embedded {
++        let size = 16.0_f32.min(rect.height()).min((rect.width() - 4.).max(0.));
++        return Rect::from_center_size(rect.right_center() - vec2(4. + size / 2., 0.), vec2(size, size));
++    }
+     // Keep the button within the same header slot that AutoFit reserves.
+     let pad = 2.0 * geo.z;
+     let s = (rect.height() - 4.0).clamp(10.0, 18.0).min((sh.filter_button_space(c) * geo.z - pad).max(0.0));
+@@ -56,7 +60,7 @@ pub fn table_headings(geo: &Geo, sh: &Sheet, active: CellRef) -> Vec<TableHeadin
+         }
+         let rect = Rect::from_min_size(pos2(geo.x(sh, col), geo.head_top()), vec2(w, geo.header_h));
+         // Clear of the 4-point column resize edge, and never wider than the column.
+-        let s = (rect.height() - 6.0).clamp(10.0, 16.0).min(w - 7.0);
++        let s = if geo.embedded { 16.0_f32.min(rect.height()).min(w - 7.) } else { (rect.height() - 6.0).clamp(10.0, 16.0).min(w - 7.0) };
+         let button = (tb.filter_button && s > 0.0).then(|| Rect::from_min_size(pos2(rect.right() - s - 5.0, rect.center().y - s / 2.0), vec2(s, s)));
+         let filtered = tb.filter.iter().any(|(o, _)| *o == off) || af.is_some_and(|af| af.criteria.iter().any(|(o, _)| *o == off));
+         out.push(TableHeading { col, header_row: tb.range.start.row, name: column.name.clone(), rect, button, filtered });
+@@ -64,7 +68,11 @@ pub fn table_headings(geo: &Geo, sh: &Sheet, active: CellRef) -> Vec<TableHeadin
+     out
+ }
+ 
+-pub(super) fn paint_filter_button(p: &Painter, r: Rect, filtered: bool) {
++pub(super) fn paint_filter_button(p: &Painter, r: Rect, filtered: bool, geo: &Geo, col: u32, row: u32) {
++    if geo.embedded {
++        crate::work_system::filter::paint(p, r, filtered, geo.open_filter == Some((col, row)));
++        return;
++    }
+     let t = Tokens::get(p.ctx());
+     p.rect_filled(r, 2.0, t.sheet_control_bg);
+     p.rect_stroke(r, 2.0, Stroke::new(1.0, t.sheet_control_border), StrokeKind::Inside);
 diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
 index cee822b..da521b7 100644
 --- a/crates/ui-egui/src/lib.rs
@@ -783,10 +1631,10 @@ index cee822b..da521b7 100644
      /// inserted, deleted or moved.
      pub views: HashMap<(u64, u64), SheetView>,
 diff --git a/crates/ui-egui/src/ribbon.rs b/crates/ui-egui/src/ribbon.rs
-index d42f912..6fc853d 100644
+index d42f912..a95670d 100644
 --- a/crates/ui-egui/src/ribbon.rs
 +++ b/crates/ui-egui/src/ribbon.rs
-@@ -46,9 +46,80 @@ use view::view;
+@@ -46,9 +46,92 @@ use view::view;
  pub const TABS: &[&str] = &["Home", "Insert", "Draw", "Page Layout", "Formulas", "Data", "Review", "View", "Automate"];
  const _: () = assert!(TITLE_CONTROL_H < TITLE_BAR_H, "title-bar controls keep a margin above and below");
  
@@ -829,6 +1677,18 @@ index d42f912..6fc853d 100644
 +    };
 +    popup("header.ink").close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| home::ink_menu(app, ui));
 +    popup("header.fill").close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| home::fill_menu(app, ui));
++    for (id, ink) in [("header.moreInk", true), ("header.moreFill", false)] {
++        popup(id).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
++            if let Some(color) = crate::widgets::more_color(ui) {
++                if ink {
++                    app.grid.last_font_color = color.clone();
++                } else {
++                    app.grid.last_fill = color.clone();
++                }
++                app.run_or_alert(if ink { "home.fontColor" } else { "home.fillColor" }, json!({"color":color}));
++            }
++        });
++    }
 +    popup("header.borders").show(|ui| home::border_menu(app, ui, ""));
 +    popup("header.alignment").show(|ui| {
 +        controls::menu_items(
@@ -867,7 +1727,7 @@ index d42f912..6fc853d 100644
      let collapsed = app.ui.ribbon_collapsed;
      let h = if collapsed { 34.0 } else { 34.0 + 92.0 };
      // A contextual tab exists only while its object is selected (Excel hides Table Design once the
-@@ -63,6 +134,10 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
+@@ -63,6 +146,10 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
              // Tabs row.
              let tabs_rect = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 32.0));
              ui.scope_builder(egui::UiBuilder::new().max_rect(tabs_rect), |ui| {
@@ -1089,6 +1949,18 @@ index c9c8a49..4a2ddfe 100644
 +        ui.close();
 +    }
 +}
+diff --git a/crates/ui-egui/src/ribbon/shortcuts.rs b/crates/ui-egui/src/ribbon/shortcuts.rs
+index d03326d..0236be9 100644
+--- a/crates/ui-egui/src/ribbon/shortcuts.rs
++++ b/crates/ui-egui/src/ribbon/shortcuts.rs
+@@ -14,6 +14,7 @@ pub(crate) fn quick_analysis(app: &mut SheetApp) {
+ pub fn shortcut(app: &mut SheetApp, key: Key, m: Modifiers) {
+     let shift = m.shift;
+     let id: Option<(&str, serde_json::Value)> = match key {
++        Key::X if shift && app.work_system() => Some(("home.strikethrough", json!({}))),
+         Key::B => Some(("home.bold", json!({}))),
+         Key::I => Some(("home.italic", json!({}))),
+         Key::U => Some(("home.underline", json!({}))),
 diff --git a/crates/ui-egui/src/ribbon/view.rs b/crates/ui-egui/src/ribbon/view.rs
 index e803d11..7826253 100644
 --- a/crates/ui-egui/src/ribbon/view.rs
@@ -1174,7 +2046,7 @@ index 20b8da8..5b8d4a8 100644
      pub inbox: Option<Inbox>,
      /// Web: hand PDF bytes to the browser's print flow directly (no download,
 diff --git a/crates/ui-egui/src/tabs.rs b/crates/ui-egui/src/tabs.rs
-index 2c2572b..4c540b8 100644
+index 2c2572b..0b88863 100644
 --- a/crates/ui-egui/src/tabs.rs
 +++ b/crates/ui-egui/src/tabs.rs
 @@ -9,6 +9,7 @@ use serde_json::json;
@@ -1401,7 +2273,18 @@ index 2c2572b..4c540b8 100644
                                      if resp.double_clicked() {
                                          app.grid.renaming_tab = Some(i);
                                          app.grid.rename_text = name.clone();
-@@ -345,7 +477,7 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
+@@ -301,6 +433,10 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
+                                             app.run_or_alert("sheet.move", params);
+                                         }
+                                     }
++                                    if embedded {
++                                        crate::work_system::context::tab_menu(app, &resp, r, i, &name, &t);
++                                        continue;
++                                    }
+                                     resp.context_menu(|ui| {
+                                         ui.set_min_width(180.0);
+                                         if ui.button(app.ui.language.tr("Insert Sheet")).clicked() {
+@@ -345,7 +481,7 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                                          {
                                              app.open_dialog("protectSheet", json!({}));
                                          }
@@ -1410,7 +2293,7 @@ index 2c2572b..4c540b8 100644
                                              ui.close();
                                          }
                                      });
-@@ -353,10 +485,23 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
+@@ -353,10 +489,23 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                              });
                          });
                  });
@@ -1437,7 +2320,7 @@ index 2c2572b..4c540b8 100644
              }
              if !view.show_horizontal_scroll {
                  return;
-@@ -597,15 +742,31 @@ fn status_bar_menu(app: &mut SheetApp, ui: &mut Ui) {
+@@ -597,15 +746,31 @@ fn status_bar_menu(app: &mut SheetApp, ui: &mut Ui) {
  #[cfg(test)]
  mod tests {
      use super::{
@@ -1585,7 +2468,7 @@ index 72f5058..c717479 100644
      drop_unparseable_fonts(&mut fonts);
      // Only families egui still has data for count as bound (a dropped face can empty a chain).
 diff --git a/crates/ui-egui/src/widgets.rs b/crates/ui-egui/src/widgets.rs
-index cc0d5e6..cc723e3 100644
+index cc0d5e6..f77cb93 100644
 --- a/crates/ui-egui/src/widgets.rs
 +++ b/crates/ui-egui/src/widgets.rs
 @@ -44,7 +44,7 @@ pub fn tooltip_shortcut(tip: &str, mac: bool) -> Option<&'static str> {
@@ -1597,16 +2480,133 @@ index cc0d5e6..cc723e3 100644
      // A name shared with a two-line ribbon label (Czech "Automatický\nsoučet") reads as one line.
      let name = tr(ui, tip).replace('\n', " ");
      let text = match tooltip_shortcut(tip, ui.ctx().os() == egui::os::OperatingSystem::Mac) {
+@@ -534,44 +534,7 @@ fn palette(ui: &mut Ui, theme_colors: &[u32; 12], none_label: &str, more_colors:
+         let start = recent.first().and_then(|h| parse_hex(h)).unwrap_or([0x44, 0x72, 0xC4]);
+         more = Some(MoreColors::new(start));
+     }
+-    if let Some(m) = more.as_mut() {
+-        let mut done = false;
+-        // The saturation / value area with its hue bar and egui's red-green-blue boxes, then the hex
+-        // box with the new colour beside it.
+-        if egui::color_picker::color_picker_hsva_2d(ui, &mut m.hsva, egui::color_picker::Alpha::Opaque) {
+-            m.hex = hex_of(m.hsva.to_srgb());
+-        }
+-        ui.horizontal(|ui| {
+-            let label = ui.label("Hex");
+-            let r = ui.add(egui::TextEdit::singleline(&mut m.hex).desired_width(72.0).char_limit(7)).labelled_by(label.id);
+-            if r.changed()
+-                && let Some(c) = parse_hex(&m.hex)
+-            {
+-                m.hsva = egui::ecolor::Hsva::from_srgb(c);
+-            }
+-            let c = m.hsva.to_srgb();
+-            let (sw, _) = ui.allocate_exact_size(vec2(36.0, 18.0), Sense::hover());
+-            ui.painter().rect_filled(sw, 1.0, Color32::from_rgb(c[0], c[1], c[2]));
+-            ui.painter().rect_stroke(sw, 1.0, Stroke::new(1.0, Color32::from_gray(160)), StrokeKind::Inside);
+-            ui.label(egui::RichText::new("New").small());
+-        });
+-        ui.horizontal(|ui| {
+-            if ui.button("  OK  ").clicked() {
+-                // A hex still being typed that is not a colour falls back to the picker's.
+-                let c = parse_hex(&m.hex).unwrap_or_else(|| m.hsva.to_srgb());
+-                let hex = hex_of(c);
+-                remember_color(&mut recent, &hex);
+-                picked = Some(hex);
+-                done = true;
+-            }
+-            if ui.button("Cancel").clicked() {
+-                done = true;
+-            }
+-        });
+-        if done {
+-            more = None;
+-        }
+-    }
++    custom_picker(ui, &mut more, &mut recent, &mut picked);
+     ui.ctx().data_mut(|d| d.insert_temp(recent_colors_id(), recent));
+     ui.data_mut(|d| d.insert_temp(more_id, more));
+     ui.data_mut(|d| d.insert_temp(pal_id, cur));
+@@ -795,3 +758,65 @@ mod tooltip_shortcut_tests {
+         }
+     }
+ }
++
++fn custom_picker(ui: &mut Ui, more: &mut Option<MoreColors>, recent: &mut Vec<String>, picked: &mut Option<String>) {
++    if let Some(m) = more.as_mut() {
++        let mut done = false;
++        // The saturation / value area with its hue bar and egui's red-green-blue boxes, then the hex
++        // box with the new colour beside it.
++        if egui::color_picker::color_picker_hsva_2d(ui, &mut m.hsva, egui::color_picker::Alpha::Opaque) {
++            m.hex = hex_of(m.hsva.to_srgb());
++        }
++        ui.horizontal(|ui| {
++            let label = ui.label("Hex");
++            let r = ui.add(egui::TextEdit::singleline(&mut m.hex).desired_width(72.0).char_limit(7)).labelled_by(label.id);
++            if r.changed()
++                && let Some(c) = parse_hex(&m.hex)
++            {
++                m.hsva = egui::ecolor::Hsva::from_srgb(c);
++            }
++            let c = m.hsva.to_srgb();
++            let (sw, _) = ui.allocate_exact_size(vec2(36.0, 18.0), Sense::hover());
++            ui.painter().rect_filled(sw, 1.0, Color32::from_rgb(c[0], c[1], c[2]));
++            ui.painter().rect_stroke(sw, 1.0, Stroke::new(1.0, Color32::from_gray(160)), StrokeKind::Inside);
++            ui.label(egui::RichText::new("New").small());
++        });
++        ui.horizontal(|ui| {
++            if ui.button("  OK  ").clicked() {
++                // A hex still being typed that is not a colour falls back to the picker's.
++                let c = parse_hex(&m.hex).unwrap_or_else(|| m.hsva.to_srgb());
++                let hex = hex_of(c);
++                remember_color(recent, &hex);
++                *picked = Some(hex);
++                done = true;
++            }
++            if ui.button("Cancel").clicked() {
++                done = true;
++            }
++        });
++        if done {
++            *more = None;
++        }
++    }
++}
++
++/// The host already showed the theme and standard choices. Start straight in
++/// the same custom color editor used by the ribbon, including recent colors.
++pub(crate) fn more_color(ui: &mut Ui) -> Option<String> {
++    let id = ui.scope_id().with("ws.moreColors");
++    let mut recent: Vec<String> = ui.ctx().data(|d| d.get_temp(recent_colors_id())).unwrap_or_default();
++    let mut more = Some(
++        ui.data(|d| d.get_temp::<MoreColors>(id))
++            .unwrap_or_else(|| MoreColors::new(recent.first().and_then(|h| parse_hex(h)).unwrap_or([0x44, 0x72, 0xc4]))),
++    );
++    let mut picked = None;
++    custom_picker(ui, &mut more, &mut recent, &mut picked);
++    ui.ctx().data_mut(|d| d.insert_temp(recent_colors_id(), recent));
++    if let Some(m) = more {
++        ui.data_mut(|d| d.insert_temp(id, m));
++    } else {
++        ui.data_mut(|d| d.remove::<MoreColors>(id));
++        ui.close();
++    }
++    picked
++}
 diff --git a/crates/ui-egui/src/work_system.rs b/crates/ui-egui/src/work_system.rs
 new file mode 100644
-index 0000000..ff4eda4
+index 0000000..5039524
 --- /dev/null
 +++ b/crates/ui-egui/src/work_system.rs
-@@ -0,0 +1,104 @@
+@@ -0,0 +1,116 @@
 +//! File-header actions are scoped to the workbook shown by the embedding page.
 +//! Only fixed menu operations are accepted. All parameters come from the live
 +//! selection, never from a filename or from the header.
++pub(crate) mod context;
 +pub(crate) mod controls;
++pub(crate) mod filter;
++pub(crate) mod marks;
++mod menu;
++pub(crate) mod surface;
 +
 +use gridcraft_engine::core::{MAX_COLS, MAX_ROWS, RangeRef};
 +use serde_json::{Value as Json, json};
@@ -1627,7 +2627,12 @@ index 0000000..ff4eda4
 +        if !self.work_system() || self.host_locked() || request["doc"].as_u64() != Some(doc.uid) {
 +            return Err("Return to the project workbook first.".into());
 +        }
-+        if self.editor.is_some() || self.dialog.is_some() || self.message.is_some() || self.grid.renaming_tab.is_some() {
++        if let Some(target) = request.get("target")
++            && target.as_str() != Some(self.menu_target()?.as_str())
++        {
++            return Err("The selection changed. Open the menu again.".into());
++        }
++        if self.menu_busy() {
 +            return Err("Finish editing or close the dialog first.".into());
 +        }
 +        let area = doc.selection.current();
@@ -1638,6 +2643,7 @@ index 0000000..ff4eda4
 +                let (cmd, params) = insert_at(area, side)?;
 +                self.run_or_alert(cmd, params);
 +            }
++            "check-picture" => {}
 +            "chart" => self.run_or_alert("insert.recommendedCharts", json!({})),
 +            "link" => self.open_dialog("insertLink", json!({})),
 +            "bold" => self.run_or_alert("home.bold", json!({})),
@@ -1660,12 +2666,13 @@ index 0000000..ff4eda4
 +            "recalculate" => self.run_or_alert("formulas.calculateNow", json!({})),
 +            "find" => self.open_dialog("find", json!({"replace":true})),
 +            "page-setup" => self.open_dialog("pageSetup", json!({})),
++            "unprotect" if self.active_sheet_protected() => self.open_dialog("unprotectSheet", json!({})),
 +            "protect" if self.active_sheet_protected() => {
 +                return Err("This sheet is protected. Choose Unprotect Sheet in Spreadsheet tools → Review.".into());
 +            }
 +            "protect" => self.open_dialog("protectSheet", json!({})),
 +            "tools" => self.ui.ribbon_collapsed = !self.ui.ribbon_collapsed,
-+            _ => return Err("Unknown spreadsheet command.".into()),
++            id => self.apply_menu_item(ctx, id)?,
 +        }
 +        Ok(Json::Null)
 +    }
@@ -1707,15 +2714,155 @@ index 0000000..ff4eda4
 +        assert!(insert_at(RangeRef::all(), "row-below").is_err());
 +    }
 +}
+diff --git a/crates/ui-egui/src/work_system/context.rs b/crates/ui-egui/src/work_system/context.rs
+new file mode 100644
+index 0000000..e201c40
+--- /dev/null
++++ b/crates/ui-egui/src/work_system/context.rs
+@@ -0,0 +1,134 @@
++//! The workbook provides the actual row list and the action dispatch.
++use super::{marks::Mark, surface};
++use crate::{
++    SheetApp,
++    theme::{self, Tokens},
++};
++use egui::{Rect, Response, Ui};
++use gridcraft_engine::model::Visibility;
++use serde_json::json;
++
++fn cell_item<'a>(label: &'a str, id: &str) -> (&'a str, Mark, &'static str) {
++    use Mark::*;
++    match id {
++        "edit.cut" => ("Cut", Scissors, "⌘X"),
++        "edit.copy" => ("Copy", Copy, "⌘C"),
++        "edit.paste" => ("Paste", ClipboardPaste, "⌘V"),
++        "ui:pasteSpecial" => ("Paste special…", ClipboardList, ""),
++        "ui:insertPaste" | "home.insertCopiedCells" => (label, ClipboardCheck, ""),
++        "ui:insertCells" => (label, BetweenHorizontalStart, ""),
++        "ui:deleteCells" => (label, Trash2, ""),
++        "edit.clearContents" => ("Clear contents", Eraser, "⌫"),
++        "ui:filterValue" => ("Filter by cell value", ListFilter, ""),
++        "data.sortAscending" => (label, ArrowDownAZ, ""),
++        "data.sortDescending" => (label, ArrowDownZA, ""),
++        "pivot.showDetails" => ("Show details", Table, ""),
++        "ui:newComment" => ("New comment", MessageSquareText, ""),
++        "ui:newNote" => ("New note", StickyNote, ""),
++        "ui:formatCells" => ("Format cells…", TableProperties, "⌘1"),
++        "ui:pickList" => ("Pick from drop-down list…", ListChecks, ""),
++        "ui:defineName" => ("Define name…", Tag, ""),
++        "ui:insertLink" => (if label.starts_with("Edit") { "Edit hyperlink…" } else { "Link" }, Link, "⌘K"),
++        "ui:openLink" => ("Open hyperlink", ExternalLink, ""),
++        "edit.clearHyperlinks" => ("Remove hyperlink", Unlink, ""),
++        _ => (label, Table, ""),
++    }
++}
++
++pub(crate) fn cell_rows(ui: &mut Ui, app: &SheetApp, items: &[(&str, &str)]) -> Option<usize> {
++    let t = Tokens::workbook(ui.ctx(), app);
++    let mut selected = None;
++    let mut width = 232.0_f32;
++    for &(label, id) in items {
++        let (label, _, shortcut) = cell_item(label, id);
++        let w = ui.painter().layout_no_wrap(label.into(), theme::sheet_font(14., false), t.text).size().x;
++        width = width.max(w + 36. + if shortcut.is_empty() { 0. } else { 36. });
++    }
++    ui.set_width(width.min(312.).min((ui.ctx().content_rect().width() - 16.).max(1.)));
++    ui.spacing_mut().item_spacing.y = 0.;
++    let available = (ui.ctx().content_rect().height() - 24.).max(28.);
++    egui::ScrollArea::vertical().max_height(available).auto_shrink([false, true]).show(ui, |ui| {
++        for (i, &(label, id)) in items.iter().enumerate() {
++            if label == "-" {
++                surface::separator(ui, &t);
++                continue;
++            }
++            let (name, icon, hint) = cell_item(label, id);
++            let enabled = (!app.host_locked() || id == "edit.copy") && !app.menu_busy();
++            let response = surface::menu_row(ui, &t, name, icon, hint, enabled);
++            if response.has_focus() {
++                response.scroll_to_me(None);
++            }
++            if enabled && response.clicked() {
++                selected = Some(i);
++            }
++        }
++    });
++    selected
++}
++
++pub(crate) fn tab_menu(app: &mut SheetApp, resp: &Response, hit: Rect, index: usize, name: &str, t: &Tokens) {
++    let popup = egui::Popup::context_menu(resp).anchor(hit).align(egui::RectAlign::TOP_START).gap(4.).width(224.).frame(t.sheet_panel(false));
++    popup.show(|ui| {
++        let Some(doc) = app.session.active() else { return };
++        if app.host_locked() || app.menu_busy() || doc.wb.active_sheet() != index {
++            ui.close();
++            return;
++        }
++        let editable = !doc.wb.protected_structure;
++        let visible = doc.wb.sheets.iter().filter(|sheet| sheet.visibility == Visibility::Visible).count();
++        let hidden = visible < doc.wb.sheets.len();
++        let colors = doc.wb.theme.colors;
++        let protected = app.active_sheet_protected();
++        ui.set_width(216.);
++        ui.spacing_mut().item_spacing.y = 0.;
++        let max = (ui.ctx().content_rect().height() - 24.).max(28.);
++        egui::ScrollArea::vertical().max_height(max).auto_shrink([false, true]).show(ui, |ui| {
++            let row = |ui: &mut Ui, name: &str, mark: Mark, enabled: bool| {
++                let r = surface::menu_row(ui, t, name, mark, "", enabled);
++                if r.has_focus() {
++                    r.scroll_to_me(None);
++                }
++                enabled && r.clicked()
++            };
++            if row(ui, "Insert sheet", Mark::Plus, editable) {
++                app.run_or_alert("home.insertSheet", json!({"before":index}));
++            }
++            if row(ui, "Delete", Mark::Trash2, editable && visible > 1) {
++                app.run_or_alert("home.deleteSheet", json!({"sheet":index}));
++            }
++            if row(ui, "Rename", Mark::Pencil, editable) {
++                app.grid.renaming_tab = Some(index);
++                app.grid.rename_text = name.to_owned();
++            }
++            if row(ui, "Move or copy…", Mark::ArrowRightLeft, editable) {
++                app.open_dialog("moveSheet", json!({"sheet":index}));
++            }
++            if row(ui, "Duplicate", Mark::Copy, editable) {
++                app.run_or_alert("sheet.move", json!({"sheet":index,"to":index+1,"copy":true}));
++            }
++            let color = surface::menu_row(ui, t, "Tab color", Mark::Palette, "›", editable);
++            if editable {
++                use egui::containers::menu::{MenuConfig, SubMenu};
++                SubMenu::new().config(MenuConfig::new().submenu_gap(4.)).show(ui, &color, |ui| {
++                    if let Some(c) = crate::widgets::color_palette_fixed(ui, &colors, "No color") {
++                        app.run_or_alert("sheet.tabColor", json!({"sheet":index,"color":c}));
++                        ui.close();
++                    }
++                });
++            }
++            surface::separator(ui, t);
++            if row(ui, "Hide sheet", Mark::EyeOff, editable && visible > 1) {
++                app.run_or_alert("sheet.hide", json!({"sheet":index}));
++            }
++            if row(ui, "Unhide…", Mark::Eye, editable && hidden) {
++                app.run_or_alert("sheet.unhide", json!({}));
++            }
++            surface::separator(ui, t);
++            let (label, icon) = if protected { ("Unprotect sheet…", Mark::LockKeyholeOpen) } else { ("Protect sheet…", Mark::LockKeyhole) };
++            if row(ui, label, icon, true) {
++                app.open_dialog("protectSheet", json!({}));
++            }
++        });
++    });
++}
 diff --git a/crates/ui-egui/src/work_system/controls.rs b/crates/ui-egui/src/work_system/controls.rs
 new file mode 100644
-index 0000000..9f5e8f0
+index 0000000..6dee2a5
 --- /dev/null
 +++ b/crates/ui-egui/src/work_system/controls.rs
 @@ -0,0 +1,112 @@
 +//! Work System controls. Lucide paths (see licenses/Lucide.txt in Sheet)
 +//! use a 24-unit view box and a 1.75-unit stroke at every display scale.
-+use egui::{Color32, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
++use egui::{Color32, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, vec2};
 +
 +use crate::theme::Tokens;
 +
@@ -1824,4 +2971,678 @@ index 0000000..9f5e8f0
 +    Glyph::Sum.paint(ui.painter(), bounds.center() - vec2(8.0, 0.0), t.text);
 +    Glyph::Chevron.paint(ui.painter(), bounds.center() + vec2(8.0, 0.0), t.text_dim);
 +    (describe(ui, quick, "AutoSum"), describe(ui, menu, "More functions"))
++}
+diff --git a/crates/ui-egui/src/work_system/filter.rs b/crates/ui-egui/src/work_system/filter.rs
+new file mode 100644
+index 0000000..013b444
+--- /dev/null
++++ b/crates/ui-egui/src/work_system/filter.rs
+@@ -0,0 +1,136 @@
++//! Native column picker, sharing the engine's value identity and filter semantics.
++use super::{marks::Mark, surface};
++use crate::{
++    SheetApp,
++    theme::{self, Tokens},
++};
++use egui::{Align, Color32, Frame, Layout, Pos2, Rect, Sense, Ui, vec2};
++use gridcraft_engine::{cmd::data, core::col_to_letters};
++use serde_json::json;
++
++fn selection(checks: &[data::FilterChoice], visible: &[usize]) -> (bool, bool) {
++    let checked = visible.iter().filter(|&&i| checks[i].checked).count();
++    let any = checked != 0;
++    (any && checked == visible.len(), any && checked != visible.len())
++}
++
++fn search(ui: &mut Ui, t: &Tokens, text: &mut String, focus: bool) {
++    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::hover());
++    ui.painter().rect_filled(r, 6., t.hover);
++    Mark::Search.paint(ui.painter(), r.left_center() + vec2(16., 0.), 16., t.text_dim);
++    let field = Rect::from_min_max(r.min + vec2(30., 3.), r.max - vec2(6., 3.));
++    let edit = egui::TextEdit::singleline(text)
++        .frame(Frame::NONE)
++        .font(theme::sheet_font(14., false))
++        .text_color(t.text)
++        .hint_text(egui::RichText::new("Search values").color(t.text_dim).font(theme::sheet_font(14., false)))
++        .desired_width(field.width());
++    let resp = ui.put(field, edit).accessible_name("Search values");
++    if focus {
++        resp.request_focus();
++    }
++}
++
++pub(crate) fn picker(app: &mut SheetApp, ui: &mut Ui, col: u32, at: Pos2, was_open: bool, enter: bool) -> (egui::Response, bool) {
++    let t = Tokens::workbook(ui.ctx(), app);
++    let mut close = false;
++    let mut checks = app
++        .grid
++        .filter_checks
++        .take()
++        .unwrap_or_else(|| app.session.active().map(|d| data::filter_choices(&d.wb, d.wb.active_sheet(), col)).unwrap_or_default());
++    let popup = egui::Area::new(egui::Id::unique("sheet.filter")).fixed_pos(at).order(egui::Order::Foreground);
++    let resp = popup.show(ui.ctx(), |ui| {
++        t.sheet_panel(false).show(ui, |ui| {
++            ui.set_width(232.);
++            ui.spacing_mut().item_spacing.y = 0.;
++            let asc = surface::menu_row(ui, &t, "Sort A to Z", Mark::ArrowDownAZ, "", true);
++            let desc = surface::menu_row(ui, &t, "Sort Z to A", Mark::ArrowDownZA, "", true);
++            if asc.clicked() || desc.clicked() {
++                app.run_or_alert(if asc.clicked() { "data.sortAscending" } else { "data.sortDescending" }, json!({"column":col_to_letters(col)}));
++                close = true;
++            }
++            surface::separator(ui, &t);
++            let mut apply = false;
++            Frame::NONE.inner_margin(egui::Margin::symmetric(6, 0)).show(ui, |ui| {
++                ui.set_width(220.);
++                ui.add_space(4.);
++                surface::caption(ui, &t, "Filter by values");
++                ui.add_space(6.);
++                search(ui, &t, &mut app.grid.filter_search, !was_open);
++                ui.add_space(8.);
++                let needle = app.grid.filter_search.trim().to_lowercase();
++                let matches = |v: &str| needle.is_empty() || v.to_lowercase().contains(&needle);
++                let visible: Vec<_> = checks.iter().enumerate().filter_map(|(i, c)| matches(&c.label).then_some(i)).collect();
++                let (mut all, mixed) = selection(&checks, &visible);
++                let height = (ui.ctx().content_rect().height() - 204.).clamp(56., 196.);
++                egui::ScrollArea::vertical().max_height(height).auto_shrink([false, true]).show(ui, |ui| {
++                    let label = if needle.is_empty() { "Select all" } else { "Select all search results" };
++                    if surface::check(ui, &t, label, &mut all, mixed) {
++                        for &i in &visible {
++                            checks[i].checked = all;
++                        }
++                    }
++                    for &i in &visible {
++                        let item = &mut checks[i];
++                        surface::check(ui, &t, &item.label, &mut item.checked, false);
++                    }
++                });
++                apply = visible.iter().any(|&i| checks[i].checked);
++            });
++            ui.add_space(6.);
++            let (line, _) = ui.allocate_exact_size(vec2(232., 1.), Sense::hover());
++            ui.painter().rect_filled(line.expand2(vec2(4., 0.)), 0., t.header_line);
++            ui.add_space(8.);
++            ui.allocate_ui_with_layout(vec2(232., 28.), Layout::right_to_left(Align::Center), |ui| {
++                ui.spacing_mut().item_spacing.x = 0.;
++                ui.add_space(4.);
++                let ok = surface::button(ui, &t, "OK", true, true, apply);
++                ui.add_space(8.);
++                let clear = surface::button(ui, &t, "Clear filter", false, true, true);
++                app.grid.filter_buttons = vec![asc.id, desc.id, clear.id, ok.id];
++                if clear.clicked() {
++                    app.run_or_alert("data.filterBy", json!({"column":col_to_letters(col),"clear":true}));
++                    close = true;
++                } else if apply
++                    && (ok.clicked() || enter)
++                    && let Some(d) = app.session.active()
++                {
++                    let needle = app.grid.filter_search.trim().to_lowercase();
++                    let matches = |v: &str| needle.is_empty() || v.to_lowercase().contains(&needle);
++                    for c in &mut checks {
++                        c.checked &= matches(&c.label);
++                    }
++                    let merged = data::filter_choices_selection(&d.wb, d.wb.active_sheet(), col, &checks);
++                    let active: Vec<_> = merged.iter().map(|c| (c, c.checked && matches(&c.label))).collect();
++                    app.run_or_alert("data.filterBy", data::filter_choices_params(&col_to_letters(col), &active));
++                    close = true;
++                }
++            });
++            ui.add_space(4.);
++        });
++    });
++    app.grid.filter_checks = Some(checks);
++    (resp.response, close)
++}
++
++pub(crate) fn paint(p: &egui::Painter, r: Rect, filtered: bool, open: bool) {
++    let fg = Color32::from_gray(82);
++    p.rect_filled(r, 4., Color32::WHITE);
++    p.rect_stroke(r, 4., egui::Stroke::new(1., if open { fg } else { Color32::from_gray(212) }), egui::StrokeKind::Inside);
++    let icon = if filtered { Mark::ListFilter } else { Mark::ChevronDown };
++    icon.paint(p, r.center(), 12.0_f32.min(r.width()), fg);
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn select_all_tracks_only_matching_rows() {
++        let checks = [true, false, true].map(|checked| data::FilterChoice { checked, label: String::new(), value: None, identity: None });
++        assert_eq!(selection(&checks, &[0, 1, 2]), (false, true));
++        assert_eq!(selection(&checks, &[0, 2]), (true, false));
++        assert_eq!(selection(&checks, &[1]), (false, false));
++        assert_eq!(selection(&checks, &[]), (false, false));
++    }
++}
+diff --git a/crates/ui-egui/src/work_system/marks.rs b/crates/ui-egui/src/work_system/marks.rs
+new file mode 100644
+index 0000000..d617cb0
+--- /dev/null
++++ b/crates/ui-egui/src/work_system/marks.rs
+@@ -0,0 +1,248 @@
++//! Lucide paths used by Sheet. See the distributed licenses/Lucide.txt.
++//! Samples are in eighths of an SVG unit. Each subpath is stroked at display scale.
++use egui::{Color32, Painter, Pos2, Shape, Stroke, vec2};
++
++#[derive(Clone, Copy)]
++pub(crate) enum Mark {
++    Scissors,
++    Copy,
++    ClipboardPaste,
++    ClipboardList,
++    ClipboardCheck,
++    BetweenHorizontalStart,
++    Trash2,
++    Eraser,
++    ArrowDownAZ,
++    ArrowDownZA,
++    ListFilter,
++    TableProperties,
++    Link,
++    Unlink,
++    ExternalLink,
++    MessageSquareText,
++    StickyNote,
++    Tag,
++    ListChecks,
++    Table,
++    Plus,
++    Pencil,
++    Palette,
++    Eye,
++    EyeOff,
++    ArrowRightLeft,
++    LockKeyhole,
++    LockKeyholeOpen,
++    ChevronRight,
++    X,
++    Check,
++    Search,
++    Minus,
++    ChevronDown,
++}
++
++impl Mark {
++    pub(crate) fn paint(self, p: &Painter, center: Pos2, size: f32, color: Color32) {
++        let unit = size / 24.0;
++        let stroke = Stroke::new(1.75 * unit, color);
++        for path in self.paths() {
++            let points =
++                path.chunks_exact(2).map(|xy| center + vec2(f32::from(xy[0]) - 96., f32::from(xy[1]) - 96.) * (unit / 8.)).collect::<Vec<_>>();
++            if let (Some(&a), Some(&b)) = (points.first(), points.last()) {
++                if a == b && points.len() > 2 {
++                    let mut loop_points = points;
++                    loop_points.pop();
++                    p.add(Shape::closed_line(loop_points, stroke));
++                } else {
++                    p.circle_filled(a, stroke.width / 2., color);
++                    if a != b {
++                        p.circle_filled(b, stroke.width / 2., color);
++                        p.add(Shape::line(points, stroke));
++                    }
++                }
++            }
++        }
++    }
++
++    #[rustfmt::skip]
++    fn paths(self) -> &'static [&'static [u8]] {
++        match self {
++            Self::Scissors => &[
++                &[72,48,70,57,65,65,57,70,48,72,39,70,31,65,26,57,24,48,26,39,31,31,39,26,48,24,57,26,65,31,70,39,72,48],
++                &[65,65,96,96],
++                &[160,32,65,127],
++                &[72,144,70,153,65,161,57,166,48,168,39,166,31,161,26,153,24,144,26,135,31,127,39,122,48,120,57,122,65,127,70,135,72,144],
++                &[118,118,160,160],
++            ],
++            Self::Copy => &[
++                &[80,64,160,64,166,65,171,69,175,74,176,80,176,160,175,166,171,171,166,175,160,176,80,176,74,175,69,171,65,166,64,160,64,80,65,74,69,69,74,65,80,64],
++                &[32,128,26,127,21,123,17,118,16,112,16,32,17,26,21,21,26,17,32,16,112,16,118,17,123,21,127,26,128,32],
++            ],
++            Self::ClipboardPaste => &[
++                &[96,112,160,112],
++                &[128,32,144,32,150,33,155,37,159,42,160,48,160,67],
++                &[136,136,160,112,136,88],
++                &[64,32,48,32,42,33,37,37,33,42,32,48,32,160,33,166,37,171,42,175,48,176,144,176,150,175,155,171,159,166,160,160,160,157],
++                &[72,16,120,16,123,17,126,18,127,21,128,24,128,40,127,43,126,46,123,47,120,48,72,48,69,47,66,46,65,43,64,40,64,24,65,21,66,18,69,17,72,16],
++            ],
++            Self::ClipboardList => &[
++                &[72,16,120,16,123,17,126,18,127,21,128,24,128,40,127,43,126,46,123,47,120,48,72,48,69,47,66,46,65,43,64,40,64,24,65,21,66,18,69,17,72,16],
++                &[128,32,144,32,150,33,155,37,159,42,160,48,160,160,159,166,155,171,150,175,144,176,48,176,42,175,37,171,33,166,32,160,32,48,33,42,37,37,42,33,48,32,64,32],
++                &[96,88,128,88],
++                &[96,128,128,128],
++                &[64,88],
++                &[64,128],
++            ],
++            Self::ClipboardCheck => &[
++                &[72,16,120,16,123,17,126,18,127,21,128,24,128,40,127,43,126,46,123,47,120,48,72,48,69,47,66,46,65,43,64,40,64,24,65,21,66,18,69,17,72,16],
++                &[128,32,144,32,150,33,155,37,159,42,160,48,160,160,159,166,155,171,150,175,144,176,48,176,42,175,37,171,33,166,32,160,32,48,33,42,37,37,42,33,48,32,64,32],
++                &[72,112,88,128,120,96],
++            ],
++            Self::BetweenHorizontalStart => &[
++                &[72,24,160,24,163,25,166,26,167,29,168,32,168,72,167,75,166,78,163,79,160,80,72,80,69,79,66,78,65,75,64,72,64,32,65,29,66,26,69,25,72,24],
++                &[16,72,40,96,16,120],
++                &[72,112,160,112,163,113,166,114,167,117,168,120,168,160,167,163,166,166,163,167,160,168,72,168,69,167,66,166,65,163,64,160,64,120,65,117,66,114,69,113,72,112],
++            ],
++            Self::Trash2 => &[
++                &[80,88,80,136],
++                &[112,88,112,136],
++                &[152,48,152,160,151,166,147,171,142,175,136,176,56,176,50,175,45,171,41,166,40,160,40,48],
++                &[24,48,168,48],
++                &[64,48,64,32,65,26,69,21,74,17,80,16,112,16,118,17,123,21,127,26,128,32,128,48],
++            ],
++            Self::Eraser => &[
++                &[168,168,64,168,61,168,58,167,55,165,53,163,21,131,17,126,16,120,17,114,21,109,101,29,106,25,112,24,118,25,123,29,171,77,175,82,176,88,175,94,171,99,103,168],
++                &[41,89,111,159],
++            ],
++            Self::ArrowDownAZ => &[
++                &[24,128,56,160,88,128],
++                &[56,160,56,32],
++                &[160,64,120,64],
++                &[120,80,120,52,122,44,126,38,132,34,140,32,148,34,154,38,158,44,160,52,160,80],
++                &[120,112,160,112,120,160,160,160],
++            ],
++            Self::ArrowDownZA => &[
++                &[24,128,56,160,88,128],
++                &[56,32,56,160],
++                &[120,32,160,32,120,80,160,80],
++                &[120,160,120,132,122,124,126,118,132,114,140,112,148,114,154,118,158,124,160,132,160,160],
++                &[160,144,120,144],
++            ],
++            Self::ListFilter => &[
++                &[16,40,176,40],
++                &[48,96,144,96],
++                &[72,152,120,152],
++            ],
++            Self::TableProperties => &[
++                &[120,24,120,168],
++                &[40,24,152,24,158,25,163,29,167,34,168,40,168,152,167,158,163,163,158,167,152,168,40,168,34,167,29,163,25,158,24,152,24,40,25,34,29,29,34,25,40,24],
++                &[168,72,24,72],
++                &[168,120,24,120],
++            ],
++            Self::Link => &[
++                &[80,104,86,110,93,115,101,118,109,120,118,120,126,118,134,114,140,108,164,84,173,71,176,56,173,41,164,28,151,20,136,17,121,19,108,28,94,41],
++                &[112,88,106,82,99,77,91,74,83,72,74,72,66,74,58,78,52,84,28,108,19,121,16,136,19,151,28,164,41,172,56,175,71,173,84,164,98,151],
++            ],
++            Self::Unlink => &[
++                &[151,98,164,84,173,71,176,56,172,41,163,28,150,19,136,17,121,19,108,28,94,41],
++                &[41,94,28,108,19,121,16,136,20,151,29,164,42,173,56,175,71,173,84,164,98,151],
++                &[64,16,64,40],
++                &[16,64,40,64],
++                &[128,152,128,176],
++                &[152,128,176,128],
++            ],
++            Self::ExternalLink => &[
++                &[120,24,168,24,168,72],
++                &[80,112,168,24],
++                &[144,104,144,152,143,158,139,163,134,167,128,168,40,168,34,167,29,163,25,158,24,152,24,64,25,58,29,53,34,49,40,48,88,48],
++            ],
++            Self::MessageSquareText => &[
++                &[176,136,175,142,171,147,166,151,160,152,55,152,51,152,49,153,46,155,43,157,26,174,24,175,23,176,21,176,20,176,18,175,17,173,16,172,16,170,16,40,17,34,21,29,26,25,32,24,160,24,166,25,171,29,175,34,176,40,176,136],
++                &[56,88,136,88],
++                &[56,120,104,120],
++                &[56,56,120,56],
++            ],
++            Self::StickyNote => &[
++                &[168,72,168,68,167,65,165,61,162,58,134,30,131,27,127,25,124,24,120,24,40,24,34,25,29,29,25,34,24,40,24,152,25,158,29,163,34,167,40,168,152,168,158,167,163,163,167,158,168,152,168,72],
++                &[120,24,120,64,121,67,122,70,125,71,128,72,168,72],
++            ],
++            Self::Tag => &[
++                &[101,21,98,19,95,17,93,16,89,16,32,16,26,17,21,21,17,26,16,32,16,89,16,93,17,95,19,98,21,101,90,170,97,175,104,176,111,175,118,170,170,118,175,111,176,104,175,97,170,90,101,21],
++                &[64,60,64,62,63,63,62,64,60,64,58,64,57,63,56,62,56,60,56,58,57,57,58,56,60,56,62,56,63,57,64,58,64,60],
++            ],
++            Self::ListChecks => &[
++                &[104,40,168,40],
++                &[104,96,168,96],
++                &[104,152,168,152],
++                &[24,136,40,152,72,120],
++                &[24,56,40,72,72,40],
++            ],
++            Self::Table => &[
++                &[96,24,96,168],
++                &[40,24,152,24,158,25,163,29,167,34,168,40,168,152,167,158,163,163,158,167,152,168,40,168,34,167,29,163,25,158,24,152,24,40,25,34,29,29,34,25,40,24],
++                &[24,72,168,72],
++                &[24,120,168,120],
++            ],
++            Self::Plus => &[
++                &[40,96,152,96],
++                &[96,40,96,152],
++            ],
++            Self::Pencil => &[
++                &[169,54,174,47,176,39,174,30,169,23,162,18,153,16,145,18,138,23,31,129,29,131,28,132,27,134,27,136,16,171,16,172,16,173,17,174,17,175,18,175,19,176,20,176,21,176,56,165,58,165,60,164,61,163,63,161,169,54],
++                &[120,40,152,72],
++            ],
++            Self::Palette => &[
++                &[96,176,65,170,39,153,22,127,16,96,22,65,39,39,65,22,96,16,127,22,153,37,170,60,176,88,173,104,164,116,152,125,136,128,118,128,114,129,111,130,108,133,105,136,104,139,104,143,105,147,107,150,109,154,111,157,112,161,112,165,111,168,108,171,105,174,102,175,98,176,96,176],
++                &[112,52,112,54,111,55,110,56,108,56,106,56,105,55,104,54,104,52,104,50,105,49,106,48,108,48,110,48,111,49,112,50,112,52],
++                &[144,84,144,86,143,87,142,88,140,88,138,88,137,87,136,86,136,84,136,82,137,81,138,80,140,80,142,80,143,81,144,82,144,84],
++                &[56,100,56,102,55,103,54,104,52,104,50,104,49,103,48,102,48,100,48,98,49,97,50,96,52,96,54,96,55,97,56,98,56,100],
++                &[72,60,72,62,71,63,70,64,68,64,66,64,65,63,64,62,64,60,64,58,65,57,66,56,68,56,70,56,71,57,72,58,72,60],
++            ],
++            Self::Eye => &[
++                &[16,99,16,97,16,96,16,95,16,93,30,71,48,55,71,44,96,40,121,44,144,55,162,71,176,93,176,95,176,96,176,97,176,99,162,121,144,137,121,148,96,152,71,148,48,137,30,121,16,99],
++                &[120,96,118,105,113,113,105,118,96,120,87,118,79,113,74,105,72,96,74,87,79,79,87,74,96,72,105,74,113,79,118,87,120,96],
++            ],
++            Self::EyeOff => &[
++                &[86,41,114,42,140,52,161,69,176,93,176,95,176,96,176,97,176,99,173,104,170,109,167,114,164,119],
++                &[113,113,105,118,96,120,87,118,79,113,74,105,72,96,74,87,79,79],
++                &[140,140,123,148,105,152,87,152,69,148,52,140,37,129,25,115,16,99,16,97,16,96,16,95,16,93,23,81,31,70,41,60,52,52],
++                &[16,16,176,176],
++            ],
++            Self::ArrowRightLeft => &[
++                &[128,24,160,56,128,88],
++                &[160,56,32,56],
++                &[64,168,32,136,64,104],
++                &[32,136,160,136],
++            ],
++            Self::LockKeyhole => &[
++                &[104,128,103,131,102,134,99,135,96,136,93,135,90,134,89,131,88,128,89,125,90,122,93,121,96,120,99,121,102,122,103,125,104,128],
++                &[40,80,152,80,158,81,163,85,167,90,168,96,168,160,167,166,163,171,158,175,152,176,40,176,34,175,29,171,25,166,24,160,24,96,25,90,29,85,34,81,40,80],
++                &[56,80,56,56,59,40,68,28,80,19,96,16,112,19,124,28,133,40,136,56,136,80],
++            ],
++            Self::LockKeyholeOpen => &[
++                &[104,128,103,131,102,134,99,135,96,136,93,135,90,134,89,131,88,128,89,125,90,122,93,121,96,120,99,121,102,122,103,125,104,128],
++                &[40,80,152,80,158,81,163,85,167,90,168,96,168,160,167,166,163,171,158,175,152,176,40,176,34,175,29,171,25,166,24,160,24,96,25,90,29,85,34,81,40,80],
++                &[56,80,56,56,58,43,64,32,74,23,86,17,99,16,111,19,122,26,131,36],
++            ],
++            Self::ChevronRight => &[
++                &[72,144,120,96,72,48],
++            ],
++            Self::X => &[
++                &[144,48,48,144],
++                &[48,48,144,144],
++            ],
++            Self::Check => &[
++                &[160,48,72,136,32,96],
++            ],
++            Self::Search => &[
++                &[168,168,133,133],
++                &[152,88,147,112,133,133,112,147,88,152,64,147,43,133,29,112,24,88,29,64,43,43,64,29,88,24,112,29,133,43,147,64,152,88],
++            ],
++            Self::Minus => &[
++                &[40,96,152,96],
++            ],
++            Self::ChevronDown => &[
++                &[48,72,96,120,144,72],
++            ],
++        }
++    }
++}
+diff --git a/crates/ui-egui/src/work_system/menu.rs b/crates/ui-egui/src/work_system/menu.rs
+new file mode 100644
+index 0000000..b35b8ae
+--- /dev/null
++++ b/crates/ui-egui/src/work_system/menu.rs
+@@ -0,0 +1,148 @@
++//! Desktop file menu descriptions are generated locally, never from workbook text.
++//! Revalidate a previously displayed choice against the active sheet before use.
++use crate::SheetApp;
++use gridcraft_engine::model::{Color, PatternType, Underline};
++use serde_json::{Value as Json, json};
++
++const TINTS: [i16; 6] = [0, 800, 600, 400, -250, -500];
++const STANDARD: [u32; 10] = [0xC00000, 0xFF0000, 0xFFC000, 0xFFFF00, 0x92D050, 0x00B050, 0x00B0F0, 0x0070C0, 0x002060, 0x7030A0];
++
++fn swatch(i: usize) -> Option<Color> {
++    if i < 60 { Some(Color::Theme((i % 10) as u8, TINTS[i / 10])) } else { STANDARD.get(i - 60).copied().map(Color::Rgb) }
++}
++
++fn selected(c: Color) -> Option<i32> {
++    if c == Color::Auto {
++        return Some(-1);
++    }
++    (0..70).find(|&i| swatch(i) == Some(c)).map(|i| i as i32)
++}
++
++impl SheetApp {
++    pub(crate) fn menu_busy(&self) -> bool {
++        self.editor.is_some()
++            || self.text_box_editor.is_some()
++            || self.dialog.is_some()
++            || self.message.is_some()
++            || self.grid.renaming_tab.is_some()
++            || self.backstage.is_some()
++    }
++
++    pub(super) fn menu_target(&self) -> Result<String, String> {
++        let d = self.session.active().ok_or("Open a workbook first.")?;
++        let sheet = d.wb.active().ok_or("Select a worksheet first.")?;
++        Ok(json!([
++            d.uid,
++            sheet.uid.get(),
++            d.selection,
++            sheet.style_id(d.selection.active),
++            d.wb.theme.colors,
++            d.undo.len(),
++            d.redo.len(),
++            sheet.freeze,
++            sheet.is_protected()
++        ])
++        .to_string())
++    }
++
++    pub(crate) fn sheet_menu(&self) -> Result<Json, String> {
++        if !self.work_system() || self.host_locked() {
++            return Err("Return to the project workbook first.".into());
++        }
++        let d = self.session.active().ok_or("Open a workbook first.")?;
++        let sh = d.wb.active().ok_or("Select a worksheet first.")?;
++        let style = d.wb.styles.get(sh.style_id(d.selection.active));
++        let font = &style.font;
++        let fill = match style.fill.pattern {
++            PatternType::None => Some(-1),
++            PatternType::Solid => selected(style.fill.fg),
++            _ => None,
++        };
++        let colors: Vec<_> = (0..70).filter_map(|i| swatch(i)?.hex(&d.wb.theme)).collect();
++        Ok(json!({
++            "target": self.menu_target()?, "busy":self.menu_busy(),
++            "undo":gridcraft_engine::cmd::can_undo(&self.session).is_ok(),
++            "redo":gridcraft_engine::cmd::can_redo(&self.session).is_ok(),
++            "frozen":sh.freeze.is_some(), "protected":sh.is_protected(),
++            "bold":font.bold,"italic":font.italic,"underline":font.underline != Underline::None,
++            "strike":font.strike,"wrap":style.align.wrap,"text":selected(font.color),
++            "fill":fill, "colors":colors
++        }))
++    }
++
++    pub(super) fn apply_menu_item(&mut self, ctx: &egui::Context, id: &str) -> Result<(), String> {
++        if let Some(preset) = id.strip_prefix("borders-") {
++            match preset {
++                "more" => self.open_dialog("formatCells", json!({"tab":"Border"})),
++                "bottom" | "top" | "left" | "right" | "none" | "all" | "outside" | "thickOutside" | "doubleBottom" | "thickBottom" | "topBottom"
++                | "topThickBottom" | "topDoubleBottom" | "inside" => {
++                    self.grid.last_border = preset.into();
++                    self.run_or_alert("home.borders", json!({"preset":preset}));
++                }
++                _ => return Err("Unknown border preset.".into()),
++            }
++            return Ok(());
++        }
++        if let Some(suffix) = id.strip_prefix("text-color-").or_else(|| id.strip_prefix("fill-color-")) {
++            let ink = id.starts_with("text-");
++            if suffix == "more" {
++                egui::Popup::open_id(ctx, egui::Id::unique(if ink { "header.moreInk" } else { "header.moreFill" }));
++                return Ok(());
++            }
++            let color = if suffix == "reset" { Color::Auto } else { suffix.parse::<usize>().ok().and_then(swatch).ok_or("Unknown color.")? };
++            let value = match color {
++                Color::Auto => json!(if ink { "auto" } else { "none" }),
++                Color::Rgb(rgb) => json!(format!("#{rgb:06X}")),
++                Color::Theme(slot, tint) => json!({"theme":slot,"tint":f64::from(tint)/1000.0}),
++            };
++            if let Some(hex) = self.session.active().and_then(|doc| color.hex(&doc.wb.theme)) {
++                if ink {
++                    self.grid.last_font_color = hex;
++                } else {
++                    self.grid.last_fill = hex;
++                }
++            }
++            self.run_or_alert(if ink { "home.fontColor" } else { "home.fillColor" }, json!({"color":value}));
++            return Ok(());
++        }
++        let command = match id {
++            "alignment-left" => "home.alignLeft",
++            "alignment-center" => "home.alignCenter",
++            "alignment-right" => "home.alignRight",
++            "alignment-top" => "home.alignTop",
++            "alignment-middle" => "home.alignMiddle",
++            "alignment-bottom" => "home.alignBottom",
++            "alignment-wrap" => "home.wrapText",
++            "alignment-more" => {
++                self.open_dialog("formatCells", json!({"tab":"Alignment"}));
++                return Ok(());
++            }
++            "freeze-row" => "view.freezeTopRow",
++            "freeze-column" => "view.freezeFirstColumn",
++            "freeze-none" => "view.unfreezePanes",
++            "freeze-panes" => {
++                let at = self.session.active().ok_or("Open a workbook first.")?.selection.active;
++                self.run_or_alert("view.freezePanes", json!({"cell":at.a1()}));
++                return Ok(());
++            }
++            _ => return Err("Unknown spreadsheet command.".into()),
++        };
++        self.run_or_alert(command, json!({}));
++        Ok(())
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn theme_and_rgb_selections_keep_distinct_identities() {
++        for i in 0..70 {
++            assert_eq!(swatch(i).and_then(selected), Some(i as i32));
++        }
++        assert_eq!(swatch(14), Some(Color::Theme(4, 800)));
++        assert_eq!(selected(Color::Auto), Some(-1));
++        assert_eq!(selected(Color::Theme(4, 125)), None);
++        assert_eq!(swatch(70), None);
++    }
++}
+diff --git a/crates/ui-egui/src/work_system/surface.rs b/crates/ui-egui/src/work_system/surface.rs
+new file mode 100644
+index 0000000..e68c4c9
+--- /dev/null
++++ b/crates/ui-egui/src/work_system/surface.rs
+@@ -0,0 +1,118 @@
++//! Controls shared by the Sheet context menus, column picker and cell format dialog.
++use super::marks::Mark;
++use crate::theme::{Tokens, sheet_font};
++use egui::{Align2, Color32, Frame, Rect, Response, Sense, Stroke, StrokeKind, Ui, vec2};
++
++impl Tokens {
++    pub(crate) fn sheet_panel(&self, dialog: bool) -> Frame {
++        Frame::NONE
++            .fill(self.window)
++            .inner_margin(if dialog { 15 } else { 3 })
++            .stroke(Stroke::new(1., self.header_line))
++            .corner_radius(if dialog { 14 } else { 10 })
++            .shadow(egui::epaint::Shadow {
++                offset: [0, if dialog { 1 } else { 4 }],
++                blur: if dialog { 3 } else { 8 },
++                spread: 0,
++                color: Color32::from_black_alpha(28),
++            })
++    }
++    pub(crate) fn sheet_input(&self) -> Color32 {
++        Color32::from_gray(if self.dark { 64 } else { 229 })
++    }
++    pub(crate) fn sheet_danger(&self) -> Color32 {
++        if self.dark { Color32::from_rgb(248, 113, 113) } else { Color32::from_rgb(220, 38, 38) }
++    }
++}
++
++pub(crate) fn separator(ui: &mut Ui, t: &Tokens) {
++    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 9.), Sense::hover());
++    ui.painter().rect_filled(Rect::from_center_size(row.center(), vec2(row.width() + 8., 1.)), 0., t.header_line);
++}
++
++pub(crate) fn menu_row(ui: &mut Ui, t: &Tokens, label: &str, icon: Mark, hint: &str, enabled: bool) -> Response {
++    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.), if enabled { Sense::click() } else { Sense::hover() });
++    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
++    let mut p = ui.painter().clone();
++    if !enabled {
++        p.set_opacity(0.5);
++    }
++    if enabled && (resp.hovered() || resp.has_focus()) {
++        p.rect_filled(r, 8., t.hover);
++    }
++    let color = if label == "Delete" { t.sheet_danger() } else { t.text };
++    icon.paint(&p, r.left_center() + vec2(14., 0.), 16., color);
++    let mut end = r.right() - 6.;
++    if hint == "›" {
++        Mark::ChevronRight.paint(&p, r.right_center() - vec2(14., 0.), 16., t.text_dim);
++        end -= 22.;
++    } else if !hint.is_empty() {
++        let shortcut = p.text(r.right_center() - vec2(6., 0.), Align2::RIGHT_CENTER, hint, sheet_font(12., false), t.text_dim);
++        end = shortcut.left() - 8.;
++    }
++    let clip = Rect::from_min_max(r.min, egui::pos2(end, r.bottom())).intersect(p.clip_rect());
++    let text = p.with_clip_rect(clip).text(r.left_center() + vec2(28., 0.), Align2::LEFT_CENTER, label, sheet_font(14., false), color);
++    if text.right() > end { resp.on_hover_text(label) } else { resp }
++}
++
++pub(crate) fn check(ui: &mut Ui, t: &Tokens, label: &str, value: &mut bool, mixed: bool) -> bool {
++    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::click());
++    let clicked = resp.clicked();
++    if clicked {
++        *value = !*value;
++    }
++    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, *value, label));
++    let p = ui.painter();
++    let b = Rect::from_center_size(r.left_center() + vec2(8., 0.), vec2(16., 16.));
++    if resp.has_focus() {
++        p.rect_stroke(b.expand(2.), 6., Stroke::new(1., t.text_dim), StrokeKind::Outside);
++    }
++    if *value || mixed {
++        p.rect_filled(b, 4., t.sheet_tab_indicator());
++        let mark = if mixed && !clicked { Mark::Minus } else { Mark::Check };
++        mark.paint(p, b.center(), 14., t.window);
++    } else {
++        p.rect_stroke(b, 4., Stroke::new(1., t.sheet_input()), StrokeKind::Inside);
++    }
++    let text = ui.painter_at(r).text(r.left_center() + vec2(24., 0.), Align2::LEFT_CENTER, label, sheet_font(14., false), t.text);
++    if text.right() > r.right() {
++        resp.on_hover_text(label);
++    }
++    clicked
++}
++
++pub(crate) fn button(ui: &mut Ui, t: &Tokens, label: &str, primary: bool, small: bool, enabled: bool) -> Response {
++    let font = sheet_font(if small { 13. } else { 14. }, true);
++    let width = ui.painter().layout_no_wrap(label.into(), font.clone(), t.text).size().x;
++    let (r, resp) = ui.allocate_exact_size(
++        vec2(width + if small { 16. } else { 20. }, if small { 28. } else { 32. }),
++        if enabled { Sense::click() } else { Sense::hover() },
++    );
++    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
++    let mut p = ui.painter().clone();
++    if !enabled {
++        p.set_opacity(0.5);
++    }
++    let rad = if small { 8. } else { 10. };
++    let bg = if primary {
++        t.sheet_tab_indicator()
++    } else if resp.hovered() {
++        t.hover
++    } else {
++        t.window
++    };
++    p.rect_filled(r, rad, bg);
++    if !primary {
++        p.rect_stroke(r, rad, Stroke::new(1., t.header_line), StrokeKind::Inside);
++    }
++    if resp.has_focus() {
++        p.rect_stroke(r.expand(2.), rad, Stroke::new(1., t.text_dim), StrokeKind::Outside);
++    }
++    p.text(r.center(), Align2::CENTER_CENTER, label, font, if primary { t.window } else { t.text });
++    resp
++}
++
++pub(crate) fn caption(ui: &mut Ui, t: &Tokens, label: &str) {
++    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 16.), Sense::hover());
++    ui.painter().text(r.left_center(), Align2::LEFT_CENTER, label, sheet_font(12., true), t.text_dim);
 +}
