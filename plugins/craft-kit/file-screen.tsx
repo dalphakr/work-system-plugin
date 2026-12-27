@@ -263,6 +263,7 @@ class CraftFileScreen {
         notice: (message) => {
           if (!this.closed) this.set({ notice: message });
         },
+        markSeparateDirty: () => this.sync?.markSeparateDirty() ?? false,
         flush: async () => this.sync?.flush(true) ?? false,
         signal: this.lifetime.signal,
       });
@@ -402,6 +403,14 @@ class CraftFileScreen {
       this.updateGuard();
       return;
     }
+    // A companion must finish against the old root before navigation changes
+    // the URI exposed to the adapter. A failed save keeps the old session.
+    if (this.sync?.separateDirty) {
+      const pending = this.sync;
+      if (!(await pending.flush(true)) || pending.dirty)
+        throw new Error("The current changes could not be saved.");
+      if (this.closed || pending !== this.sync) return;
+    }
     this.previewSurface?.clear();
     this.clearMarkers();
     this.file = next;
@@ -452,6 +461,30 @@ class CraftFileScreen {
       },
       {
         canSaveOpened: () => this.adapter.canSaveOpened?.(file.name) ?? true,
+        canOverwrite: this.adapter.canOverwrite
+          ? async (blob) => {
+              const page = await this.ready();
+              return (
+                this.sync === sync &&
+                (await this.adapter.canOverwrite?.(
+                  page,
+                  file.name,
+                  fromBase64(blob),
+                )) === true &&
+                this.sync === sync
+              );
+            }
+          : undefined,
+        canFlushSeparate: () =>
+          this.sync === sync &&
+          this.file?.resourceUri === uri &&
+          this.scope?.fileWorkspace === true &&
+          this.hostWrites(this.file) &&
+          this.adapter.localEdits?.(file.name) === true,
+        flushSeparate: this.adapter.flushSeparate
+          ? async () =>
+              (await this.adapter.flushSeparate?.(await this.ready())) === true
+          : undefined,
         show: (blob) => this.open(file, blob),
         capture: (force) => this.capture(sync, file, force),
         busy: async () => (await this.adapter.inspect(await this.ready())).busy,
@@ -648,10 +681,12 @@ class CraftFileScreen {
   }
 
   private async saveNow() {
+    if (this.sync?.separateDirty) return this.sync.flush(true);
     const separate =
       this.page && !this.preview && this.file && this.hostWrites(this.file)
         ? await this.adapter.saveSeparate?.(this.page)
         : undefined;
+    if (this.sync?.separateDirty) return this.sync.flush(true);
     return separate ?? (await this.sync?.flush(true)) ?? true;
   }
 

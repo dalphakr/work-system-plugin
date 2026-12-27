@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { openOpc } from "../craft-kit/opc.ts";
 import { numericSpans } from "./excel-cells.ts";
-import { chartRange } from "./excel-charts.ts";
+import { chartRange, chartXml } from "./excel-charts.ts";
 import { excelType, relPath, targets } from "./excel-package.ts";
 import { gridcraft } from "./gridcraft.ts";
 
@@ -125,4 +125,20 @@ test("fail closed for mismatched or malformed opens, then reset on the next file
   const bytes = new Uint8Array([49]);
   assert.equal(await gridcraft.transformSave(page, "File.csv", bytes), bytes);
   await assert.rejects(gridcraft.transformSave(page, "File.xlsx", bytes));
+});
+
+test("chart cache refresh selects the staged bytes or text before the original", async () => {
+  const part = "xl/charts/chart1.xml";
+  const book = { pkg: { text: async () => "Original" } };
+  const changes = new Map();
+  assert.equal(await chartXml(book, changes, part), "Original");
+  changes.set(part, "Edited");
+  assert.equal(await chartXml(book, changes, part), "Edited");
+  const data = new TextEncoder().encode("!Edited in Seoul!").subarray(1, 16);
+  changes.set(part, data);
+  assert.equal(await chartXml(book, changes, part), "Edited in Seoul");
+  for (const unsafe of [null, Uint8Array.of(255)]) {
+    changes.set(part, unsafe);
+    await assert.rejects(chartXml(book, changes, part));
+  }
 });

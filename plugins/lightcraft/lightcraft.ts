@@ -9,7 +9,7 @@ import { rawTypes } from "./companions.ts";
 import { renderPhoto } from "./output.ts";
 import { previewPhoto } from "./preview.ts";
 import { choosePhoto, type PhotoHost } from "./project-photos.ts";
-import { presets, sidecar } from "./recipes.ts";
+import { presets, sameRecipeEnvelope, sidecar } from "./recipes.ts";
 import {
   decode,
   focus,
@@ -173,8 +173,35 @@ export const lightcraft: CraftAdapter = {
   canSaveOpened(name) {
     // A paired XMP is committed exclusively through the companion CAS.
     return (
-      !name.toLowerCase().endsWith(".xmp") || session?.legacySidecar === true
+      name.toLowerCase().endsWith(".lcpreset") ||
+      (session?.name === name && session.legacySidecar)
     );
+  },
+  async canOverwrite(page, name, bytes) {
+    // A restored legacy draft must never replace an Adobe packet, or a
+    // different set of presets or metadata, even after conflict consent.
+    if (
+      session?.page !== page ||
+      session.name !== name ||
+      session.preview ||
+      session.cameraFile ||
+      !session.recipes
+    )
+      return false;
+    try {
+      const text = xmlText(bytes);
+      if (session.legacySidecar)
+        return (
+          legacyXmp(xmlDocument(text)) &&
+          sameRecipeEnvelope(session.recipes, sidecar(text))
+        );
+      return (
+        name.toLowerCase().endsWith(".lcpreset") &&
+        sameRecipeEnvelope(session.recipes, presets(text))
+      );
+    } catch {
+      return false;
+    }
   },
   localEdits(name) {
     if (session?.name === name && session.cameraFile)
@@ -184,7 +211,12 @@ export const lightcraft: CraftAdapter = {
       photoTypes.some((type) => name.toLowerCase().endsWith(`.${type}`))
     );
   },
-  async saveSeparate() {
+  async flushSeparate(page) {
+    if (session?.page !== page || !session.cameraFile) return false;
+    return session.saveCamera();
+  },
+  async saveSeparate(page) {
+    if (session?.page !== page) return false;
     if (session.cameraFile) return session.saveCamera();
     if (session.photo && session.local) return session.saveLocal();
     return undefined;

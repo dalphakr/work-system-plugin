@@ -2,16 +2,28 @@ import native, { command, fontGzip, start } from "craft-native";
 import { routeEvents } from "./page-events.ts";
 import { fileCommands } from "./shortcuts.ts";
 
-// The release runs commands in the next egui logic pass, returning JSON text.
-// Its desktop control protocol (engine.commands, ui.inspect) is absent on web.
+function changesPhoto(id: string) {
+  return (
+    /^(develop|history|edit|crop|mask|spot|profile|preset|version|pointColor|beforeAfter|album|photo)\./.test(
+      id,
+    ) && !["develop.get", "photo.inspect", "history.list"].includes(id)
+  );
+}
+
+// Queue the command before reporting a possible edit. A close-triggered
+// settings query will then run after it in the next engine logic pass.
+function enqueue(id: string, params: string) {
+  const pending = command(id, params);
+  if (changesPhoto(id))
+    window.dispatchEvent(new Event("lightcraft-edit-start"));
+  return pending;
+}
+
 async function run(id: string, params: Record<string, unknown> = {}) {
-  const text = await command(id, JSON.stringify(params));
+  const text = await enqueue(id, JSON.stringify(params));
   if (typeof text !== "string") throw new Error("Missing Darkroom response.");
   if (
-    (/^(develop|history|edit|crop|mask|spot|profile|preset|version|pointColor|beforeAfter|album|photo)\./.test(
-      id,
-    ) &&
-      !["develop.get", "photo.inspect", "history.list"].includes(id)) ||
+    changesPhoto(id) ||
     ([
       "library.sort",
       "library.preferences",
@@ -37,7 +49,7 @@ export default async function init(options: { module_or_path: BufferSource }) {
   ]);
   routeEvents();
   Reflect.set(window, "lightcraft", {
-    command,
+    command: enqueue,
     request: run,
     execute: run,
     commands: async () => fileCommands,

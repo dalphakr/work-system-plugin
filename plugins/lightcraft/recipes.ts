@@ -26,6 +26,19 @@ export type Recipes = {
   serialize(values: Settings[]): Uint8Array<ArrayBuffer>;
 };
 
+/** Compare all bytes outside editable settings using the same serializer
+ * as the save. Keep changed metadata or a different preset identity intact. */
+export function sameRecipeEnvelope(opened: Recipes, target: Recipes) {
+  if (opened.items.length !== target.items.length) return false;
+  const empty = opened.items.map(() => ({}));
+  const before = opened.serialize(empty);
+  const after = target.serialize(empty);
+  return (
+    before.length === after.length &&
+    before.every((byte, i) => after[i] === byte)
+  );
+}
+
 function object(value: Json | undefined): value is Settings {
   return value != null && typeof value === "object" && !Array.isArray(value);
 }

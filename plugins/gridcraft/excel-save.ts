@@ -8,11 +8,14 @@ import {
   type Package,
   parse,
   readBook,
+  relations,
+  relNS,
   relPath,
   removeChain,
   required,
   requireSafe,
   serialize,
+  targets,
   typePath,
   types,
 } from "./excel-package.ts";
@@ -127,6 +130,53 @@ async function mergeTypes(
   if (changed) changes.set(typePath, serialize(root));
 }
 
+// The engine links a kept chart by package path and a regenerated chart
+// relative to the drawing. If only this spelling changed, retain the source
+// relationship bytes (including any extensions the engine did not read).
+async function sameChartLinks(
+  part: string,
+  source: Book,
+  before: Book,
+  after: Book,
+) {
+  const match = /^(xl\/drawings\/)_rels\/([^/]+\.xml)\.rels$/.exec(part);
+  if (
+    !match ||
+    !source.pkg.has(part) ||
+    !before.pkg.has(part) ||
+    !after.pkg.has(part)
+  )
+    return false;
+  const owner = `${match[1]}${match[2]}`;
+  if (!source.pkg.has(owner)) return false;
+  const original = children(
+    relations(await source.pkg.text(part)),
+    "Relationship",
+  );
+  const first = relations(await before.pkg.text(part));
+  const next = relations(await after.pkg.text(part));
+  const byId = new Map(original.map((n) => [n.getAttribute("Id"), n]));
+  const chart = (n: Element) =>
+    n.getAttribute("Type") === `${relNS}/chart` &&
+    (n.getAttribute("TargetMode") ?? "Internal") === "Internal";
+  for (const root of [first, next]) {
+    for (const link of children(root, "Relationship")) {
+      if (!chart(link)) continue;
+      const target = targets(owner, link.getAttribute("Target") ?? "");
+      const old = byId.get(link.getAttribute("Id"));
+      if (
+        !old ||
+        !chart(old) ||
+        targets(owner, old.getAttribute("Target") ?? "") !== target ||
+        !source.charts.includes(target)
+      )
+        return false;
+      link.setAttribute("Target", target);
+    }
+  }
+  return first.isEqualNode(next);
+}
+
 async function mergeOtherParts(
   source: Book,
   before: Book,
@@ -144,6 +194,7 @@ async function mergeOtherParts(
   for (const part of new Set([...before.pkg.names, ...after.pkg.names])) {
     if (ignored.has(part) || (await equalPart(before.pkg, after.pkg, part)))
       continue;
+    if (await sameChartLinks(part, source, before, after)) continue;
     // Newly inserted pictures, drawings, and their relationships can be
     // copied only if their names and existing relationship IDs are safe.
     requireSafe(

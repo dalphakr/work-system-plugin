@@ -780,3 +780,272 @@ test("Camera Raw never serializes unknown adjustments or missing WB calibration"
   );
   assert.deepEqual(projection.settings, { light: { exposure: 1 } });
 });
+
+// Keep the kit's real dirty tracking and the adapter's actual camera save.
+// The fixture substitutes the engine and the conditional host acknowledgement.
+async function cameraVisit(t, root = "Test.CR2") {
+  const { DocumentSync } = await import("../craft-kit/document-sync.ts");
+  const { LightSession } = await import("./session.ts");
+  const { CameraSession } = await import("./camera-session.ts");
+  const original = {
+    window: globalThis.window,
+    document: globalThis.document,
+    HTMLCanvasElement: globalThis.HTMLCanvasElement,
+  };
+  class Canvas extends EventTarget {
+    style = {};
+  }
+  const canvas = new Canvas();
+  globalThis.HTMLCanvasElement = Canvas;
+  globalThis.document = {
+    getElementById: () => canvas,
+    querySelectorAll: () => [],
+  };
+  globalThis.window = new EventTarget();
+  t.after(() => {
+    for (const [key, value] of Object.entries(original)) {
+      if (value === undefined) delete globalThis[key];
+      else globalThis[key] = value;
+    }
+  });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const photo = {
+    id: 1,
+    fileName: "Test.CR2",
+    format: "CR2",
+    width: 12,
+    height: 10,
+    copyOf: null,
+    path: "web/hash/Test.CR2",
+    edited: true,
+  };
+  const model = { light: { exposure: 0 } };
+  const page = {
+    uiInspect: async () => ({ storage: "memory", workers: { alive: 0 } }),
+    async execute(id, params) {
+      if (id === "catalog.query") return { photos: [photo] };
+      if (id === "develop.get") return structuredClone(model);
+      if (id === "workSystem.cameraRaw")
+        return {
+          settings: { light: { exposure: Number(params.xmp) } },
+          kelvin: true,
+          relative: false,
+          skipped: [],
+        };
+      assert.ok(["app.language.english", "map.tileSource"].includes(id), id);
+    },
+  };
+  const ready = LightSession.prototype.ready;
+  let session;
+  t.mock.method(LightSession.prototype, "ready", function () {
+    session = this;
+    return ready.call(this);
+  });
+  const uri = `ws-file://example/${root}`;
+  const writes = [],
+    editing = [],
+    notices = [];
+  const link = {
+    uri,
+    writable: true,
+    existing: false,
+    invalidate() {
+      this.writable = false;
+    },
+    async commit(text) {
+      writes.push(text);
+    },
+  };
+  const packet = {
+    text: "0",
+    read: () => "0",
+    rewrite: (changes) => changes.get("Exposure2012"),
+  };
+  const sync = new DocumentSync(
+    {
+      read: async () => ({ blob: "AA==", etag: "e1", revision: 1 }),
+      readDraft: async () => null,
+      editing: (dirty) => {
+        editing.push(dirty);
+      },
+      write: assert.fail,
+      keepDraft: assert.fail,
+      discardDraft: assert.fail,
+    },
+    {
+      show: async () => {},
+      capture: assert.fail,
+      canSaveOpened: () => lightcraft.canSaveOpened(root),
+      canFlushSeparate: () => lightcraft.localEdits(root),
+      flushSeparate: () => lightcraft.flushSeparate(page),
+    },
+    root.endsWith(".xmp"),
+    () => {},
+  );
+  t.after(() => sync.dispose());
+  const io = {
+    resourceUri: uri,
+    notice: (value) => notices.push(value),
+    markSeparateDirty: () => sync.markSeparateDirty(),
+    flush: t.mock.fn(() => sync.flush(true)),
+  };
+  window.workSystemCraft = io;
+  await lightcraft.ready(page, { preview: false });
+  session.name = root;
+  session.photo = photo;
+  session.catalog = { persist: async () => true };
+  session.cameraFile = true;
+  session.camera = await CameraSession.open(
+    page,
+    photo.id,
+    { link, packet },
+    () => page.execute("develop.get"),
+  );
+  session.protect(false);
+  await sync.load();
+  assert.equal(sync.editable, false);
+  const edit = (value, event = "lightcraft-edit") => {
+    model.light.exposure = value;
+    window.dispatchEvent(new Event(event));
+  };
+  return {
+    edit,
+    model,
+    session,
+    io,
+    page,
+    link,
+    sync,
+    writes,
+    editing,
+    notices,
+  };
+}
+
+test("immediate close before the debounce waits for XMP and drains an edit during the acknowledgement", async (t) => {
+  const { edit, sync, editing, writes, link, io } = await cameraVisit(t);
+  const first = Promise.withResolvers();
+  const ack = Promise.withResolvers();
+  link.commit = async (text) => {
+    writes.push(text);
+    if (writes.length === 1) {
+      first.resolve();
+      await ack.promise;
+    }
+  };
+  edit(1.25, "lightcraft-edit-start");
+  assert.deepEqual(editing, [true]);
+  assert.equal(sync.separateDirty, true);
+  assert.deepEqual(writes, []);
+  const close = sync.flush(true);
+  await first.promise;
+  assert.equal(sync.dirty, true);
+  const blur = sync.flush();
+  edit(-0.25);
+  ack.resolve();
+  assert.deepEqual(await Promise.all([close, blur]), [true, true]);
+  assert.deepEqual(writes, ["+1.25", "-0.25"]);
+  assert.deepEqual(editing, [true, false]);
+  t.mock.timers.tick(1000);
+  assert.equal(io.flush.mock.callCount(), 0);
+});
+
+test("XMP entry autosave goes through the workspace and a clean Save never writes again", async (t) => {
+  const { edit, sync, io, page, writes, editing } = await cameraVisit(
+    t,
+    "Test.xmp",
+  );
+  edit(0.75);
+  t.mock.timers.tick(849);
+  assert.equal(io.flush.mock.callCount(), 0);
+  t.mock.timers.tick(1);
+  assert.equal(io.flush.mock.callCount(), 1);
+  assert.equal(await io.flush.mock.calls[0].result, true);
+  assert.equal(await lightcraft.saveSeparate(page), true);
+  assert.equal(await lightcraft.flushSeparate({}), false);
+  assert.equal(sync.dirty, false);
+  assert.deepEqual(editing, [true, false]);
+  assert.deepEqual(writes, ["+0.75"]);
+});
+
+test("drag, unsupported adjustments and failed acknowledgements keep close pending", async (t) => {
+  const { edit, sync, editing, model, link, writes, notices } =
+    await cameraVisit(t);
+  edit(1, "pointerdown");
+  assert.equal(sync.dirty, true);
+  assert.equal(await sync.flush(true), false);
+  model.spots = [{ mode: "heal" }];
+  window.dispatchEvent(new Event("pointerup"));
+  assert.equal(await sync.flush(true), false);
+  assert.match(notices.at(-1), /spots/);
+  assert.deepEqual(writes, []);
+  delete model.spots;
+  edit(1);
+  link.commit = async () => {
+    throw new Error("No acknowledgement");
+  };
+  assert.equal(await sync.flush(true), false);
+  assert.equal(sync.dirty, true);
+  assert.deepEqual(editing, [true]);
+  edit(0);
+  assert.equal(await sync.flush(true), true);
+  assert.deepEqual(editing, [true, false]);
+});
+
+test("an external replacement while a RAW edit is pending cannot become an ordinary overwrite or draft", async (t) => {
+  const { edit, sync, writes, io } = await cameraVisit(t);
+  edit(0.5);
+  await sync.changed("changed", "other");
+  assert.equal(await sync.resolve("overwrite", "other"), false);
+  assert.equal(await sync.resolve("keepEditing"), false);
+  assert.equal(await sync.flush(true), false);
+  assert.equal(sync.dirty, true);
+  assert.deepEqual(writes, []);
+  io.resourceUri = "ws-file://example/Other.CR2";
+  t.mock.timers.tick(1000);
+  assert.equal(io.flush.mock.callCount(), 0);
+});
+
+test("stale visits, loss of access and device-only photos cannot report a companion save", async (t) => {
+  const { edit, io, sync, page, session, link, writes, editing } =
+    await cameraVisit(t);
+  io.resourceUri = "ws-file://example/Other.CR2";
+  edit(1);
+  assert.equal(await lightcraft.flushSeparate(page), false);
+  io.resourceUri = link.uri;
+  const camera = session.camera;
+  session.camera = undefined;
+  session.cameraFile = false;
+  edit(1.5);
+  assert.equal(await lightcraft.flushSeparate(page), false);
+  assert.deepEqual(editing, []);
+  session.camera = camera;
+  session.cameraFile = true;
+  edit(2);
+  session.protect(true);
+  assert.equal(await sync.flush(true), false);
+  assert.equal(sync.dirty, true);
+  assert.deepEqual(writes, []);
+});
+
+test("draft replacement checks document identity and protects other metadata", async (t) => {
+  const { session, page } = await cameraVisit(t);
+  const bytes = (value) => new TextEncoder().encode(JSON.stringify(value));
+  assert.equal(
+    await lightcraft.canOverwrite(page, session.name, bytes(sample)),
+    false,
+  );
+  session.name = "Existing.lcpreset";
+  session.cameraFile = false;
+  session.recipes = presets(JSON.stringify(sample));
+  const canReplace = (value) =>
+    lightcraft.canOverwrite(page, session.name, bytes(value));
+  assert.equal(
+    await canReplace({ ...sample, settings: { light: { exposure: 1 } } }),
+    true,
+  );
+  assert.equal(await canReplace({ ...sample, id: "replacement" }), false);
+  assert.equal(await canReplace({ ...sample, note: "new metadata" }), false);
+  assert.equal(await canReplace([sample]), false);
+  assert.equal(await canReplace("invalid"), false);
+});

@@ -330,6 +330,15 @@ export const wordcraft: CraftAdapter = {
     }
   },
 
+  async canOverwrite(_page, name, bytes) {
+    const extension = wordExtension(name);
+    if (!extension) return false;
+    // The first phase verifies the package and its settings without binding
+    // another engine document or disturbing the current model projection.
+    await openWord(bytes, extension);
+    return true;
+  },
+
   canSaveOpened(name) {
     return !wordExtension(name) || (screen.name === name && !!screen.writeWord);
   },

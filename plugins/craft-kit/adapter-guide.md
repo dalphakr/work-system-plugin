@@ -25,6 +25,12 @@ For Office packages, call `openOpc(bytes)` from [opc.ts](opc.ts). Use exact name
 
 A `folderMember` binds storage to the exact listed child while the adapter receives the outer name. Keep the original single-file route and use the linked name for engine events. For authorized sidecars use the separate `work-system/files/companions` and `work-system/files/writeCompanion` requests through `bindHost`. Supply the current project file URI to both. Check the observed versions with normal reads, retain the observation token, and verify the conditional write acknowledgement before refreshing the baseline. Never substitute a different target or fall back to ordinary writes.
 
+### Conflict targets and companion writes
+
+Implement `canOverwrite(page, name, bytes)` to validate a replacement without opening it in the live editor. The kit rereads the linked file and checks the exact ETag before capturing an overwrite or restoring edits over unseen disk content. Return true only for a verified, writable target. Rejection, a missing validator for different bytes, or a changed ETag keeps the conflict pending. The host still enforces the conditional write.
+
+For a writable companion paired with a non-writable original, implement `flushSeparate(page)`. Call `window.workSystemCraft.markSeparateDirty()` synchronously on every possible change before debouncing. Use `window.workSystemCraft.flush()` for the timer. The kit joins pending companion saves on blur and close. Return true from `flushSeparate` only after verifying the commit or confirming no change. Never call workspace flush from inside this hook. Failure leaves the edit pending. The kit will call the hook again for an edit received during the earlier save. Keep the original file's format guard in place.
+
 ## 3. Connect editing and collaboration
 
 - Bind each open, inspect and save to the correct document ID. Cover same-name reloads and a second app-internal window. Preserve command order during initialization. Releasing a dirty document can require waiting for an engine dialog.

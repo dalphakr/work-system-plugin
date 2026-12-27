@@ -11,6 +11,7 @@ import {
   markArtwork,
 } from "./artwork-container.ts";
 import {
+  assess,
   comparePrograms,
   patchDrawing,
   verifyArtwork,
@@ -84,7 +85,7 @@ function fixture(eps = false) {
     program:
       "%AI3_Cropmarks: 0 -60 100 0\n%%EndSetup\n%AI5_BeginLayer\n10 -20 m\n25 -30 L\nS\n%_/Dictionary : (Opaque) ,\nLB\n%AI5_EndLayer--\n",
     display: eps
-      ? "1  -1  scale 0 -60 translate\n10 20 mo\n25 30 li\n%ADOBeginClientInjection: EndPageContent"
+      ? "%%EndPageSetup\n1  -1  scale 0 -60 translate\n10 20 mo\n25 30 li\n%ADOBeginClientInjection: EndPageContent"
       : "q 1 0 0 1 5 0 cm\n5 40 m\n20 30 l\nS\nQ\n",
     write: (a, b) => [a, b],
   };
@@ -162,4 +163,26 @@ test("an unchanged file retains exact bytes, reopened artwork must pass both rea
   assert.deepEqual(seen, [true]);
   await assert.rejects(openArtwork(page, "ai", original, [], false));
   await assert.rejects(openArtwork(page, "ai", original, ["flattened"], true));
+});
+
+test("EPS refuses a stale private outline, including a second live definition", async () => {
+  const source = fixture(true);
+  const records = source.program.replace("LB", "%_10 -20 m\n%_25 -30 L\nLB");
+  assert.doesNotThrow(() =>
+    assess({ ...source, program: records }, drawing(), true),
+  );
+  for (const program of [
+    records.replace("25 -30 L", "25 -34 L"),
+    records.replace("%_25 -30 L", "%_25 -34 L"),
+  ]) {
+    assert.throws(
+      () => assess({ ...source, program }, drawing(), true),
+      /EPS editing records/,
+    );
+  }
+  // A change to just one copy would create the same problem on save.
+  await assert.rejects(
+    patchDrawing({ ...source, program: records }, drawing(), drawing(13), true),
+    /EPS editing records/,
+  );
 });

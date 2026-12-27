@@ -97,6 +97,7 @@ const sessions = new WeakMap<
     editable: boolean;
     dirty: boolean;
     exportPending: boolean;
+    importWarning?: string;
     artwork?: () => Promise<string>;
   }
 >();
@@ -425,6 +426,7 @@ export const vectorcraft: CraftAdapter = {
       compress: base64.startsWith("H4sI"),
       dirty: false,
       exportPending: false,
+      importWarning: file.warnings[0],
       editable,
     });
     if (previews.has(page)) return;
@@ -450,7 +452,8 @@ export const vectorcraft: CraftAdapter = {
       current === sessions.get(page) && workspace.resourceUri === uri;
     const enabled = () => readable() && !readOnly && writableName === name;
     const images = new ProjectImages(page, host, workspace, doc.uid, enabled);
-    if (warning) workspace.notice(warning);
+    // Clear a previous file's import notice when switching resources.
+    if (warning || previous?.importWarning) workspace.notice(warning ?? "");
     async function exportArt(extension: string) {
       // Both native suffixes use the same lossless VectorCraft encoder.
       const format = extension === "drawcraft" ? "vectorcraft" : extension;

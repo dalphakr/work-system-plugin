@@ -62,10 +62,14 @@ function patchPoints(
     );
     indexed.set(i, point);
   }
+  let changed = false;
   for (const [index, { type, text }] of updates) {
     const current = indexed.get(index);
     if (text === "") {
-      current?.remove();
+      if (current) {
+        current.remove();
+        changed = true;
+      }
       continue;
     }
     requireSafe(
@@ -73,8 +77,11 @@ function patchPoints(
         ? type === "n" && Number.isFinite(Number(text))
         : type === "s" || type === "str",
     );
-    if (current) required(current, "v").textContent = text;
-    else {
+    if (current) {
+      const value = required(current, "v");
+      if (value.textContent === text) continue;
+      value.textContent = text;
+    } else {
       const pt = cache.ownerDocument.createElementNS(chartNS, "c:pt");
       pt.setAttribute("idx", String(index));
       const v = cache.ownerDocument.createElementNS(chartNS, "c:v");
@@ -82,7 +89,19 @@ function patchPoints(
       pt.append(v);
       cache.insertBefore(pt, child(cache, "extLst") ?? null);
     }
+    changed = true;
   }
+  return changed;
+}
+
+// A linked save stages the complete chart edit before the cell cache pass.
+// Only consult the original if this chart has no staged replacement.
+export async function chartXml(book: Book, changes: Changes, part: string) {
+  const staged = changes.get(part);
+  if (staged === undefined) return book.pkg.text(part);
+  requireSafe(staged !== null);
+  if (typeof staged === "string") return staged;
+  return new TextDecoder("utf-8", { fatal: true }).decode(staged);
 }
 
 export async function updateCharts(
@@ -94,12 +113,20 @@ export async function updateCharts(
   const names = new Map(
     Array.from(book.sheets.keys(), (n) => [n.toUpperCase(), n]),
   );
+  // Keep the caller's staged edits intact if any peer chart fails validation.
+  const refreshed = new Map<string, string>();
   for (const part of book.charts) {
-    const chart = parse(await book.pkg.text(part), "chartSpace", chartNS);
+    const chart = parse(
+      await chartXml(book, changes, part),
+      "chartSpace",
+      chartNS,
+    );
     let changed = false;
     for (const f of Array.from(chart.getElementsByTagNameNS(chartNS, "f"))) {
       const ref = f.parentElement;
-      requireSafe(ref);
+      requireSafe(
+        ref && ref.namespaceURI === chartNS && required(ref, "f") === f,
+      );
       const numeric = ref.localName === "numRef";
       requireSafe(numeric || ref.localName === "strRef");
       const cache = child(ref, numeric ? "numCache" : "strCache");
@@ -115,9 +142,9 @@ export async function updateCharts(
         if (i !== undefined) points.set(i, value);
       }
       if (!points.size) continue;
-      patchPoints(cache, range.length, points, numeric);
-      changed = true;
+      if (patchPoints(cache, range.length, points, numeric)) changed = true;
     }
-    if (changed) changes.set(part, serialize(chart));
+    if (changed) refreshed.set(part, serialize(chart));
   }
+  for (const [part, xml] of refreshed) changes.set(part, xml);
 }

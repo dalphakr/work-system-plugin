@@ -118,6 +118,7 @@ export class CameraSession {
       this.saving = true;
       try {
         const current = await read();
+        if (!active() || !this.link.writable) return false;
         const token = JSON.stringify(current);
         if (token === this.saved) return true;
         const text = await patchCamera(
@@ -130,6 +131,7 @@ export class CameraSession {
         );
         requireXmp(active(), "The selected photo changed.");
         await this.link.commit(text, active);
+        if (!active() || !this.link.writable) return false;
         this.saved = token;
         return true;
       } catch (error) {

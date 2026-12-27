@@ -242,7 +242,7 @@ function paths(text: string, privateSide: boolean, eps: boolean) {
     }
     const w = body.split(/\s+/);
     const op = w.pop() ?? "";
-    if (!/^(?:[mLlCcVvYy]|mo|li|cv)$/.test(op)) continue;
+    if (!/^(?:[mLlCcVvYy]|mo|li|cv|moveto|lineto|curveto)$/.test(op)) continue;
     if (
       ![2, 4, 6].includes(w.length) ||
       !w.every((s) => /^-?[.\d]+$/.test(s))
@@ -250,7 +250,7 @@ function paths(text: string, privateSide: boolean, eps: boolean) {
       path = [];
       continue;
     }
-    if (op === "m" || op === "mo") {
+    if (op === "m" || op === "mo" || op === "moveto") {
       path = [];
       results.push(path);
     }
@@ -355,6 +355,73 @@ function modify(
   return out + s.slice(start);
 }
 
+// Illustrator can store the editable path again on %_ lines. The importer
+// may select that definition over the drawn path, hiding a stale private
+// record from a comparison of the two imported models. Check the recorded
+// anchors and Bézier controls directly, including every alternate record.
+function checkEpsPoints(program: string, display: string, box: Space) {
+  const start = program.lastIndexOf("%%EndSetup");
+  const printed = display.slice(
+    display.indexOf("%%EndPageSetup"),
+    display.indexOf("%ADOBeginClientInjection: EndPageContent"),
+  );
+  requireArt(start >= 0 && printed.length > 0);
+  const key = (x: number, y: number) =>
+    Math.floor(x * 20) + ":" + Math.floor(y * 20);
+  const page = new Map<string, Point[]>();
+  let points = 0,
+    work = 4000000;
+  for (const editing of [false, true]) {
+    const section = editing ? program.slice(start) : printed;
+    for (const line of section.split(/[\r\n]/)) {
+      const m = /^([-.\d ]+) ([A-Za-z]+)$/.exec(line.replace(/^%_/, "").trim());
+      if (!m?.[1] || !m[2]) continue;
+      const op = m[2];
+      if (
+        !(
+          editing ? /^[mLlCcVvYy]$/ : /^(?:mo|li|cv|moveto|lineto|curveto)$/
+        ).test(op)
+      )
+        continue;
+      const nums = m[1].trim().split(/ +/).map(Number);
+      requireArt(
+        [2, 4, 6].includes(nums.length) && nums.every(Number.isFinite),
+      );
+      for (let i = 0; i < nums.length; i += 2) {
+        requireArt(++points <= 200000);
+        const x = Number(nums[i]),
+          y = Number(nums[i + 1]);
+        if (!editing) {
+          const cell = key(x, y);
+          const list = page.get(cell) ?? [];
+          list.push([x, y]);
+          page.set(cell, list);
+          continue;
+        }
+        const target: Point = [x - box.left, box.top - y];
+        let found = false;
+        search: for (const dx of [-0.05, 0, 0.05])
+          for (const dy of [-0.05, 0, 0.05]) {
+            for (const candidate of page.get(
+              key(target[0] + dx, target[1] + dy),
+            ) ?? []) {
+              requireArt(--work >= 0);
+              if (same(target, candidate)) {
+                found = true;
+                break search;
+              }
+            }
+          }
+        requireArt(
+          found,
+          "The EPS editing records and printed artwork disagree.",
+        );
+      }
+    }
+  }
+  requireArt(page.size > 0);
+}
+
 export function assess(source: Paired, doc: Drawing, eps: boolean) {
   const pgf = source.program;
   const bounds =
@@ -400,6 +467,7 @@ export function assess(source: Paired, doc: Drawing, eps: boolean) {
         "1  -1  scale 0 -" + number(box.height) + " translate",
       ) && source.display.includes("%ADOBeginClientInjection: EndPageContent"),
     );
+    checkEpsPoints(pgf, source.display, box);
   } else {
     requireArt(!/\b(?:Do|BT|BI)\b/.test(source.display));
   }
@@ -497,6 +565,7 @@ export async function patchDrawing(
     }
   }
   requireArt(display !== source.display && program !== source.program);
+  if (eps) checkEpsPoints(program, display, box);
   return source.write(program, display);
 }
 

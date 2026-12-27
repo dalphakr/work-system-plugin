@@ -70,6 +70,7 @@ export async function attachWorkspace(
     preview: boolean;
     project: boolean;
     notice: (message: string) => void;
+    markSeparateDirty?: () => boolean;
     flush: () => Promise<boolean>;
     signal: AbortSignal;
   },
@@ -140,6 +141,9 @@ export async function attachWorkspace(
         () => output(name, bytes),
       );
       return next;
+    },
+    markSeparateDirty() {
+      return usable() && options.markSeparateDirty?.() === true;
     },
     async flush() {
       return usable() && (await options.flush());

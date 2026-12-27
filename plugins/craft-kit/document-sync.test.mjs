@@ -45,6 +45,9 @@ function fixture(t, options = {}) {
     },
     {
       canSaveOpened: options.canSaveOpened,
+      canOverwrite: options.canOverwrite,
+      canFlushSeparate: options.canFlushSeparate,
+      flushSeparate: options.flushSeparate,
       show: async (blob) => {
         if (blob === "broken") throw new OpenFailure("Not a workbook");
         shown = blob;
@@ -247,6 +250,7 @@ test("only the latest of several outside changes is read", async (t) => {
 
 test("an outside change to an edited file waits for Overwrite with the banner's ETag", async (t) => {
   const f = fixture(t, {
+    canOverwrite: async (target) => target === "outside",
     write: (input) => {
       if (input.ifMatch !== "e9") throw hostError("conflict");
       return { etag: "e10", revision: input.revision };
@@ -261,7 +265,7 @@ test("an outside change to an edited file waits for Overwrite with the banner's 
   assert.equal(await f.sync.flush(), false);
   assert.deepEqual(f.writes, []);
   assert.equal(await f.sync.resolve("overwrite", "e9"), true);
-  assert.deepEqual(f.writes, [{ blob: "mine", ifMatch: "e9", revision: 5 }]);
+  assert.deepEqual(f.writes, [{ blob: "mine", ifMatch: "e9", revision: 8 }]);
   assert.equal(f.state().problem, null);
   assert.equal(f.state().dirty, false);
 });
@@ -304,6 +308,7 @@ test("an edited file deleted outside is recreated on request", async (t) => {
 
 test("a kept draft is shown and saved over the file it was based on", async (t) => {
   const f = fixture(t, {
+    canOverwrite: async (target) => target === "v1",
     draft: { blob: "draft", ifMatch: "e1", revision: 6 },
   });
   await f.sync.load();
@@ -479,4 +484,200 @@ test("an engine that fails before the event cannot clear a pending edit afterwar
   assert.deepEqual(f.writes, [
     { blob: "recoverable", revision: 5, ifMatch: "e1" },
   ]);
+});
+
+test("overwrite rejects protected, unverified or stale targets before capture", async (t) => {
+  for (const [disk, canOverwrite] of [
+    [{ etag: "e2", revision: 4, blob: "protected" }, async () => false],
+    [{ etag: "e2", revision: 4, blob: "unknown" }, undefined],
+    [
+      { etag: "e2", revision: 4, blob: "corrupt" },
+      async () => {
+        throw Error("invalid");
+      },
+    ],
+    [{ etag: "e3", revision: 4, blob: "changed" }, async () => true],
+    [{ etag: "e2", blob: "unversioned" }, async () => true],
+    [hostError("forbidden"), async () => true],
+  ]) {
+    let captured = false;
+    const f = fixture(t, {
+      canOverwrite,
+      capture: () => {
+        captured = true;
+      },
+    });
+    await f.sync.load();
+    f.edit("mine");
+    f.setDisk(disk);
+    await f.sync.changed("changed", "e2");
+    assert.equal(await f.sync.resolve("overwrite", "e2"), false);
+    assert.equal(await f.sync.flush(true), false);
+    assert.equal(f.state().problem, "conflict");
+    assert.equal(f.state().dirty, true);
+    assert.equal(captured, false);
+    assert.equal(f.shown(), "mine");
+    assert.deepEqual(f.writes, []);
+  }
+});
+
+test("a target validation cannot outlive a new disk change or grant loss", async (t) => {
+  for (const revoked of [false, true]) {
+    const f = fixture(t, {
+      canOverwrite: async () => {
+        if (revoked) f.sync.setWritable(false);
+        else await f.sync.changed("changed", "e3");
+        return true;
+      },
+    });
+    await f.sync.load();
+    f.edit("mine");
+    f.setDisk({ etag: "e2", revision: 4, blob: "outside" });
+    await f.sync.changed("changed", "e2");
+    assert.equal(await f.sync.resolve("overwrite", "e2"), false);
+    assert.deepEqual(f.writes, []);
+  }
+});
+
+test("retry rechecks the overwrite ETag after a transport failure", async (t) => {
+  const f = fixture(t, {
+    canOverwrite: async () => true,
+    write: () => {
+      throw hostError("offline");
+    },
+  });
+  await f.sync.load();
+  f.edit("mine");
+  f.setDisk({ etag: "e2", revision: 4, blob: "outside" });
+  await f.sync.changed("changed", "e2");
+  assert.equal(await f.sync.resolve("overwrite", "e2"), false);
+  assert.equal(f.state().problem, "save-failed");
+  f.setDisk({ etag: "e3", revision: 5, blob: "newer" });
+  assert.equal(await f.sync.flush(true), false);
+  assert.equal(f.state().problem, "conflict");
+  assert.deepEqual(f.writes, [{ blob: "mine", revision: 5, ifMatch: "e2" }]);
+});
+
+test("a restored draft cannot replace protected disk bytes even at its original ETag", async (t) => {
+  const f = fixture(t, {
+    disk: { blob: "protected", etag: "e1", revision: 4 },
+    draft: { blob: "draft", ifMatch: "e1", revision: 5 },
+    canOverwrite: async (target) => target !== "protected",
+  });
+  await f.sync.load();
+  assert.equal(await f.sync.flush(true), false);
+  assert.equal(f.shown(), "draft");
+  assert.equal(f.state().problem, "conflict");
+  assert.deepEqual(f.writes, []);
+});
+
+test("host close joins a pending companion commit, including edits during the write", async (t) => {
+  for (const writable of [false, true]) {
+    const commits = [];
+    const f = fixture(t, {
+      writable,
+      canSaveOpened: () => false,
+      canFlushSeparate: () => true,
+      flushSeparate: () => new Promise((resolve) => commits.push(resolve)),
+    });
+    await f.sync.load();
+    assert.equal(f.sync.editable, false);
+    assert.equal(f.sync.markSeparateDirty(), true);
+    assert.equal(f.editing.at(-1).dirty, true);
+    f.sync.appDirty(false);
+    let closed = false;
+    const blur = f.sync.flush();
+    const close = f.sync.flush(true).then((saved) => {
+      closed = saved;
+    });
+    assert.equal(commits.length, 1);
+    assert.equal(f.sync.markSeparateDirty(), true);
+    commits[0](true);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(closed, false);
+    assert.equal(f.sync.dirty, true);
+    assert.equal(commits.length, 2);
+    commits[1](true);
+    await Promise.all([blur, close]);
+    assert.equal(closed, true);
+    assert.equal(f.sync.dirty, false);
+    assert.deepEqual(
+      f.editing.map((e) => e.dirty),
+      [true, false],
+    );
+    assert.deepEqual(f.writes, []);
+    assert.deepEqual(f.kept, []);
+  }
+});
+
+test("failed or interrupted sidecar writes stay pending without a normal write fallback", async (t) => {
+  let allowed = false;
+  let attempts = 0;
+  const f = fixture(t, {
+    writable: false,
+    canFlushSeparate: () => allowed,
+    flushSeparate: async () => {
+      attempts++;
+      if (attempts === 1) return false;
+      if (attempts === 2) throw Error("no ACK");
+      if (attempts === 3) allowed = false;
+      return true;
+    },
+  });
+  await f.sync.load();
+  assert.equal(f.sync.markSeparateDirty(), false);
+  allowed = true;
+  assert.equal(f.sync.markSeparateDirty(), true);
+  for (let i = 0; i < 4; i++) {
+    assert.equal(await f.sync.flush(true), false);
+    assert.equal(f.sync.dirty, true);
+    assert.equal(f.state().editable, false);
+    assert.equal(f.editing.at(-1).dirty, true);
+  }
+  assert.equal(attempts, 3);
+  allowed = true;
+  assert.equal(await f.sync.flush(true), true);
+  assert.equal(f.sync.dirty, false);
+  assert.deepEqual(f.writes, []);
+});
+
+test("an external change while a sidecar is pending cannot trigger a root overwrite", async (t) => {
+  const f = fixture(t, {
+    canSaveOpened: () => false,
+    canFlushSeparate: () => true,
+    flushSeparate: async () => true,
+  });
+  await f.sync.load();
+  f.sync.markSeparateDirty();
+  f.setDisk({ etag: "e2", revision: 4, blob: "outside" });
+  await f.sync.changed("changed", "e2");
+  assert.equal(await f.sync.resolve("overwrite", "e2"), false);
+  assert.equal(await f.sync.flush(), false);
+  assert.equal(f.sync.separateDirty, true);
+  assert.equal(await f.sync.resolve("reload"), true);
+  assert.equal(f.shown(), "outside");
+  assert.equal(f.sync.dirty, false);
+  assert.deepEqual(f.writes, []);
+});
+
+test("restoring write access cannot clear an uncommitted companion change", async (t) => {
+  let allowed = true;
+  const f = fixture(t, {
+    canSaveOpened: () => false,
+    canFlushSeparate: () => allowed,
+    flushSeparate: async () => true,
+  });
+  await f.sync.load();
+  assert.equal(f.sync.markSeparateDirty(), true);
+  allowed = false;
+  f.sync.setWritable(false);
+  assert.equal(await f.sync.flush(true), false);
+  f.sync.setWritable(true);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(f.sync.dirty, true);
+  assert.equal(f.editing.at(-1).dirty, true);
+  allowed = true;
+  assert.equal(await f.sync.flush(true), true);
+  assert.equal(f.sync.dirty, false);
+  assert.deepEqual(f.writes, []);
 });

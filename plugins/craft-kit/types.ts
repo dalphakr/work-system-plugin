@@ -101,6 +101,14 @@ export interface CraftAdapter {
   localEdits?(name: string): boolean;
   /** An explicit Save can belong to a separate document. */
   saveSeparate?(page: CraftPage): Promise<boolean | undefined>;
+  /** Drain an explicitly marked sidecar edit and await its verified commit. */
+  flushSeparate?(page: CraftPage): Promise<boolean>;
+  /** Inspect the current overwrite target without replacing the live document. */
+  canOverwrite?(
+    page: CraftPage,
+    name: string,
+    bytes: Uint8Array<ArrayBuffer>,
+  ): Promise<boolean>;
   /** A format may require an editable payload within this particular file. Only narrows host rights. */
   canSaveOpened?(name: string): boolean;
   /** Project reads and host-authorized companion operations for the open file. */
@@ -142,6 +150,8 @@ export interface CraftWorkspace {
   readonly preferences: Storage;
   projectFile(uri: string): Promise<File>;
   notice(message: string): void;
+  /** Report every pending companion edit before starting any asynchronous work. */
+  markSeparateDirty(): boolean;
   flush(): Promise<boolean>;
   printPdf(
     name: string,

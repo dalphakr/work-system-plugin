@@ -22,7 +22,9 @@ import {
   savePreferences,
   trackPreferences,
 } from "./preferences.ts";
+import { mainPart, readDeck } from "./presentation-package.ts";
 import { presentationSource } from "./presentation-save.ts";
+import { parse, slides } from "./presentation-xml.ts";
 import { printSlides } from "./print.ts";
 import {
   type Host,
@@ -505,6 +507,19 @@ export const deckcraft: CraftAdapter = {
     if (readOnly === active) return;
     readOnly = active;
     updateTools();
+  },
+  async canOverwrite(_page, name, bytes) {
+    const extension = fileType(name);
+    if (extension === "deckcraft") return false;
+    const deck = await readDeck(bytes, extension);
+    const root = parse(await deck.zip.text(mainPart));
+    if (root.getElementsByTagNameNS("*", "modifyVerifier").length) return false;
+    for (const slide of deck.pages) {
+      const node = parse(await deck.zip.text(slide.path));
+      if (node.namespaceURI !== slides || node.localName !== "sld")
+        return false;
+    }
+    return true;
   },
   canSaveOpened(name) {
     return repairedName !== name;

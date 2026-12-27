@@ -46,6 +46,9 @@ export type DocumentTransport = {
 /** The app that shows the document. */
 export type DocumentView = {
   canSaveOpened?: () => boolean;
+  canOverwrite?: (target: string) => Promise<boolean>;
+  canFlushSeparate?: () => boolean;
+  flushSeparate?: () => Promise<boolean>;
   /** Shows the bytes as the document. Rejects with OpenFailure. */
   show: (blob: string) => Promise<void>;
   /**
@@ -86,6 +89,7 @@ export class DocumentSync {
   private timer?: ReturnType<typeof setTimeout>;
   private writing?: Promise<boolean>;
   private savingContent?: number;
+  private separateRevision?: number;
   private reportedDirty = false;
   private disposed = false;
   private reopening = false;
@@ -102,7 +106,12 @@ export class DocumentSync {
     private readonly onState: (state: DocumentState) => void,
   ) {}
 
+  get separateDirty() {
+    return this.separateRevision !== undefined;
+  }
+
   get dirty() {
+    if (this.separateDirty) return true;
     const last = this.keepOriginal ? this.kept?.content : this.saved?.content;
     return (
       this.saved !== undefined &&
@@ -125,6 +134,45 @@ export class DocumentSync {
       this.saved?.revision !== undefined &&
       (this.problem !== "source-changed" || this.dirty || this.keepOriginal)
     );
+  }
+
+  private get separateAllowed() {
+    return (
+      !this.disposed &&
+      !this.reopening &&
+      !this.showing &&
+      !this.problem &&
+      !!this.saved &&
+      !this.editable &&
+      !!this.view.flushSeparate &&
+      this.view.canFlushSeparate?.() === true
+    );
+  }
+
+  /** A companion edit cannot trigger a capture, draft or write of the linked file. */
+  markSeparateDirty() {
+    if (!this.separateAllowed) return false;
+    const first = !this.separateDirty;
+    this.separateRevision = ++this.revision;
+    if (first) this.publish();
+    return true;
+  }
+
+  private async saveSeparate() {
+    const pending = this.separateRevision;
+    const epoch = this.epoch;
+    if (!this.separateAllowed || pending === undefined) return false;
+    try {
+      if ((await this.view.flushSeparate?.()) !== true) return false;
+    } catch {
+      return false;
+    }
+    if (epoch !== this.epoch || !this.separateAllowed) return false;
+    if (pending === this.separateRevision) {
+      this.separateRevision = undefined;
+      this.publish();
+    }
+    return true;
   }
 
   /** The app reports unsaved changes (an edit) or none (back to its saved version). */
@@ -207,12 +255,11 @@ export class DocumentSync {
       this.problem = null;
       this.publish();
     }
-    while (
-      this.dirty &&
-      this.editable &&
-      (!this.problem || this.keepOriginal)
-    ) {
-      this.writing ??= this.save(force).finally(() => {
+    while (this.dirty && (!this.problem || this.keepOriginal)) {
+      if (!this.separateDirty && !this.editable) break;
+      this.writing ??= (
+        this.separateDirty ? this.saveSeparate() : this.save(force)
+      ).finally(() => {
         this.writing = undefined;
       });
       if (!(await this.writing) || this.disposed) return false;
@@ -289,6 +336,7 @@ export class DocumentSync {
     if (choice === "reload" && this.problem === "source-changed") {
       // The host opens the new source with a new view grant.
       this.reopening = true;
+      this.separateRevision = undefined;
       this.saved = undefined;
       this.pendingWrite = undefined;
       this.restoredDraft = undefined;
@@ -309,6 +357,7 @@ export class DocumentSync {
         this.restoredDraft = undefined;
       }
       this.saved = undefined;
+      this.separateRevision = undefined;
       this.problem = "deleted";
       this.publish();
       return true;
@@ -393,7 +442,9 @@ export class DocumentSync {
   }
 
   private async read(restore: boolean): Promise<boolean> {
-    if (this.disposed || this.reopening) return false;
+    // A permission refresh cannot discard an unacknowledged companion edit.
+    if (this.disposed || this.reopening || (restore && this.separateDirty))
+      return false;
     const epoch = ++this.epoch;
     const reload: typeof this.reload = restore ? undefined : { epoch };
     if (reload) this.reload = reload;
@@ -438,6 +489,7 @@ export class DocumentSync {
       const blob = draft?.blob ?? file.blob;
       // The view already shows these bytes: keep its selection and history.
       const showing =
+        !this.separateDirty &&
         this.content !== 0 &&
         ((resuming && blob === draft?.blob) ||
           (this.saved !== undefined &&
@@ -448,6 +500,7 @@ export class DocumentSync {
         if (stale()) return false;
       }
       this.pendingWrite = undefined;
+      this.separateRevision = undefined;
       this.saved = {
         ...file,
         content: blob === file.blob ? this.content : ++this.versions,
@@ -514,10 +567,47 @@ export class DocumentSync {
     }
   }
 
+  /** Consent is bound to the exact bytes at the banner's ETag. A restored
+   * draft was opened instead of the disk file, so its target needs this too. */
+  private async checkReplacement(saved: Saved, etag: string) {
+    const target = await this.transport.read();
+    if (target.etag !== etag || target.revision === undefined) return;
+    if (this.view.canOverwrite) {
+      if ((await this.view.canOverwrite(target.blob)) !== true) return;
+    } else if (this.restoredDraft || target.blob !== saved.blob) {
+      // Only the opened bytes have been checked. Never infer permission to
+      // overwrite a different, possibly protected file from its extension.
+      return;
+    }
+    return target.revision;
+  }
+
   private async save(force: boolean): Promise<boolean> {
     const saved = this.saved;
     if (!saved || !this.editable) return false;
     const epoch = this.epoch;
+    const replacement = this.pendingWrite
+      ? this.pendingWrite.ifMatch
+      : this.restoredDraft && this.restoredDraft.blob !== saved.blob
+        ? saved.etag
+        : undefined;
+    if (!this.keepOriginal && replacement != null) {
+      const revision = await this.checkReplacement(saved, replacement).catch(
+        () => undefined,
+      );
+      if (epoch !== this.epoch || this.disposed || !this.editable) return false;
+      if (revision === undefined) {
+        this.pendingWrite = undefined;
+        this.problem = "conflict";
+        this.publish();
+        return false;
+      }
+      // Local file writes require a revision newer than the disk observation.
+      if (revision >= this.revision) {
+        this.revision = revision + 1;
+        this.publish(true);
+      }
+    }
     const capture: Capture = {};
     this.capturing = capture;
     let blob: string;

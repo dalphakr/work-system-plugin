@@ -6,7 +6,7 @@ import type {
 } from "@work-system/craft-plugin-kit/types";
 import { z } from "zod";
 import { fromBase64 } from "../craft-kit/bytes.ts";
-import { excelType, requireSafe } from "./excel-package.ts";
+import { excelType, parse, readBook, requireSafe } from "./excel-package.ts";
 import { workbookSource } from "./excel-save.ts";
 import { previewWorkbook } from "./preview.ts";
 import { printWorkbook } from "./print.ts";
@@ -236,6 +236,36 @@ export const gridcraft: CraftAdapter = {
         currentFile.transform = undefined;
       }
     }
+  },
+
+  async canOverwrite(_page, name, bytes) {
+    if (/\.(csv|tsv)$/i.test(name)) {
+      const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+      return !text.includes("\0") && !text.startsWith("PK\x03\x04");
+    }
+    const book = await readBook(name, bytes);
+    const workbook = parse(await book.pkg.text(book.main), "workbook");
+    if (
+      // Some writers emit an empty element in every unlocked workbook.
+      Array.from(
+        workbook.getElementsByTagNameNS("*", "workbookProtection"),
+      ).some((node) => node.hasAttributes() || node.childElementCount) ||
+      workbook.getElementsByTagNameNS("*", "fileSharing").length ||
+      // The ordinary workbook reader skips chart sheets. Their protection
+      // cannot be established from the worksheet map.
+      workbook.getElementsByTagNameNS("*", "sheet").length !== book.sheets.size
+    )
+      return false;
+    // A whole-file overwrite would also remove protection on untouched sheets.
+    for (const path of book.sheets.values()) {
+      const sheet = parse(await book.pkg.text(path), "worksheet");
+      if (
+        sheet.getElementsByTagNameNS("*", "sheetProtection").length ||
+        sheet.getElementsByTagNameNS("*", "protectedRanges").length
+      )
+        return false;
+    }
+    return true;
   },
 
   canSaveOpened(name) {

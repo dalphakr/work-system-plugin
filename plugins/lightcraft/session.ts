@@ -134,22 +134,46 @@ export class LightSession {
   get cameraEditable() {
     return this.camera?.link.writable === true;
   }
+  private activeCamera(camera: CameraSession) {
+    return (
+      this.camera === camera &&
+      this.cameraFile &&
+      !this.preview &&
+      !this.protectedView &&
+      !this.opening &&
+      !this.switching &&
+      this.photo !== undefined &&
+      window.workSystemCraft?.resourceUri === camera.link.uri
+    );
+  }
+
+  // The host must see the pending edit before a close can race the timer.
+  // Mark again while saving so the kit drains edits made during the ACK.
+  private cameraChanged() {
+    const camera = this.camera;
+    if (!camera?.link.writable || !this.activeCamera(camera)) return;
+    const io = window.workSystemCraft;
+    if (!io.markSeparateDirty()) return;
+    clearTimeout(this.cameraTimer);
+    if (this.dragging) return;
+    this.cameraTimer = setTimeout(() => {
+      if (this.activeCamera(camera) && io === window.workSystemCraft)
+        void io.flush().catch(() => false);
+    }, 850);
+  }
+
   async saveCamera() {
     clearTimeout(this.cameraTimer);
     const camera = this.camera;
     const photo = this.photo;
     if (!camera || !photo || this.dragging) return false;
-    const active = () =>
-      this.camera === camera &&
-      !this.protectedView &&
-      !this.opening &&
-      !this.switching &&
-      window.workSystemCraft.resourceUri === camera.link.uri;
+    const active = () => this.activeCamera(camera) && this.photo === photo;
     const ok = await camera.save(async () => {
       const row = (await photos(this.page)).find((p) => p.id === photo.id);
       if (
         !row ||
         row.path !== photo.path ||
+        row.fileName !== photo.fileName ||
         row.copyOf !== null ||
         row.previewOnly
       )
@@ -157,7 +181,7 @@ export class LightSession {
       return settings(this.page, photo.id);
     }, active);
     if (this.camera === camera && !camera.link.writable) this.protect(true);
-    return ok;
+    return ok && active() && camera.link.writable;
   }
   private async refreshCamera() {
     const camera = this.camera;
@@ -237,20 +261,34 @@ export class LightSession {
       "pointerdown",
       () => {
         this.dragging = true;
+        this.cameraChanged();
       },
       true,
     );
-    const finish = () => {
+    const finish = (event: Event) => {
+      const dragging = this.dragging;
       this.dragging = false;
-      this.changed();
+      // The kit owns the blur flush. Do not dirty an idle camera on blur.
+      if (dragging || event.type !== "blur" || !this.cameraFile) this.changed();
     };
     for (const type of ["pointerup", "pointercancel", "blur"])
       window.addEventListener(type, finish, true);
     window.addEventListener("pagehide", () => void this.saveLocal());
     window.addEventListener("focus", () => void this.refreshCamera());
-    window.addEventListener("blur", () => {
-      if (this.cameraEditable) void this.saveCamera();
-    });
+    window.addEventListener("lightcraft-edit-start", () =>
+      this.cameraChanged(),
+    );
+    window.addEventListener(
+      "keydown",
+      (event) => {
+        if (
+          !(event.metaKey || event.ctrlKey) ||
+          ["z", "y", "v", "x"].includes(event.key.toLowerCase())
+        )
+          this.cameraChanged();
+      },
+      true,
+    );
     for (const type of [
       "keyup",
       "input",
@@ -323,7 +361,10 @@ export class LightSession {
 
   protect(active: boolean) {
     const previous = this.protectedView;
-    if (active && !this.opening && !previous) this.camera?.link.invalidate();
+    if (active && !this.opening && !previous) {
+      clearTimeout(this.cameraTimer);
+      this.camera?.link.invalidate();
+    }
     this.protectedView =
       (this.cameraFile && !this.cameraEditable) ||
       active ||
@@ -339,12 +380,8 @@ export class LightSession {
 
   private changed() {
     if (this.opening || this.protectedView || this.switching) return;
+    this.cameraChanged();
     clearTimeout(this.timer);
-    if (this.cameraEditable) {
-      clearTimeout(this.cameraTimer);
-      if (!this.dragging)
-        this.cameraTimer = setTimeout(() => void this.saveCamera(), 850);
-    }
     this.timer = setTimeout(() => {
       if (this.recipes) void this.inspect().catch(() => this.report(true));
       void this.saveLocal();
@@ -383,6 +420,7 @@ export class LightSession {
     this.camera?.link.invalidate();
     this.camera = undefined;
     this.cameraFile = false;
+    this.dragging = false;
     this.opening = true;
     allowExport(name, false);
     this.catalog?.dispose();

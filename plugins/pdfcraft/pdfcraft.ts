@@ -773,21 +773,28 @@ class Bridge {
       current.every((byte, index) => byte === source.snapshot[index])
     )
       return;
-    const inspection = await this.page.request("ui.workspace", {
-      id: "check-target",
-      doc: source.doc,
-      blob: toBase64(current),
-    });
-    if (
-      !z
-        .object({ doc: z.literal(source.doc), replace: z.literal(true) })
-        .safeParse(inspection).success
-    ) {
+    if (!(await this.canReplace(source, current))) {
       io.notice(
         "The current PDF cannot be safely overwritten. Reload it to check its protection.",
       );
       throw new Error("The current PDF is protected or could not be verified.");
     }
+  }
+
+  async canReplace(source: Source, current: Uint8Array) {
+    const inspection = await this.page.request("ui.workspace", {
+      id: "check-target",
+      doc: source.doc,
+      blob: toBase64(current),
+    });
+    return (
+      this.source === source &&
+      !this.protectedView &&
+      source.uri === workspace()?.resourceUri &&
+      z
+        .object({ doc: z.literal(source.doc), replace: z.literal(true) })
+        .safeParse(inspection).success
+    );
   }
 
   async save(page: CraftPage) {
@@ -929,6 +936,19 @@ export const pdfcraft: CraftAdapter = {
         new ResizeObserver(refresh).observe(canvas);
     }
     if (preview) await set(page, "default-mode", "read");
+  },
+  async canOverwrite(page, name, bytes) {
+    const connection = bridge(page);
+    const source = connection.source;
+    if (
+      !source ||
+      source.name !== name ||
+      connection.protectedView ||
+      !source.uri ||
+      source.uri !== workspace()?.resourceUri
+    )
+      return false;
+    return connection.canReplace(source, bytes);
   },
   canSaveOpened(name) {
     const source = mounted?.connection.source;
