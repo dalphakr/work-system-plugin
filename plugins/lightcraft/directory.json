@@ -1,0 +1,5 @@
+{
+  "category": "Photography",
+  "editable": ["lcpreset"],
+  "conditional": ["xmp"]
+}

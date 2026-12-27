@@ -1,0 +1,154 @@
+.wordcraft-files {
+  margin: auto;
+  padding: 16px;
+  color: var(--foreground);
+  background: var(--background);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.wordcraft-files::backdrop {
+  background: rgb(0 0 0 / 45%);
+}
+.wordcraft-files[open] {
+  display: grid;
+  gap: 12px;
+  width: min(480px, 95vw);
+  max-height: 90vh;
+  grid-template-columns: minmax(0, 1fr);
+}
+.wordcraft-files h2 {
+  font-weight: 600;
+}
+.wordcraft-files p {
+  color: var(--muted-foreground);
+}
+.wordcraft-copies select,
+.wordcraft-copies button,
+.wordcraft-files button {
+  max-width: 100%;
+  color: var(--foreground);
+  background: var(--background);
+  border: 1px solid var(--input);
+  padding: 4px 8px;
+  border-radius: 6px;
+}
+.wordcraft-files div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
+}
+.wordcraft-files div button:first-child {
+  margin-inline-end: auto;
+}
+.wordcraft-files div button:last-child {
+  background: var(--primary);
+  color: var(--primary-foreground);
+  border-color: transparent;
+}
+.wordcraft-copies button:hover:not(:disabled),
+.wordcraft-files button:hover:not(:disabled) {
+  background: var(--accent);
+}
+.wordcraft-files div button:last-child:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--primary) 90%, var(--background));
+}
+.wordcraft-copies :disabled,
+.wordcraft-files :disabled {
+  opacity: 0.55;
+}
+
+.wordcraft-copies {
+  position: absolute;
+  inset-inline: 0;
+  bottom: 0;
+  display: grid;
+  gap: 6px;
+  padding: 10px 16px;
+  color: var(--foreground);
+  background: var(--background);
+  border-top: 1px solid var(--border);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.wordcraft-copies p {
+  color: var(--muted-foreground);
+}
+.wordcraft-copies div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+#craft-preview:has(.wordcraft-reading) {
+  container: document-preview / inline-size;
+}
+.wordcraft-reading {
+  width: calc(100% - 48px);
+  max-width: 640px;
+  margin-inline: auto;
+  padding-block: 24px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--foreground);
+  font:
+    400 14px / 20px Inter,
+    "Inter Variable",
+    var(--font-sans);
+}
+.wordcraft-reading :is(p, h2, h3, blockquote, table) {
+  margin: 0 0 8px;
+}
+.wordcraft-reading h1 {
+  margin: 0;
+  font-size: 30px;
+  line-height: 40px;
+  letter-spacing: -0.5px;
+}
+.wordcraft-reading .wordcraft-subtitle {
+  margin-bottom: 12px;
+  color: var(--muted-foreground);
+  font-size: 16px;
+  line-height: 24px;
+  letter-spacing: 0.5px;
+}
+.wordcraft-reading h2,
+.wordcraft-reading h3 {
+  font-size: 20px;
+  line-height: 28px;
+  color: #0f4761;
+}
+.wordcraft-reading h3 {
+  font-size: 17px;
+  line-height: 24px;
+}
+.dark .wordcraft-reading :is(h2, h3) {
+  color: var(--foreground);
+}
+.wordcraft-reading blockquote {
+  font-style: italic;
+  text-align: center;
+  color: var(--muted-foreground);
+}
+.wordcraft-reading .wordcraft-list {
+  padding-inline-start: 20px;
+}
+.wordcraft-reading table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+}
+.wordcraft-reading td {
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+}
+@container document-preview (max-width: 600px) {
+  .wordcraft-reading {
+    width: calc(100% - 32px);
+    padding-block: 16px;
+    line-height: 22px;
+  }
+}

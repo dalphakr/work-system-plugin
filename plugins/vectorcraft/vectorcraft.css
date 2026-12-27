@@ -1,0 +1,197 @@
+.vc-images :is(div, footer) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+.vc-images {
+  margin: auto;
+  width: min(28rem, calc(100% - 1rem));
+  max-height: calc(100% - 1rem);
+  overflow: auto;
+  padding: 1rem;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border);
+  background: var(--background);
+  color: var(--foreground);
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+  overflow-wrap: anywhere;
+}
+.vc-images::backdrop {
+  background: color-mix(in srgb, var(--foreground) 24%, transparent);
+}
+.vc-images h2 {
+  font-weight: 600;
+  font-size: 1rem;
+}
+.vc-images p {
+  margin: 0.5rem 0;
+  color: var(--muted-foreground);
+}
+.vc-images section {
+  margin-block: 0.75rem;
+}
+.vc-images section div {
+  justify-content: space-between;
+  margin-block: 0.25rem;
+}
+.vc-images footer {
+  justify-content: flex-end;
+}
+.vc-images :is(button, select) {
+  border: 1px solid var(--input);
+  background: var(--background);
+  border-radius: var(--radius-md);
+  padding: 0 0.5rem;
+  font-size: 0.8125rem;
+  line-height: 1rem;
+  font-weight: 500;
+  min-height: 1.75rem;
+  min-width: 0;
+  max-width: 100%;
+}
+.vc-images select + select {
+  flex: 1 1 10rem;
+}
+.vc-commands {
+  margin: auto;
+  width: min(26rem, calc(100% - 1rem));
+  max-height: calc(100% - 1rem);
+  padding: 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--popover);
+  color: var(--popover-foreground);
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+}
+.vc-commands[open] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.5rem;
+}
+.vc-commands::backdrop {
+  background: color-mix(in srgb, var(--foreground) 20%, transparent);
+}
+.vc-commands h2 {
+  font-size: 1rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.vc-commands h3 {
+  font-size: 0.75rem;
+  color: var(--muted-foreground);
+  margin: 0.75rem 0.5rem 0.25rem;
+  overflow-wrap: anywhere;
+}
+.vc-commands :is(input, section) {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+.vc-commands input {
+  border: 1px solid var(--input);
+  border-radius: var(--radius-md);
+  padding: 0.375rem 0.5rem;
+}
+.vc-commands section {
+  max-height: min(28rem, 60vh);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.vc-commands button {
+  width: 100%;
+  min-height: 2rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  text-align: left;
+  padding: 0.25rem 0.5rem;
+  border-radius: var(--radius-sm);
+  overflow-wrap: anywhere;
+}
+.vc-commands kbd {
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: 0.75rem;
+}
+.vc-commands button:disabled {
+  opacity: 0.5;
+}
+.vc-images footer button:last-child {
+  color: var(--primary-foreground);
+  background: var(--primary);
+}
+.vc-images button:hover:enabled {
+  background: var(--accent);
+  color: var(--accent-foreground);
+}
+.vc-images :is(button, select):focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+.vc-images :disabled {
+  opacity: 0.5;
+}
+
+.vc-commands button:enabled:hover {
+  background: var(--accent);
+}
+.vc-commands :is(input, button):focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+/* Only Vector's attachment frame. Fit both dimensions of the content box,
+   even when the file is an embedded PDF or the engine exported the pages. */
+#craft-root[data-preview="true"] #craft-preview {
+  padding: 12px;
+  overflow: hidden;
+  background: var(--muted);
+}
+
+#craft-preview .vc-artboards,
+#craft-preview .craft-pages {
+  width: 100%;
+  height: 100%;
+}
+#craft-preview .vc-artboards {
+  container-type: size;
+  position: relative;
+}
+
+#craft-preview .craft-pages {
+  grid-template-columns: minmax(0, 1fr);
+  grid-auto-rows: 100%;
+  gap: 12px;
+  overflow: auto;
+  scroll-snap-type: y proximity;
+}
+#craft-preview .craft-pages > div {
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  scroll-snap-align: start;
+}
+#craft-preview .craft-pages > div > canvas {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+#craft-preview .craft-pages.vc-overview {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  display: block;
+  width: min(100cqw, calc(100cqh * var(--vc-aspect)));
+  height: min(100cqh, calc(100cqw / var(--vc-aspect)));
+  overflow: hidden;
+}
+#craft-preview .vc-overview > div {
+  position: absolute;
+}

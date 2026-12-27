@@ -1,0 +1,51 @@
+{
+  "name": "cadcraft",
+  "version": "0.5.0",
+  "description": "Create metric DXF drawings, edit 2D geometry, view DWG drawings and inspect SHX fonts.",
+  "interface": {
+    "displayName": "CAD",
+    "composerIcon": "./assets/icon.svg"
+  },
+  "extensions": {
+    "work-system": {
+      "fileTypes": [
+        {
+          "name": "CAD drawing",
+          "kind": "file",
+          "extension": "dxf",
+          "icon": "assets/icon.svg",
+          "template": "templates/Blank.dxf",
+          "preferred": true
+        },
+        {
+          "name": "DWG drawing",
+          "kind": "file",
+          "extension": "dwg",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "SHX Font",
+          "kind": "file",
+          "extension": "shx",
+          "icon": "assets/icon.svg"
+        }
+      ],
+      "screens": [
+        {
+          "type": "file",
+          "extensions": ["dxf", "dwg", "shx"],
+          "resource": "file.html"
+        },
+        {
+          "type": "preview",
+          "extensions": ["dxf", "dwg", "shx"],
+          "resource": "file.html"
+        },
+        {
+          "type": "global",
+          "resource": "global.html"
+        }
+      ]
+    }
+  }
+}

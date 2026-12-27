@@ -1,0 +1,38 @@
+{
+  "name": "pdfcraft",
+  "version": "0.5.0",
+  "description": "Create and edit PDFs, fill forms, organize pages and recognize text offline. Signed and repaired originals open read-only.",
+  "interface": {
+    "displayName": "PDF Editor",
+    "composerIcon": "./assets/icon.svg"
+  },
+  "extensions": {
+    "work-system": {
+      "fileTypes": [
+        {
+          "name": "PDF document",
+          "template": "templates/Blank.pdf",
+          "kind": "file",
+          "extension": "pdf",
+          "icon": "assets/icon.svg"
+        }
+      ],
+      "screens": [
+        {
+          "type": "file",
+          "extensions": ["pdf"],
+          "resource": "file.html"
+        },
+        {
+          "type": "preview",
+          "extensions": ["pdf"],
+          "resource": "file.html"
+        },
+        {
+          "type": "global",
+          "resource": "global.html"
+        }
+      ]
+    }
+  }
+}

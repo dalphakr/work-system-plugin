@@ -1,0 +1,5 @@
+{
+  "category": "Design",
+  "conditional": ["ai", "eps", "epsf"],
+  "editable": ["vectorcraft", "drawcraft"]
+}

@@ -1,0 +1,171 @@
+{
+  "name": "figcraft",
+  "version": "0.5.0",
+  "description": "Design interfaces, draw on boards and present prototypes. Link images and fonts from the project.",
+  "interface": {
+    "displayName": "Design",
+    "composerIcon": "./assets/icon.svg"
+  },
+  "extensions": {
+    "work-system": {
+      "fileTypes": [
+        {
+          "name": "Design or Board",
+          "kind": "folder",
+          "extension": "figcraft",
+          "preferred": true,
+          "icon": "assets/icon.svg",
+          "template": "template",
+          "required": ["document.figcraft"]
+        },
+        {
+          "name": "Design or Board",
+          "kind": "file",
+          "extension": "figcraft",
+          "preferred": true,
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "Figma Design",
+          "kind": "file",
+          "extension": "fig",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "FigJam Board",
+          "kind": "file",
+          "extension": "jam",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "Adobe XD Design",
+          "kind": "file",
+          "extension": "xd",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "Design or Figma REST JSON",
+          "kind": "file",
+          "extension": "json",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "SVG",
+          "kind": "file",
+          "extension": "svg",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "PNG",
+          "kind": "file",
+          "extension": "png",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "JPEG",
+          "kind": "file",
+          "extension": "jpg",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "JPEG",
+          "kind": "file",
+          "extension": "jpeg",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "GIF",
+          "kind": "file",
+          "extension": "gif",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "WebP",
+          "kind": "file",
+          "extension": "webp",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "Bitmap",
+          "kind": "file",
+          "extension": "bmp",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "TrueType Font",
+          "kind": "file",
+          "extension": "ttf",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "OpenType Font",
+          "kind": "file",
+          "extension": "otf",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "TrueType Collection",
+          "kind": "file",
+          "extension": "ttc",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "OpenType Collection",
+          "kind": "file",
+          "extension": "otc",
+          "icon": "assets/icon.svg"
+        }
+      ],
+      "screens": [
+        {
+          "type": "file",
+          "extensions": [
+            "figcraft",
+            "fig",
+            "jam",
+            "xd",
+            "json",
+            "svg",
+            "png",
+            "jpg",
+            "jpeg",
+            "gif",
+            "webp",
+            "bmp",
+            "ttf",
+            "otf",
+            "ttc",
+            "otc"
+          ],
+          "resource": "file.html"
+        },
+        {
+          "type": "preview",
+          "extensions": [
+            "figcraft",
+            "fig",
+            "jam",
+            "xd",
+            "json",
+            "svg",
+            "png",
+            "jpg",
+            "jpeg",
+            "gif",
+            "webp",
+            "bmp",
+            "ttf",
+            "otf",
+            "ttc",
+            "otc"
+          ],
+          "resource": "file.html"
+        },
+        {
+          "type": "global",
+          "resource": "global.html"
+        }
+      ]
+    }
+  }
+}

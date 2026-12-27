@@ -1,0 +1,5 @@
+{
+  "category": "Video",
+  "editable": ["motion", "ecproj", "ecprojx"],
+  "conditional": ["aep", "aepx"]
+}

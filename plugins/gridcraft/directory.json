@@ -1,0 +1,5 @@
+{
+  "category": "Documents",
+  "editable": ["csv", "tsv"],
+  "conditional": ["xlsx", "xlsm", "xltx", "xltm"]
+}
