@@ -12,6 +12,7 @@ import {
   photoTools,
   recipeTools,
   resetView,
+  setComparison,
   setProtected,
 } from "./tools.ts";
 
@@ -305,11 +306,21 @@ export class LightSession {
       .object({
         generation: z.number().int(),
         photo: z.literal(true).optional(),
+        comparing: z.boolean().optional(),
         follow: z.number().int().positive().optional(),
         preset: z.number().int().nonnegative().optional(),
       })
       .strict()
       .parse(JSON.parse(text));
+    if (request.comparing !== undefined) {
+      if (
+        request.generation === this.document &&
+        this.workspace &&
+        !this.preview
+      )
+        setComparison(request.comparing);
+      return;
+    }
     if (
       request.generation !== this.document ||
       this.opening ||

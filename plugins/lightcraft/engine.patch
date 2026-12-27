@@ -96,8 +96,243 @@ index 074150e..3220f82 100644
      // Fullscreen preview and its reveal rules remain LightCraft's existing presentation path.
      // A given Standard mode prevents a separate framework-owned screen-mode preference.
      // The migrated shell owns placement, not the spacing of still-unported controls.
+diff --git a/crates/ui-egui/src/darkroom.rs b/crates/ui-egui/src/darkroom.rs
+new file mode 100644
+index 0000000..e18da56
+--- /dev/null
++++ b/crates/ui-egui/src/darkroom.rs
+@@ -0,0 +1,194 @@
++//! Shared editor controls for the Work System inspector. All hit regions are
++//! SDK controls, with local dimensions in logical points.
++use crate::{
++    icons::glyph,
++    theme::Tokens,
++    widgets::{HitArea, HitAreaOutput, one_line},
++};
++use egui::{Align2, Color32, FontId, Popup, Rect, Response, Stroke, StrokeKind, Ui, pos2, vec2};
++
++pub(crate) fn row(ui: &mut Ui, height: f32) -> Rect {
++    let (_, r) = ui.allocate_space(vec2(ui.available_width(), height));
++    r.shrink2(vec2(16., 0.))
++}
++
++pub(crate) fn text(ui: &Ui, r: Rect, value: &str, font: FontId, c: Color32) {
++    let g = one_line(ui.painter(), value, font, c, r.width());
++    ui.painter_at(r).galley(r.left_center() - vec2(0., g.size().y / 2.), g, c);
++}
++
++pub(crate) fn title(ui: &mut Ui, name: &str) {
++    let t = Tokens::get(ui.ctx());
++    ui.add_space(12.);
++    let r = row(ui, 28.);
++    text(ui, r, name, t.semibold(14.), t.text);
++    ui.add_space(8.);
++}
++
++pub(crate) fn subtitle(ui: &mut Ui, name: &str) {
++    let t = Tokens::get(ui.ctx());
++    let r = row(ui, 24.);
++    text(ui, r, name, t.semibold(12.), t.text_dim);
++}
++
++pub(crate) fn icon(ui: &mut Ui, r: Rect, id: &str, name: &str, image: &str, on: bool) -> HitAreaOutput {
++    let t = Tokens::get(ui.ctx());
++    let b = HitArea::new(name, ui.scope_id().with(id)).selected(on).widget(id).show_at(ui, r).on_hover_text(name);
++    if on || b.hovered() {
++        ui.painter().rect_filled(r, 8., t.hover);
++    }
++    glyph(ui.painter(), Rect::from_center_size(r.center(), vec2(16., 16.)), image, if on { t.text } else { t.text_dim });
++    b.face_under_ring();
++    b
++}
++
++pub(crate) fn ring(ui: &Ui, r: Rect, t: &Tokens) {
++    let c = if t.chrome.r() < 128 { Color32::from_gray(64) } else { Color32::from_gray(212) };
++    ui.painter().rect_stroke(r.expand(3.), 11., Stroke::new(4., c), StrokeKind::Inside);
++}
++
++pub(crate) fn select(ui: &mut Ui, r: Rect, key: &str, title: &str, value: &str, tail: bool) -> HitAreaOutput {
++    let t = Tokens::get(ui.ctx());
++    text(ui, Rect::from_min_size(r.min, vec2(96., r.height())), title, t.font(14.), t.text_dim);
++    let face = Rect::from_min_max(r.min + vec2(104., 0.), r.max - vec2(if tail { 36. } else { 0. }, 0.));
++    let b =
++        HitArea::new(format!("{title} {value}"), ui.scope_id().with(key)).role(craft::ui::contract::Role::COMBO_BOX).widget(key).show_at(ui, face);
++    ui.painter().rect_filled(face, 8., if b.hovered() { t.hover } else { t.field });
++    ui.painter().rect_stroke(face, 8., Stroke::new(1., t.button_border), StrokeKind::Inside);
++    if Popup::menu(&b.response).is_open() {
++        ring(ui, face, &t);
++    }
++    text(ui, Rect::from_min_max(face.min + vec2(9., 0.), face.max - vec2(23., 0.)), value, t.font(14.), t.text);
++    glyph(ui.painter(), Rect::from_center_size(face.right_center() - vec2(15., 0.), vec2(16., 16.)), "ChevronDown", t.text_dim);
++    b.face_under_ring();
++    b
++}
++
++pub(crate) fn popup(b: &Response, end: bool, content: impl FnOnce(&mut Ui)) {
++    let t = Tokens::get(&b.ctx);
++    let w = 224_f32.min(b.ctx.content_rect().width() - 16.);
++    let frame = egui::Frame::NONE.fill(t.chrome).corner_radius(10.).inner_margin(4).stroke(Stroke::new(1., t.divider)).shadow(egui::epaint::Shadow {
++        offset: [0, 3],
++        blur: 8,
++        spread: 0,
++        color: Color32::from_black_alpha(35),
++    });
++    Popup::menu(b)
++        .frame(frame)
++        .align(if end { egui::RectAlign::BOTTOM_END } else { egui::RectAlign::BOTTOM_START })
++        .gap(4.)
++        .width(w)
++        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
++        .show(|ui| {
++            ui.set_width(w - 10.);
++            ui.spacing_mut().item_spacing.y = 0.;
++            egui::ScrollArea::vertical().max_height((ui.ctx().content_rect().height() * 0.55).max(84.)).auto_shrink([false, true]).show(ui, content);
++        });
++}
++
++pub(crate) fn choice(ui: &mut Ui, key: &str, name: &str, selected: bool, image: Option<&str>) -> HitAreaOutput {
++    let t = Tokens::get(ui.ctx());
++    let (_, r) = ui.allocate_space(vec2(ui.available_width(), 28.));
++    let b = HitArea::new(name, ui.scope_id().with(key)).selected(selected).widget(key).show_at(ui, r);
++    if b.hovered() || b.has_focus() {
++        ui.painter().rect_filled(r, 6., t.hover);
++    }
++    if b.gained_focus() {
++        b.scroll_to_me(None);
++    }
++    let mut face = r.shrink2(vec2(6., 0.));
++    if let Some(image) = image {
++        glyph(ui.painter(), Rect::from_center_size(face.left_center() + vec2(8., 0.), vec2(16., 16.)), image, t.text);
++        face.min.x += 22.;
++    }
++    if selected {
++        glyph(ui.painter(), Rect::from_center_size(face.right_center() - vec2(8., 0.), vec2(14., 14.)), "Check", t.text);
++    }
++    face.max.x -= 18.;
++    text(ui, face, name, t.font(14.), t.text);
++    b.face_under_ring();
++    if b.clicked() {
++        ui.close();
++    }
++    b
++}
++
++pub(crate) enum Style {
++    Outline,
++    Ghost,
++    Primary,
++}
++pub(crate) fn button(ui: &mut Ui, r: Rect, id: &str, label: &str, icon: Option<&str>, style: Style, on: bool, enabled: bool) -> HitAreaOutput {
++    let t = Tokens::get(ui.ctx());
++    let hit = HitArea::new(label, ui.scope_id().with(id)).widget(id).selected(on).enabled(enabled).show_at(ui, r);
++    let primary = matches!(style, Style::Primary);
++    let dark = t.chrome.r() < 128;
++    let color = if !enabled {
++        t.text_disabled
++    } else if primary {
++        t.chrome
++    } else {
++        t.text
++    };
++    if primary {
++        ui.painter().rect_filled(r, 8., Color32::from_gray(if dark { 229 } else { 23 }));
++    } else if hit.hovered() || on {
++        ui.painter().rect_filled(r, 8., t.hover);
++    }
++    if matches!(style, Style::Outline) {
++        ui.painter().rect_stroke(r, 8., Stroke::new(1., t.divider), StrokeKind::Inside);
++    }
++    let g = one_line(ui.painter(), label, t.semibold(13.), color, r.width() - if icon.is_some() { 24. } else { 4. });
++    let mut at = r.center() - g.size() / 2.;
++    if let Some(icon) = icon {
++        at.x += 10.;
++        glyph(ui.painter(), Rect::from_center_size(pos2(at.x - 12., r.center().y), vec2(16., 16.)), icon, color);
++    }
++    ui.painter().galley(at, g, color);
++    hit.face_under_ring();
++    hit
++}
++
++pub(crate) fn footer(ui: &mut Ui, id: &str, secondary: &str, primary: &str, enabled: bool) -> (bool, bool) {
++    let t = Tokens::get(ui.ctx());
++    ui.add_space(12.);
++    crate::widgets::divider(ui);
++    ui.add_space(12.);
++    let r = row(ui, 28.);
++    let width = |label: &str| ui.painter().layout_no_wrap(label.to_string(), t.semibold(13.), t.text).size().x.ceil() + 20.;
++    let right = Rect::from_min_max(r.right_top() - vec2(width(primary), 0.), r.max);
++    let left = Rect::from_min_max(right.left_top() - vec2(width(secondary) + 8., 0.), right.left_bottom() - vec2(8., 0.));
++    let reset = button(ui, left, id, secondary, None, Style::Outline, false, enabled).clicked();
++    let done = button(ui, right, &format!("{id}:done"), primary, None, Style::Primary, false, true).clicked();
++    ui.add_space(12.);
++    (reset, done)
++}
++
++pub(crate) fn segments(ui: &mut Ui, r: Rect, group: &str, choices: &[(&str, &str)], current: &str) -> Option<(usize, bool)> {
++    let t = Tokens::get(ui.ctx());
++    let mut clicked = None;
++    let w = r.width() / choices.len() as f32;
++    for (i, &(title, key)) in choices.iter().enumerate() {
++        let face = Rect::from_min_size(r.min + vec2(i as f32 * w, 0.), vec2(w, r.height()));
++        let hit = HitArea::new(title, ui.scope_id().with((group, key))).selected(key == current).widget(format!("{group}:{key}")).show_at(ui, face);
++        if key == current || hit.hovered() {
++            let left = if i == 0 { 8 } else { 0 };
++            let right = if i + 1 == choices.len() { 8 } else { 0 };
++            ui.painter().rect_filled(face, egui::CornerRadius { nw: left, sw: left, ne: right, se: right }, t.hover);
++        }
++        if i > 0 {
++            ui.painter().line_segment([face.left_top(), face.left_bottom()], Stroke::new(1., t.button_border));
++        }
++        let mut size = 14.;
++        while size > 10. && ui.painter().layout_no_wrap(title.to_owned(), t.semibold(size), t.text).size().x > w - 3. {
++            size -= 0.5;
++        }
++        ui.painter().text(face.center(), Align2::CENTER_CENTER, title, t.semibold(size), t.text);
++        hit.face_under_ring();
++        if hit.clicked() {
++            clicked = Some((i, hit.double_clicked()));
++        }
++    }
++    ui.painter().rect_stroke(r, 8., Stroke::new(1., t.button_border), StrokeKind::Inside);
++    clicked
++}
+diff --git a/crates/ui-egui/src/i18n.rs b/crates/ui-egui/src/i18n.rs
+index 60bd751..80eb909 100644
+--- a/crates/ui-egui/src/i18n.rs
++++ b/crates/ui-egui/src/i18n.rs
+@@ -259,7 +259,7 @@ pub(crate) fn english_host() -> std::sync::Arc<craft::host::Host> {
+ }
+ 
+ /// The application name the framework's `{app}` words stand for.
+-const APP_NAME: &str = "LightCraft";
++const APP_NAME: &str = if cfg!(target_arch = "wasm32") { "Darkroom" } else { "LightCraft" };
+ 
+ /// `language` in [`framework_catalogs`].
+ pub(crate) fn framework_lang(language: Locale) -> Option<craft::i18n::Lang> {
+@@ -352,6 +352,21 @@ fn tr_ctx_in<'a>(language: Locale, context: &str, source: &'a str) -> &'a str {
+ /// Catalog values are `'static` (they live in the embedded file), so a translation can be handed
+ /// out for as long as the `'static` key it was looked up by.
+ fn tr_in(language: Locale, source: &str) -> &str {
++    // Only translate application UI. Never rewrite document strings, format
++    // names, compatibility diagnostics or the upstream credits and links.
++    #[cfg(target_arch = "wasm32")]
++    match source {
++        "About LightCraft" => return "About Darkroom",
++        "Welcome to LightCraft" => return "Welcome to Darkroom",
++        "Quit LightCraft" => return "Quit Darkroom",
++        "LightCraft Help" => return "Darkroom Help",
++        "LightCraft could not start" => return "Darkroom could not start",
++        "LightCraft stopped" => return "Darkroom stopped",
++        "Lens profiles apply to raws LightCraft develops. This one is shown from its embedded preview." => {
++            return "Lens profiles apply to RAW files Darkroom develops. This one uses its embedded preview.";
++        }
++        _ => {}
++    }
+     if language.catalog().is_empty() {
+         return source;
+     }
 diff --git a/crates/ui-egui/src/icons.rs b/crates/ui-egui/src/icons.rs
-index b5794d8..abecc33 100644
+index b5794d8..171387f 100644
 --- a/crates/ui-egui/src/icons.rs
 +++ b/crates/ui-egui/src/icons.rs
 @@ -1,5 +1,5 @@
@@ -107,7 +342,7 @@ index b5794d8..abecc33 100644
  
  use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, pos2, vec2};
  
-@@ -179,8 +179,74 @@ fn star_pts(cx: f32, cy: f32, r: f32) -> Vec<(f32, f32)> {
+@@ -179,8 +179,96 @@ fn star_pts(cx: f32, cy: f32, r: f32) -> Vec<(f32, f32)> {
          .collect()
  }
  
@@ -135,6 +370,27 @@ index b5794d8..abecc33 100644
 +        "Pipette",
 +        "Triangle",
 +        "Eye",
++        "Lock",
++        "LockOpen",
++        "Ruler",
++        "RotateCcw",
++        "RotateCw",
++        "FlipHorizontal2",
++        "FlipVertical2",
++        "ScanSearch",
++        "RefreshCw",
++        "Crosshair",
++        "User",
++        "Cloud",
++        "Image",
++        "SquareDashedMousePointer",
++        "Brush",
++        "Rows3",
++        "CircleDot",
++        "SunDim",
++        "Search",
++        "Sparkles",
++        "Check",
 +    ];
 +    const DATA: &[u8; 1024 * NAMES.len()] = include_bytes!(concat!(env!("WS_DARKROOM_FONT_DIR"), "lucide.alpha"));
 +    let (name, rotation) = match name {
@@ -174,6 +430,7 @@ index b5794d8..abecc33 100644
 +        Icon::Picker => Some("Pipette"),
 +        Icon::Sidebar => Some("PanelRight"),
 +        Icon::Eye => Some("Eye"),
++        Icon::Target => Some("Crosshair"),
 +        Icon::Plus => Some("Plus"),
 +        _ => None,
 +    } {
@@ -183,10 +440,19 @@ index b5794d8..abecc33 100644
  }
  
 diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
-index 61a7b64..a6d52a2 100644
+index 61a7b64..30ece38 100644
 --- a/crates/ui-egui/src/lib.rs
 +++ b/crates/ui-egui/src/lib.rs
-@@ -58,6 +58,8 @@ pub mod theme;
+@@ -22,6 +22,8 @@ pub mod canvas_keys;
+ pub mod channel;
+ mod command_error;
+ pub mod control;
++#[cfg(target_arch = "wasm32")]
++mod darkroom;
+ pub mod destination;
+ pub mod dialogs;
+ pub mod docking;
+@@ -58,6 +60,8 @@ pub mod theme;
  mod thumb;
  pub mod widgets;
  pub mod window_place;
@@ -195,7 +461,7 @@ index 61a7b64..a6d52a2 100644
  
  #[cfg(test)]
  mod test_budget;
-@@ -152,6 +154,8 @@ impl QuitPrompt {
+@@ -152,6 +156,8 @@ impl QuitPrompt {
  }
  
  pub struct LightcraftApp {
@@ -248,10 +514,10 @@ index e09964f..1a31be0 100644
              let _ = app.run("view.beforeAfter", json!({}));
          }
 diff --git a/crates/ui-egui/src/panels/detail.rs b/crates/ui-egui/src/panels/detail.rs
-index 71197ae..50b5e35 100644
+index 71197ae..106400a 100644
 --- a/crates/ui-egui/src/panels/detail.rs
 +++ b/crates/ui-egui/src/panels/detail.rs
-@@ -205,7 +205,13 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
+@@ -205,7 +205,22 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
      let frame = Frame::with_lens(photo.width.max(1) as usize, photo.height.max(1) as usize, &d, !crop_tool, photo.embedded_lens.as_deref());
      let aspect = frame.aspect() as f32;
      let ppp = ui.ctx().pixels_per_point();
@@ -262,11 +528,20 @@ index 71197ae..50b5e35 100644
 +    } else {
 +        loupe_margin(fullscreen, crop_tool)
 +    };
-+    let area = canvas.shrink(margin);
++    let area = if cfg!(target_arch = "wasm32") && !fullscreen && !crop_tool && app.ui.before_after == BeforeAfter::SideBySide {
++        let mut pair = canvas.shrink2(vec2(24_f32.min(canvas.width() * 0.15), 0.));
++        pair.max.y -= (pair.height() * 0.25).min(22.);
++        pair
++    } else if cfg!(target_arch = "wasm32") && !fullscreen && crop_tool {
++        let gap = if ui.ctx().content_rect().width() <= 675. { 16_f32 } else { 32_f32 };
++        canvas.shrink(gap.min(0.2 * canvas.width().min(canvas.height()).max(0.)))
++    } else {
++        canvas.shrink(margin)
++    };
      let native = output_px(&frame);
      let texture_side = texture_side(ui.ctx());
      // two views (before, after): side by side or stacked
-@@ -232,6 +238,9 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
+@@ -232,6 +247,9 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
          target_rect = fit_rect(main_area, display_aspect, app.ui.zoom, native, ppp, app.ui.pan);
          img_rect = target_rect;
      }
@@ -276,11 +551,195 @@ index 71197ae..50b5e35 100644
      let before_img = in_pane(areas[0], img_rect);
      let before_target = in_pane(areas[0], target_rect);
      app.image_rect = Some(img_rect);
+@@ -358,6 +376,11 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
+         let br = before_img;
+         draw(Slot::Before, br, areas[0]);
+         shown = draw(Slot::Main, img_rect, main_area);
++        if cfg!(target_arch = "wasm32") && app.ui.zoom == Zoom::Fit {
++            for r in [br, img_rect] {
++                p.rect_stroke(r, 0., Stroke::new(1., t.divider), egui::StrokeKind::Outside);
++            }
++        }
+         split_labels(&p, &t, [(br, areas[0]), (img_rect, main_area)]);
+     } else if show_before {
+         shown = draw(Slot::Before, img_rect, canvas);
+@@ -670,10 +693,11 @@ fn note_loupe_edge(app: &mut LightcraftApp, canvas_long: f32, single: bool) {
+ fn view_areas(mode: BeforeAfter, area: Rect) -> Vec<Rect> {
+     match mode {
+         BeforeAfter::SideBySide => {
+-            let half = area.width() / 2.0 - 6.0;
++            let gap = if cfg!(target_arch = "wasm32") { 8_f32.min(area.width() * 0.2) } else { 6. };
++            let half = area.width() / 2.0 - gap;
+             vec![
+                 Rect::from_min_size(area.min, vec2(half, area.height())),
+-                Rect::from_min_size(pos2(area.center().x + 6.0, area.top()), vec2(half, area.height())),
++                Rect::from_min_size(pos2(area.center().x + gap, area.top()), vec2(half, area.height())),
+             ]
+         }
+         BeforeAfter::TopBottom => {
+diff --git a/crates/ui-egui/src/panels/detail/crop.rs b/crates/ui-egui/src/panels/detail/crop.rs
+index 1c8ef6b..9c7d2f6 100644
+--- a/crates/ui-egui/src/panels/detail/crop.rs
++++ b/crates/ui-egui/src/panels/detail/crop.rs
+@@ -85,7 +85,9 @@ pub(super) fn crop_overlay(
+     let quad = flipped_corners(&pts, frame.flip_h, frame.flip_v);
+     if pts.len() == 4 {
+         let color = Color32::from_black_alpha(150);
+-        if lr {
++        if cfg!(target_arch = "wasm32") {
++            p.add(outside_crop_mesh(p.clip_rect(), &quad, Color32::from_black_alpha(115)));
++        } else if lr {
+             let c = map.rect.center();
+             let xf = Affine::rotate_about(display_angle(angle, frame.flip_h, frame.flip_v).to_radians(), Point::new(f64::from(c.x), f64::from(c.y)));
+             let photo = [map.rect.left_top(), map.rect.right_top(), map.rect.right_bottom(), map.rect.left_bottom()].map(|q| {
+@@ -100,7 +102,8 @@ pub(super) fn crop_overlay(
+     p.add(egui::Shape::closed_line(pts.clone(), Stroke::new(1.0, Color32::WHITE)));
+     // overlay guides
+     let lerp = |a: Pos2, b: Pos2, t: f32| a + (b - a) * t;
+-    let guide = Stroke::new(0.8, Color32::from_white_alpha(150));
++    let guide =
++        if cfg!(target_arch = "wasm32") { Stroke::new(1., Color32::from_white_alpha(128)) } else { Stroke::new(0.8, Color32::from_white_alpha(150)) };
+     // (u, v) across / down the (rotated) crop frame
+     let at = |(u, v): (f32, f32)| pts[0] + (pts[1] - pts[0]) * u + (pts[3] - pts[0]) * v;
+     let (cw, ch) = (pts[0].distance(pts[1]), pts[0].distance(pts[3]));
+@@ -111,6 +114,17 @@ pub(super) fn crop_overlay(
+     let handles: Vec<Pos2> = (0..8).map(|i| if i < 4 { pts[i] } else { lerp(pts[i - 4], pts[(i - 3) % 4], 0.5) }).collect();
+     for (i, h) in handles.iter().enumerate() {
+         register(ui, format!("cropHandle:{i}"), Rect::from_center_size(*h, vec2(14.0, 14.0)));
++        if cfg!(target_arch = "wasm32") {
++            // Side grips keep their original hit area and keyboard stops.
++            if i < 4 {
++                for j in [(i + 1) % 4, (i + 3) % 4] {
++                    let edge = pts[j] - *h;
++                    let unit = edge.normalized();
++                    p.line_segment([*h - unit * 1.5, *h + unit * edge.length().min(14.5)], Stroke::new(3., Color32::WHITE));
++                }
++            }
++            continue;
++        }
+         let s = if i < 4 { 12.0 } else { 9.0 };
+         p.rect_filled(Rect::from_center_size(*h, vec2(s, 3.0)), 0.0, Color32::WHITE);
+         p.rect_filled(Rect::from_center_size(*h, vec2(3.0, s)), 0.0, Color32::WHITE);
+diff --git a/crates/ui-egui/src/panels/detail/retouch.rs b/crates/ui-egui/src/panels/detail/retouch.rs
+index 2e74a7d..6508ac9 100644
+--- a/crates/ui-egui/src/panels/detail/retouch.rs
++++ b/crates/ui-egui/src/panels/detail/retouch.rs
+@@ -79,26 +79,48 @@ pub(super) fn remove_overlay(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &
+         }
+         let p = &pins;
+         let target: Vec<Pos2> = s.points.iter().map(|q| map.screen(*q)).collect();
+-        let light = if sel { Stroke::new(1.25, Color32::from_white_alpha(230)) } else { Stroke::new(1.0, Color32::from_white_alpha(120)) };
++        let light = if sel && cfg!(target_arch = "wasm32") {
++            Stroke::new(1.5, Color32::WHITE)
++        } else if sel {
++            Stroke::new(1.25, Color32::from_white_alpha(230))
++        } else {
++            Stroke::new(1.0, Color32::from_white_alpha(120))
++        };
+         if touches(&target, r, clip) && moving != Some(i) {
+-            draw_spot(p, &target, band, light, false, sel);
++            draw_spot(p, &target, band, light, false, sel && !cfg!(target_arch = "wasm32"));
+         }
+         let Some(&tq) = target.first() else { continue };
+         if let Some(o) = s.source_offset.filter(|_| sel) {
+             let source: Vec<Pos2> = s.points.iter().map(|q| map.screen(Point::new(q.x + o.x, q.y + o.y))).collect();
+             if touches(&source, r, clip) {
+-                draw_spot(p, &source, band, Stroke::new(1.0, Color32::from_white_alpha(150)), true, false);
++                draw_spot(
++                    p,
++                    &source,
++                    band,
++                    if cfg!(target_arch = "wasm32") { Stroke::new(1.5, Color32::WHITE) } else { Stroke::new(1., Color32::from_white_alpha(150)) },
++                    true,
++                    false,
++                );
+             }
+             let sq = source[0];
+             let dir = (tq - sq).normalized();
+             let (from, by) = (sq + dir * r, (tq - sq) - dir * (2.0 * r).min((tq - sq).length()));
+-            p.arrow(from, by, Stroke::new(2.5, Color32::from_black_alpha(110)));
+-            p.arrow(from, by, Stroke::new(1.0, Color32::from_white_alpha(200)));
++            if cfg!(target_arch = "wasm32") {
++                let radius = band.1 + OUTLINE_GAP;
++                if tq.distance(sq) > radius * 2. {
++                    p.line_segment([sq + dir * radius, tq - dir * radius], Stroke::new(1.5, Color32::WHITE));
++                }
++            } else {
++                p.arrow(from, by, Stroke::new(2.5, Color32::from_black_alpha(110)));
++                p.arrow(from, by, Stroke::new(1.0, Color32::from_white_alpha(200)));
++            }
+             register(ui, format!("spotSource:{i}"), Rect::from_center_size(sq, vec2(14.0, 14.0)));
+             grips.push((i, true, sq, r));
+             bodies.push((i, true, source, r));
+         }
+-        pin(p, tq, sel);
++        if !cfg!(target_arch = "wasm32") || !sel {
++            pin(p, tq, sel);
++        }
+         register(ui, format!("spotPin:{i}"), Rect::from_center_size(tq, vec2(14.0, 14.0)));
+         grips.push((i, false, tq, r));
+         bodies.push((i, false, target, r));
 diff --git a/crates/ui-egui/src/panels/edit.rs b/crates/ui-egui/src/panels/edit.rs
-index 14356e4..be7fad5 100644
+index 14356e4..089f4ff 100644
 --- a/crates/ui-egui/src/panels/edit.rs
 +++ b/crates/ui-egui/src/panels/edit.rs
-@@ -241,26 +241,28 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
+@@ -47,6 +47,8 @@ pub(crate) fn guard_value_nudge(app: &LightcraftApp, ctx: &egui::Context) {
+ }
+ 
+ use curve::curve_editor;
++#[cfg(target_arch = "wasm32")]
++pub(crate) use curve::options as curve_options;
+ use grading::grading;
+ pub(crate) use grading::wheel_pointer_frame_end;
+ #[cfg(test)]
+@@ -56,9 +58,11 @@ use histogram::soft_proofing;
+ use lens_blur::lens_blur;
+ use mixer::mixer;
+ pub(crate) use mixer::{MIXER_ADJUST, MIXER_GROUPS, MIXER_TABS, drop_hidden_mixer_tool};
++#[cfg(not(target_arch = "wasm32"))]
++use sliders::profile_menu;
+ pub use sliders::{apply_slider_out, sub_title};
+ pub(crate) use sliders::{control, control_override, reload_preview_only};
+-use sliders::{hdr_row, header_buttons, profile_menu, quick_develop, reset_tip, section};
++use sliders::{hdr_row, header_buttons, quick_develop, reset_tip, section};
+ 
+ /// The source-info gate and existing merge command stay at the original photo's row.
+ /// A binding proposes only this pass's bool; no UI copy of the develop value is kept.
+@@ -116,6 +120,33 @@ fn optics_checkboxes(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, d:
+     lp
+ }
+ 
++fn denoise_options(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, d: &DevelopSettings) {
++    // AI Denoise is its own tool, apart from the manual noise reduction sliders below it
++    sub_title(ui, crate::i18n::tr("AI Denoise"));
++    // AI Denoise: how much of the photo's cleaned picture to mix in (raw files only), and what that picture is doing
++    let applicable = !matches!(app.session.denoise_photo_state(id), lightcraft_engine::denoise::PhotoState::NotApplicable);
++    let on = d.enhance.denoise_enabled();
++    super::denoise::detail_toggle(app, ui, id, on, applicable);
++    let method_available = applicable && super::denoise::detail_model(app, ui, id);
++    control(app, ui, d, "enhance.denoise", applicable && on);
++    if method_available {
++        super::denoise::detail_status(app, ui, id, if on { d.enhance.denoise } else { 0.0 });
++    }
++}
++
++fn vignette_options(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, d: &DevelopSettings) {
++    if let Some(style) = vignette_style(app, ui, id, d.vignette.style) {
++        let _ = app.run("develop.merge", serde_json::json!({"settings": {"vignette": {"style": serde_json::to_value(style).unwrap_or_default()}}}));
++    }
++}
++
++#[cfg(target_arch = "wasm32")]
++pub(crate) fn effects_options(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
++    let d = app.session.develop_of(id).unwrap_or_default();
++    vignette_options(app, ui, id, &d);
++    control(app, ui, &d, "vignette.highlights", d.vignette.amount != 0.);
++}
++
+ /// One real radio arena owns the complete localized style labels; the engine still owns every edit.
+ fn vignette_style(
+     app: &LightcraftApp,
+@@ -241,26 +272,28 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
      if app.ui.soft_proof {
          soft_proofing(app, ui, id);
      }
@@ -328,7 +787,7 @@ index 14356e4..be7fad5 100644
      if let Some(why) = &preview_only {
          let reload = egui::Frame::NONE
              .inner_margin(egui::Margin { left: 24, right: 22, top: 0, bottom: 12 })
-@@ -286,11 +288,19 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
+@@ -286,11 +319,19 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
              });
          });
      }
@@ -351,7 +810,31 @@ index 14356e4..be7fad5 100644
              let name = app.session.profile_info(&d.profile.id).map(|(name, _)| name).unwrap_or("Color");
              // a long name is cut short before Browse Profiles: a wider row would widen the whole panel's
              // content, and the sliders below would run past its edge
-@@ -325,6 +335,48 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
+@@ -298,12 +339,17 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
+             let r = crate::widgets::dropdown_within(ui, "profile", crate::i18n::profile_label(&d.profile.id, name), t.font(15.0), t.text_label, max);
+             // a speculative pass (egui sizing, an SDK measure) shows no menu: its rows would claim the real run's ids
+             if !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx()) {
+-                use craft::ui::contract::ShowContainer as _;
+-                use craft::ui::contract::overlay::Trigger;
+-                craft::ui::menu::Menu::new(crate::i18n::tr("Profile").to_owned())
+-                    .id_salt(("profile-menu", app.session.active()))
+-                    .opened_by(&r, Trigger::Click)
+-                    .show(ui, |ui, _| profile_menu(app, ui, &d));
++                #[cfg(target_arch = "wasm32")]
++                sliders::profile_picker(app, ui, &r.response, &d);
++                #[cfg(not(target_arch = "wasm32"))]
++                {
++                    use craft::ui::contract::ShowContainer as _;
++                    use craft::ui::contract::overlay::Trigger;
++                    craft::ui::menu::Menu::new(crate::i18n::tr("Profile").to_owned())
++                        .id_salt(("profile-menu", app.session.active()))
++                        .opened_by(&r, Trigger::Click)
++                        .show(ui, |ui, _| profile_menu(app, ui, &d));
++                }
+             }
+             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                 if crate::widgets::icon_button(
+@@ -325,6 +371,48 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
              });
          });
      });
@@ -400,7 +883,7 @@ index 14356e4..be7fad5 100644
      if d.profile.id != "lc.color" {
          control(app, ui, &d, "profile.amount", true);
          ui.add_space(6.0);
-@@ -345,7 +397,9 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
+@@ -345,7 +433,9 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
          for c in ["light.exposure", "light.contrast", "light.highlights", "light.shadows", "light.whites", "light.blacks"] {
              light_controls::control(app, ui, d, c, true);
          }
@@ -411,7 +894,7 @@ index 14356e4..be7fad5 100644
          if d.hdr.enabled {
              let open = app.ui.flyout_open("sdrRendition");
              if flyout_row(ui, "sdrRendition", "SDR Rendition", Icon::Sliders, open).clicked() {
-@@ -358,20 +412,27 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
+@@ -358,20 +448,27 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
                  ui.add_space(6.0);
              }
          }
@@ -447,7 +930,7 @@ index 14356e4..be7fad5 100644
                  color_controls::preset(app, ui, d.wb.mode);
                  ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                      let active = app.ui.tool == "wbPicker";
-@@ -399,20 +460,22 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
+@@ -399,20 +496,22 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
          color_controls::values(app, ui, d, raw);
          color_controls::adjustment(app, ui, d, "color.vibrance");
          color_controls::adjustment(app, ui, d, "color.saturation");
@@ -484,7 +967,29 @@ index 14356e4..be7fad5 100644
          }
          ui.add_space(8.0);
      });
-@@ -435,6 +498,25 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
+@@ -421,40 +520,78 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
+             control(app, ui, d, c, true);
+         }
+         sub_title(ui, crate::i18n::tr("Vignette"));
+-        if let Some(style) = vignette_style(app, ui, id, d.vignette.style) {
+-            let _ =
+-                app.run("develop.merge", serde_json::json!({"settings": {"vignette": {"style": serde_json::to_value(style).unwrap_or_default()}}}));
++        if !web {
++            vignette_options(app, ui, id, d);
+         }
+-        for c in ["vignette.amount", "vignette.midpoint", "vignette.feather", "vignette.roundness", "vignette.highlights"] {
++        for c in ["vignette.amount", "vignette.midpoint", "vignette.roundness", "vignette.feather"] {
+             let enabled = c == "vignette.amount" || d.vignette.amount != 0.0;
+             control(app, ui, d, c, enabled);
+         }
++        if !web {
++            control(app, ui, d, "vignette.highlights", d.vignette.amount != 0.);
++        } else {
++            ui.add_space(4.);
++        }
+         sub_title(ui, crate::i18n::tr("Grain"));
+         for c in ["grain.amount", "grain.size", "grain.roughness"] {
+             control(app, ui, d, c, c == "grain.amount" || d.grain.amount != 0.0);
          }
          ui.add_space(8.0);
      });
@@ -508,8 +1013,388 @@ index 14356e4..be7fad5 100644
 +        }
 +    }
      section(app, ui, &d, "detail", "Detail", |app, ui, d| {
++        #[cfg(target_arch = "wasm32")]
++        crate::darkroom::subtitle(ui, "Sharpening");
          for c in ["detail.sharpenAmount", "detail.sharpenRadius", "detail.sharpenDetail", "detail.sharpenMasking"] {
              control(app, ui, d, c, c == "detail.sharpenAmount" || d.detail.sharpen_amount > 0.0);
+         }
+-        // AI Denoise is its own tool, apart from the manual noise reduction sliders below it
+-        sub_title(ui, crate::i18n::tr("AI Denoise"));
+-        // AI Denoise: how much of the photo's cleaned picture to mix in (raw files only), and what that picture is doing
+-        let applicable = !matches!(app.session.denoise_photo_state(id), lightcraft_engine::denoise::PhotoState::NotApplicable);
+-        let on = d.enhance.denoise_enabled();
+-        super::denoise::detail_toggle(app, ui, id, on, applicable);
+-        let method_available = applicable && super::denoise::detail_model(app, ui, id);
+-        control(app, ui, d, "enhance.denoise", applicable && on);
+-        if method_available {
+-            super::denoise::detail_status(app, ui, id, if on { d.enhance.denoise } else { 0.0 });
++        if !web {
++            denoise_options(app, ui, id, d);
++        } else {
++            ui.add_space(4.);
+         }
+         sub_title(ui, crate::i18n::tr("Noise Reduction"));
+         for c in ["detail.nrLuminance", "detail.nrDetail", "detail.nrContrast", "detail.nrColor", "detail.nrColorDetail", "detail.nrColorSmoothness"]
+         {
+             control(app, ui, d, c, true);
+         }
++        #[cfg(target_arch = "wasm32")]
++        {
++            let r = crate::darkroom::row(ui, 36.);
++            let face = Rect::from_min_size(r.min + vec2(0., 4.), vec2(126., 28.));
++            let button = crate::darkroom::button(
++                ui,
++                face,
++                "button:denoiseOptions",
++                "AI Denoise…",
++                Some("Sparkles"),
++                crate::darkroom::Style::Outline,
++                false,
++                true,
++            );
++            egui::Popup::menu(&button.response).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
++                ui.set_width(264.);
++                denoise_options(app, ui, id, d);
++            });
++        }
+         // single outlier photosites, replaced in the raw mosaic (#1345): raws only
+         if app.session.catalog.photo(id).is_some_and(|p| p.develops_raw()) {
+             egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 4, bottom: 0 }).show(ui, |ui| {
+@@ -511,6 +648,18 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
+         }
+         ui.add_space(8.0);
+     });
++    #[cfg(target_arch = "wasm32")]
++    {
++        let open = app.ui.flyout_open("geometry");
++        let (heading, _) = section_header(ui, "geometry", "Geometry", open, None);
++        if heading.clicked() {
++            app.ui.toggle_flyout("geometry");
++        }
++        if open {
++            super::right::geometry(app, ui, id);
++        }
++        divider(ui);
++    }
+     section(app, ui, &d, "lensBlur", "Lens Blur", |app, ui, d| {
+         lens_blur(app, ui, d);
+         ui.add_space(8.0);
+diff --git a/crates/ui-egui/src/panels/edit/curve.rs b/crates/ui-egui/src/panels/edit/curve.rs
+index dfa0e8a..ab0d9a3 100644
+--- a/crates/ui-egui/src/panels/edit/curve.rs
++++ b/crates/ui-egui/src/panels/edit/curve.rs
+@@ -223,72 +223,93 @@ fn show_curve_input_histogram(app: &mut LightcraftApp, ui: &mut egui::Ui, id: Ph
+ 
+ pub(super) fn curve_editor(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, d: &DevelopSettings) {
+     let t = Tokens::get(ui.ctx());
+-    // channel selector
+-    egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 6, bottom: 4 }).show(ui, |ui| {
+-        ui.horizontal(|ui| {
+-            for (ch, c) in [
+-                ("parametric", Color32::from_gray(200)),
+-                ("master", Color32::WHITE),
+-                ("red", hex("#dd3333")),
+-                ("green", hex("#33bb55")),
+-                ("blue", hex("#3377ee")),
+-            ] {
+-                let (r, _) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
+-                let sel = app.ui.curve_channel == ch;
+-                let name = match ch {
+-                    "parametric" => "Parametric curve",
+-                    "master" => "Point curve",
+-                    "red" => "Red channel",
+-                    "green" => "Green channel",
+-                    _ => "Blue channel",
+-                };
+-                // The framework senses the channel (click, double-click, keyboard, focus ring, its node); the
+-                // panel paints its face.
+-                let out = host::live(ui).then(|| {
+-                    host::target(
+-                        ui,
+-                        ("curve-channel", ch),
+-                        r,
+-                        host::Target::new(format!("{} {ch}", crate::i18n::tr("Curve channel")))
+-                            .tooltip(crate::i18n::tr_format!("{name} — double-click to reset it", name = name))
+-                            .selected(sel),
+-                    )
+-                });
+-                if let Some(out) = &out {
+-                    crate::widgets::register_response(format!("curveChannel:{ch}"), r, &out.response);
+-                }
+-                if ch == "parametric" {
+-                    paint(ui.painter(), r.shrink(4.0), Icon::Curve, if sel { t.text } else { t.icon });
+-                } else {
+-                    ui.painter().circle_stroke(r.center(), 7.0, Stroke::new(2.0, c));
++    let web = cfg!(target_arch = "wasm32");
++    let point = web && app.ui.curve_channel != "parametric";
++    #[cfg(target_arch = "wasm32")]
++    if point {
++        let r = crate::darkroom::row(ui, 28.);
++        let channels = [("RGB", "master"), ("Red", "red"), ("Green", "green"), ("Blue", "blue")];
++        if let Some((i, reset)) = crate::darkroom::segments(ui, r, "curveChannel", &channels, &app.ui.curve_channel) {
++            let ch = channels[i].1;
++            app.ui.curve_channel = ch.to_owned();
++            if reset {
++                let _ = app.run("curve.reset", json!({"channel":ch}));
++            }
++        }
++        ui.add_space(8.);
++    }
++    if !point {
++        // channel selector
++        egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 6, bottom: 4 }).show(ui, |ui| {
++            ui.horizontal(|ui| {
++                for (ch, c) in [
++                    ("parametric", Color32::from_gray(200)),
++                    ("master", Color32::WHITE),
++                    ("red", hex("#dd3333")),
++                    ("green", hex("#33bb55")),
++                    ("blue", hex("#3377ee")),
++                ] {
++                    let (r, _) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
++                    let sel = app.ui.curve_channel == ch;
++                    let name = match ch {
++                        "parametric" => "Parametric curve",
++                        "master" => "Point curve",
++                        "red" => "Red channel",
++                        "green" => "Green channel",
++                        _ => "Blue channel",
++                    };
++                    // The framework senses the channel (click, double-click, keyboard, focus ring, its node); the
++                    // panel paints its face.
++                    let out = host::live(ui).then(|| {
++                        host::target(
++                            ui,
++                            ("curve-channel", ch),
++                            r,
++                            host::Target::new(format!("{} {ch}", crate::i18n::tr("Curve channel")))
++                                .tooltip(crate::i18n::tr_format!("{name} — double-click to reset it", name = name))
++                                .selected(sel),
++                        )
++                    });
++                    if let Some(out) = &out {
++                        crate::widgets::register_response(format!("curveChannel:{ch}"), r, &out.response);
++                    }
++                    if ch == "parametric" {
++                        paint(ui.painter(), r.shrink(4.0), Icon::Curve, if sel { t.text } else { t.icon });
++                    } else {
++                        ui.painter().circle_stroke(r.center(), 7.0, Stroke::new(2.0, c));
++                        if sel {
++                            ui.painter().circle_filled(r.center(), 3.5, c);
++                        }
++                    }
+                     if sel {
+-                        ui.painter().circle_filled(r.center(), 3.5, c);
++                        ui.painter().line_segment([r.left_bottom() + vec2(4.0, 1.0), r.right_bottom() + vec2(-4.0, 1.0)], Stroke::new(2.0, t.text));
+                     }
+-                }
+-                if sel {
+-                    ui.painter().line_segment([r.left_bottom() + vec2(4.0, 1.0), r.right_bottom() + vec2(-4.0, 1.0)], Stroke::new(2.0, t.text));
+-                }
+-                if let Some(out) = out {
+-                    if out.double_clicked() {
+-                        app.ui.curve_channel = ch.into();
+-                        let _ = app.run("curve.reset", json!({"channel": ch}));
+-                    } else if out.clicked() {
+-                        app.ui.curve_channel = ch.into();
++                    if let Some(out) = out {
++                        if out.double_clicked() {
++                            app.ui.curve_channel = ch.into();
++                            let _ = app.run("curve.reset", json!({"channel": ch}));
++                        } else if out.clicked() {
++                            app.ui.curve_channel = ch.into();
++                        }
+                     }
+                 }
+-            }
+-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+-                tat_button(app, ui, "tat:curve", "Targeted adjustment: drag up/down on the photo to adjust the curve there");
++                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
++                    tat_button(app, ui, "tat:curve", "Targeted adjustment: drag up/down on the photo to adjust the curve there");
++                });
+             });
+         });
+-    });
++    }
+     let ch = app.ui.curve_channel.clone();
+     let live = host::live(ui);
+-    let input_histogram = show_curve_input_histogram(app, ui, id, &ch, live, &t);
++    let input_histogram = if point { None } else { show_curve_input_histogram(app, ui, id, &ch, live, &t) };
+     let w = ui.available_width();
+     let side = (w - 48.0).max(80.0);
+-    let (outer, _) = ui.allocate_exact_size(vec2(w, side + 12.0), Sense::hover());
+-    let r = Rect::from_min_size(pos2(outer.left() + 24.0, outer.top() + 6.0), vec2(side, side));
++    let r = if point {
++        ui.allocate_exact_size(vec2(w, 200.), Sense::hover()).0.shrink2(vec2(16., 0.))
++    } else {
++        let (outer, _) = ui.allocate_exact_size(vec2(w, side + 12.0), Sense::hover());
++        Rect::from_min_size(pos2(outer.left() + 24.0, outer.top() + 6.0), vec2(side, side))
++    };
+     // The graph is painted by the panel; the framework senses it (press, drag, double-click, its node) and owns its
+     // context menu. A measuring run senses nothing.
+     let out = live.then(|| host::target(ui, ("curve", &ch), r, host::Target::new(crate::i18n::tr("Tone Curve")).drag()));
+@@ -301,7 +322,7 @@ pub(super) fn curve_editor(app: &mut LightcraftApp, ui: &mut egui::Ui, id: Photo
+         host::context_menu(ui, &out.response, crate::i18n::tr("Tone Curve"), |ui| curve_reset_menu(app, ui, &ch));
+     }
+     let p = ui.painter();
+-    p.rect_filled(r, 2.0, t.canvas);
++    p.rect_filled(r, if point { 8. } else { 2. }, t.canvas);
+     if let Some(hist) = input_histogram {
+         draw_curve_histogram(p, r, &hist, &ch);
+     }
+@@ -309,14 +330,18 @@ pub(super) fn curve_editor(app: &mut LightcraftApp, ui: &mut egui::Ui, id: Photo
+         let f = i as f32 / 4.0;
+         p.line_segment(
+             [pos2(r.left() + r.width() * f, r.top()), pos2(r.left() + r.width() * f, r.bottom())],
+-            Stroke::new(1.0, Color32::from_gray(52)),
++            Stroke::new(1., if point { t.divider } else { Color32::from_gray(52) }),
+         );
+         p.line_segment(
+             [pos2(r.left(), r.top() + r.height() * f), pos2(r.right(), r.top() + r.height() * f)],
+-            Stroke::new(1.0, Color32::from_gray(52)),
++            Stroke::new(1., if point { t.divider } else { Color32::from_gray(52) }),
+         );
+     }
+-    p.line_segment([r.left_bottom(), r.right_top()], Stroke::new(1.0, Color32::from_gray(70)));
++    if point {
++        p.extend(egui::Shape::dashed_line(&[r.left_bottom(), r.right_top()], Stroke::new(1., t.text_dim), 3., 3.));
++    } else {
++        p.line_segment([r.left_bottom(), r.right_top()], Stroke::new(1., Color32::from_gray(70)));
++    }
+     let to_screen = |x: f64, y: f64| pos2(r.left() + x as f32 * r.width(), r.bottom() - y as f32 * r.height());
+     let from_screen = |q: Pos2| (((q.x - r.left()) / r.width()).clamp(0.0, 1.0) as f64, ((r.bottom() - q.y) / r.height()).clamp(0.0, 1.0) as f64);
+     if ch == "parametric" {
+@@ -358,10 +383,10 @@ pub(super) fn curve_editor(app: &mut LightcraftApp, ui: &mut egui::Ui, id: Photo
+         _ => Color32::from_gray(225),
+     };
+     let line: Vec<Pos2> = (0..=96).map(|i| to_screen(i as f64 / 96.0, curve.eval(i as f64 / 96.0).clamp(0.0, 1.0))).collect();
+-    p.add(egui::Shape::line(line, Stroke::new(2.0, color)));
++    p.add(egui::Shape::line(line, if point { Stroke::new(1.5, t.text) } else { Stroke::new(2.0, color) }));
+     // interaction: drag a point (both axes, between its neighbours; ⌥ = fine), drag empty space to add and
+     // drag a new point, click empty space to add, double-click a point to delete it
+-    let drag_id = egui::Id::unique(("curve-drag", &ch));
++    let drag_id = egui::Id::unique(("curve-drag", id, &ch));
+     // the point being dragged (stored as `Option<usize>` so a stale value can be cleared)
+     let mut dragging: Option<usize> = ui.data(|dd| dd.get_temp::<Option<usize>>(drag_id)).flatten();
+     let nearest = |q: Pos2| pts.iter().enumerate().map(|(i, p)| (i, to_screen(p.x, p.y).distance(q))).min_by(|a, b| a.1.total_cmp(&b.1));
+@@ -371,9 +396,21 @@ pub(super) fn curve_editor(app: &mut LightcraftApp, ui: &mut egui::Ui, id: Photo
+     } else if hovered.is_some() {
+         ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+     }
++    let picked = drag_id.with("picked");
++    let mut selected = ui.data(|d| d.get_temp::<usize>(picked)).filter(|i| *i < pts.len());
++    if live && resp.clicked() {
++        selected = hovered;
++    }
++    if let Some(i) = dragging {
++        selected = Some(i);
++    }
++    let active = dragging.or(hovered).or(selected);
+     for (i, q) in pts.iter().enumerate() {
+         let c = to_screen(q.x, q.y);
+-        if dragging == Some(i) || (dragging.is_none() && hovered == Some(i)) {
++        if point {
++            p.circle_filled(c, 4., if active == Some(i) { t.text } else { t.chrome });
++            p.circle_stroke(c, 4., Stroke::new(1., t.text));
++        } else if dragging == Some(i) || (dragging.is_none() && hovered == Some(i)) {
+             p.circle_filled(c, 5.5, color);
+             p.circle_stroke(c, 5.5, Stroke::new(1.0, t.canvas));
+         } else {
+@@ -381,7 +418,7 @@ pub(super) fn curve_editor(app: &mut LightcraftApp, ui: &mut egui::Ui, id: Photo
+         }
+     }
+     // input / output readout of the point being dragged (0–255 like the histogram)
+-    if let Some(q) = dragging.and_then(|i| pts.get(i)) {
++    if !point && let Some(q) = dragging.and_then(|i| pts.get(i)) {
+         p.text(
+             r.left_top() + vec2(6.0, 4.0),
+             egui::Align2::LEFT_TOP,
+@@ -400,6 +437,7 @@ pub(super) fn curve_editor(app: &mut LightcraftApp, ui: &mut egui::Ui, id: Photo
+     {
+         let mut v = pts.clone();
+         v.remove(i);
++        selected = None;
+         new_pts = Some(v);
+     } else if live
+         && resp.drag_started()
+@@ -437,7 +475,10 @@ pub(super) fn curve_editor(app: &mut LightcraftApp, ui: &mut egui::Ui, id: Photo
+         && nearest(q).is_none_or(|(_, dist)| dist >= 10.0)
+     {
+         let (x, y) = from_screen(q);
+-        new_pts = with_point(&pts, x, y).map(|(_, v)| v);
++        new_pts = with_point(&pts, x, y).map(|(i, v)| {
++            selected = Some(i);
++            v
++        });
+     }
+     if let Some(v) = new_pts {
+         let arr: Vec<[f64; 2]> = v.iter().map(|p| [p.x, p.y]).collect();
+@@ -450,11 +491,65 @@ pub(super) fn curve_editor(app: &mut LightcraftApp, ui: &mut egui::Ui, id: Photo
+         dragging = None;
+     }
+     ui.data_mut(|dd| dd.insert_temp(drag_id, dragging));
++    #[cfg(target_arch = "wasm32")]
++    if point {
++        if live {
++            ui.data_mut(|dd| {
++                if let Some(index) = selected {
++                    dd.insert_temp(picked, index);
++                } else {
++                    dd.remove::<usize>(picked);
++                }
++            });
++        }
++        let r = crate::darkroom::row(ui, 36.);
++        let q = active.and_then(|index| pts.get(index));
++        let mut x = r.left();
++        for (label, v) in [("Input", q.map(|v| v.x)), ("Output", q.map(|v| v.y))] {
++            let name = ui.painter().text(pos2(x, r.center().y), Align2::LEFT_CENTER, label, t.font(14.), t.text_dim);
++            let value = v.map(|n| format!("{:.0}", n * 255.)).unwrap_or_else(|| "–".to_owned());
++            let end = ui.painter().text(pos2(name.right() + 8., r.center().y), Align2::LEFT_CENTER, value, t.font(14.), t.text);
++            x = end.right() + 16.;
++        }
++        let on = app.ui.tool == "tat:curve";
++        if crate::darkroom::icon(
++            ui,
++            Rect::from_center_size(r.right_center() - vec2(14., 0.), vec2(28., 28.)),
++            "icon:tat-curve",
++            "Adjust the curve by dragging in the photo",
++            "Crosshair",
++            on,
++        )
++        .clicked()
++        {
++            set_tat(app, ui.ctx(), "tat:curve", on);
++        }
++        return;
++    }
+     curve_footer(app, ui, d);
+     control(app, ui, d, "curve.refineSaturation", true);
+     let _ = id;
+ }
+ 
++#[cfg(target_arch = "wasm32")]
++pub(crate) fn options(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
++    let d = app.session.develop_of(id).unwrap_or_default();
++    let param = app.ui.curve_channel == "parametric";
++    if ui.selectable_label(param, "Parametric curve").clicked() {
++        app.ui.curve_channel = if param { "master" } else { "parametric" }.into();
++    }
++    if !param {
++        let t = Tokens::get(ui.ctx());
++        let channel = app.ui.curve_channel.clone();
++        if let Some(hist) = show_curve_input_histogram(app, ui, id, &channel, host::live(ui), &t) {
++            let r = crate::darkroom::row(ui, 72.);
++            draw_curve_histogram(ui.painter(), r, &hist, &channel);
++        }
++        curve_footer(app, ui, &d);
++        control(app, ui, &d, "curve.refineSaturation", true);
++    }
++}
++
+ /// The row under the curve graph: point-curve presets and reset every curve.
+ fn curve_footer(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings) {
+     use lightcraft_engine::cmd::curves::{all_presets, matching_preset};
 diff --git a/crates/ui-egui/src/panels/edit/grading.rs b/crates/ui-egui/src/panels/edit/grading.rs
 index c2387fe..a0d3fc5 100644
 --- a/crates/ui-egui/src/panels/edit/grading.rs
@@ -711,28 +1596,299 @@ index cc0e97a..f54e238 100644
      }
  }
 diff --git a/crates/ui-egui/src/panels/edit/mixer.rs b/crates/ui-egui/src/panels/edit/mixer.rs
-index 4c09afb..dc8425e 100644
+index 4c09afb..c29d7e7 100644
 --- a/crates/ui-egui/src/panels/edit/mixer.rs
 +++ b/crates/ui-egui/src/panels/edit/mixer.rs
-@@ -130,6 +130,18 @@ pub(super) fn mixer(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSetti
+@@ -129,46 +129,87 @@ pub(super) fn mixer(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSetti
+         mixer_by_color(app, ui, d);
          return;
      }
-     let pick = |ui: &mut egui::Ui, id: &str, items: &[(&str, &str)], current: &str| {
-+        if cfg!(target_arch = "wasm32") && id == "mixerTab" {
-+            let mut picked = None;
+-    let pick = |ui: &mut egui::Ui, id: &str, items: &[(&str, &str)], current: &str| {
+-        let at = items.iter().position(|(_, k)| *k == current).unwrap_or(0);
+-        egui::Frame::NONE
+-            .inner_margin(egui::Margin { left: 24, right: 22, top: 6, bottom: 2 })
+-            .show(ui, |ui| crate::widgets::segmented(ui, id, items, Some(at), items.len()))
+-            .inner
+-            .and_then(|i| items.get(i).map(|(_, k)| k.to_string()))
+-    };
+-    if let Some(k) = pick(ui, "mixerTab", &MIXER_TABS, &app.ui.mixer_tab) {
+-        app.ui.mixer_tab = k;
+-    }
+-    drop_hidden_mixer_tool(app);
+-    if app.ui.mixer_tab == "point" {
+-        point_color(app, ui, d);
+-        return;
+-    }
+-    let t = Tokens::get(ui.ctx());
+-    egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 4, bottom: 0 }).show(ui, |ui| {
+-        ui.label(egui::RichText::new(crate::i18n::tr("Adjust")).color(t.text_dim).size(11.5));
+-    });
+-    if let Some(k) = pick(ui, "mixerAdjust", &MIXER_ADJUST, &app.ui.mixer_adjust) {
+-        app.ui.mixer_adjust = k;
++    let quick = cfg!(target_arch = "wasm32") && app.ui.mixer_tab != "point" && app.ui.mixer_adjust == "hsl" && app.ui.mixer_group != "all";
++    #[cfg(target_arch = "wasm32")]
++    if quick {
++        let r = crate::darkroom::row(ui, 28.);
++        let bar = egui::Rect::from_min_max(r.min, r.max - vec2(36., 0.));
++        if let Some((i, _)) = crate::darkroom::segments(ui, bar, "mixerGroup", &MIXER_GROUPS[..3], &app.ui.mixer_group) {
++            app.ui.mixer_group = MIXER_GROUPS[i].1.to_owned();
++        }
+         drop_hidden_mixer_tool(app);
++        let key = &app.ui.mixer_group;
++        let tool = format!("tat:{key}");
++        let active = app.ui.tool == tool;
++        if crate::darkroom::icon(
++            ui,
++            egui::Rect::from_min_max(r.right_top() - vec2(28., 0.), r.max),
++            &format!("icon:tatMixer-{key}"),
++            "Adjust by dragging in the photo",
++            "Crosshair",
++            active,
++        )
++        .clicked()
++        {
++            set_tat(app, ui.ctx(), &tool, active);
++        }
++        ui.add_space(8.);
+     }
+-    if app.ui.mixer_adjust == "color" {
+-        mixer_by_color(app, ui, d);
+-        return;
+-    }
+-    // HSL: Hue | Saturation | Luminance | All
+-    egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 6, bottom: 2 }).show(ui, |ui| {
+-        ui.horizontal(|ui| {
+-            ui.spacing_mut().item_spacing.x = 14.0;
+-            for (label, key) in MIXER_GROUPS {
+-                if group_tab(ui, &format!("mixerGroup-{key}"), crate::i18n::tr(label), app.ui.mixer_group == key).clicked() {
+-                    app.ui.mixer_group = key.to_string();
+-                    drop_hidden_mixer_tool(app);
+-                }
++    if !quick {
++        let pick = |ui: &mut egui::Ui, id: &str, items: &[(&str, &str)], current: &str| {
++            if cfg!(target_arch = "wasm32") && id == "mixerTab" {
++                let mut picked = None;
++                ui.horizontal(|ui| {
++                    ui.add_space(16.0);
++                    for &(title, key) in items {
++                        if group_tab(ui, key, title, key == current).clicked() {
++                            picked = Some(key.to_string());
++                        }
++                    }
++                });
++                return picked;
+             }
++            let at = items.iter().position(|(_, k)| *k == current).unwrap_or(0);
++            egui::Frame::NONE
++                .inner_margin(egui::Margin { left: 24, right: 22, top: 6, bottom: 2 })
++                .show(ui, |ui| crate::widgets::segmented(ui, id, items, Some(at), items.len()))
++                .inner
++                .and_then(|i| items.get(i).map(|(_, k)| k.to_string()))
++        };
++        if let Some(k) = pick(ui, "mixerTab", &MIXER_TABS, &app.ui.mixer_tab) {
++            app.ui.mixer_tab = k;
++        }
++        drop_hidden_mixer_tool(app);
++        if app.ui.mixer_tab == "point" {
++            point_color(app, ui, d);
++            return;
++        }
++        let t = Tokens::get(ui.ctx());
++        egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 4, bottom: 0 }).show(ui, |ui| {
++            ui.label(egui::RichText::new(crate::i18n::tr("Adjust")).color(t.text_dim).size(11.5));
+         });
+-    });
++        if let Some(k) = pick(ui, "mixerAdjust", &MIXER_ADJUST, &app.ui.mixer_adjust) {
++            app.ui.mixer_adjust = k;
++            drop_hidden_mixer_tool(app);
++        }
++        if app.ui.mixer_adjust == "color" {
++            mixer_by_color(app, ui, d);
++            return;
++        }
++        // HSL: Hue | Saturation | Luminance | All
++        egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 6, bottom: 2 }).show(ui, |ui| {
 +            ui.horizontal(|ui| {
-+                ui.add_space(16.0);
-+                for &(title, key) in items {
-+                    if group_tab(ui, key, title, key == current).clicked() {
-+                        picked = Some(key.to_string());
++                ui.spacing_mut().item_spacing.x = 14.0;
++                for (label, key) in MIXER_GROUPS {
++                    if group_tab(ui, &format!("mixerGroup-{key}"), crate::i18n::tr(label), app.ui.mixer_group == key).clicked() {
++                        app.ui.mixer_group = key.to_string();
++                        drop_hidden_mixer_tool(app);
 +                    }
 +                }
 +            });
-+            return picked;
++        });
++    }
++    let t = Tokens::get(ui.ctx());
+     let groups: &[(&str, &str)] = match app.ui.mixer_group.as_str() {
+         "sat" => &MIXER_GROUPS[1..2],
+         "lum" => &MIXER_GROUPS[2..3],
+@@ -178,35 +219,37 @@ pub(super) fn mixer(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSetti
+     let all = groups.len() > 1;
+     for (label, key) in groups {
+         // the group's targeted adjustment (and, in All, its heading)
+-        egui::Frame::NONE.inner_margin(egui::Margin { left: 20, right: 22, top: if all { 8 } else { 2 }, bottom: 0 }).show(ui, |ui| {
+-            ui.horizontal(|ui| {
+-                ui.spacing_mut().item_spacing.x = 6.0;
+-                let tool = format!("tat:{key}");
+-                let active = app.ui.tool == tool;
+-                let button = crate::widgets::icon_button(
+-                    ui,
+-                    &format!("tatMixer-{key}"),
+-                    Icon::Target,
+-                    vec2(24.0, 24.0),
+-                    active,
+-                    true,
+-                    "Targeted adjustment: drag up/down on the photo to adjust the colours there",
+-                );
+-                // (named by its group for a screen reader: All shows three of them)
+-                crate::widgets::screen_reader_name(
+-                    ui.ctx(),
+-                    button.id,
+-                    &format!("{} ({})", crate::i18n::tr("Targeted Adjustment"), crate::i18n::tr(label)),
+-                );
+-                if button.clicked() {
+-                    set_tat(app, ui.ctx(), &tool, active);
+-                }
+-                if all {
+-                    let r = ui.label(egui::RichText::new(crate::i18n::tr(label)).color(t.text).strong().size(12.0));
+-                    register(ui, format!("mixerHeading:{key}"), r.rect);
+-                }
++        if !quick {
++            egui::Frame::NONE.inner_margin(egui::Margin { left: 20, right: 22, top: if all { 8 } else { 2 }, bottom: 0 }).show(ui, |ui| {
++                ui.horizontal(|ui| {
++                    ui.spacing_mut().item_spacing.x = 6.0;
++                    let tool = format!("tat:{key}");
++                    let active = app.ui.tool == tool;
++                    let button = crate::widgets::icon_button(
++                        ui,
++                        &format!("tatMixer-{key}"),
++                        Icon::Target,
++                        vec2(24.0, 24.0),
++                        active,
++                        true,
++                        "Targeted adjustment: drag up/down on the photo to adjust the colours there",
++                    );
++                    // (named by its group for a screen reader: All shows three of them)
++                    crate::widgets::screen_reader_name(
++                        ui.ctx(),
++                        button.id,
++                        &format!("{} ({})", crate::i18n::tr("Targeted Adjustment"), crate::i18n::tr(label)),
++                    );
++                    if button.clicked() {
++                        set_tat(app, ui.ctx(), &tool, active);
++                    }
++                    if all {
++                        let r = ui.label(egui::RichText::new(crate::i18n::tr(label)).color(t.text).strong().size(12.0));
++                        register(ui, format!("mixerHeading:{key}"), r.rect);
++                    }
++                });
+             });
+-        });
 +        }
-         let at = items.iter().position(|(_, k)| *k == current).unwrap_or(0);
-         egui::Frame::NONE
-             .inner_margin(egui::Margin { left: 24, right: 22, top: 6, bottom: 2 })
+         for (band, name) in lightcraft_develop::MIXER_BANDS.iter().zip(BAND_NAMES) {
+             let id = format!("mixer.{band}.{key}");
+             let Some(spec) = controls::find(&id) else { continue };
+diff --git a/crates/ui-egui/src/panels/edit/sliders.rs b/crates/ui-egui/src/panels/edit/sliders.rs
+index 1dc614f..8341a18 100644
+--- a/crates/ui-egui/src/panels/edit/sliders.rs
++++ b/crates/ui-egui/src/panels/edit/sliders.rs
+@@ -1,6 +1,8 @@
++#[cfg(not(target_arch = "wasm32"))]
++use super::{Align2, pos2, vec2};
+ use super::{
+-    Align2, ControlSpec, DevelopSettings, Icon, LightcraftApp, PhotoId, Section, Sense, SliderOut, Tokens, Track, Value, controls, divider, json,
+-    pos2, section_header, vec2,
++    ControlSpec, DevelopSettings, Icon, LightcraftApp, PhotoId, Section, Sense, SliderOut, Tokens, Track, Value, controls, divider, json,
++    section_header,
+ };
+ use crate::state::InteractionOwner;
+ use crate::widgets::slider_salted;
+@@ -116,9 +118,55 @@ pub(super) fn rel_to_k(r: f64) -> f64 {
+     1e6 / (1e6 / 6500.0 - r * 0.8)
+ }
+ 
++/// Quick access to the real engine profiles in the web inspector.
++#[cfg(target_arch = "wasm32")]
++pub(super) fn profile_picker(app: &mut LightcraftApp, ui: &mut egui::Ui, face: &egui::Response, d: &DevelopSettings) {
++    use lightcraft_engine::presets::PROFILES;
++    let t = Tokens::get(ui.ctx());
++    if egui::Popup::menu(face).is_open() {
++        crate::darkroom::ring(ui, face.rect, &t);
++    }
++    crate::darkroom::popup(face, true, |ui| {
++        let cur = d.profile.id.as_str();
++        // The six built-in Basic entries are ordered as in the quick picker.
++        // Keep imported, favorite and recent choices bound to their actual IDs.
++        let mut ids: Vec<String> = ["lc.color", "lc.mono", "lc.landscape", "lc.portrait", "lc.vivid", "lc.neutral"]
++            .into_iter()
++            .filter(|key| PROFILES.iter().any(|p| p.id == *key))
++            .map(str::to_owned)
++            .collect();
++        for key in std::iter::once(&d.profile.id).chain(app.session.profile_favorites.iter()).chain(app.session.profile_recent.iter()) {
++            if !ids.contains(key) {
++                ids.push(key.clone());
++            }
++        }
++        for id in ids {
++            let Some((name, _)) = app.session.profile_info(&id) else { continue };
++            let title = crate::i18n::profile_label(&id, name);
++            let choice = crate::darkroom::choice(ui, &format!("profileMenu:group:{id}"), title, id == cur, None);
++            if choice.hovered() && id != cur {
++                let mut settings = d.clone();
++                settings.profile.id = id.clone();
++                settings.profile.amount = 100.;
++                app.hover_preview = Some(crate::HoverPreview { label: format!("Profile: {title}"), settings });
++            }
++            if choice.clicked() {
++                let _ = app.run("develop.profile", json!({"id":id}));
++            }
++        }
++        ui.add_space(4.);
++        crate::widgets::divider(ui);
++        ui.add_space(4.);
++        if crate::darkroom::choice(ui, "profileMenu:browse", "Browse profiles…", false, Some("SwatchBook")).clicked() {
++            let _ = app.run("panel.profiles", json!({}));
++        }
++    });
++}
++
+ /// The rows of the profile dropdown (a framework menu under the Profile opener): Favorites, Recent, one submenu per
+ /// group, then the favourite toggle and Browse…. The framework keeps the menu and each submenu inside the window and
+ /// scrolls them when their rows don't fit (issue #2059: a folder of many imported profiles).
++#[cfg(not(target_arch = "wasm32"))]
+ pub(super) fn profile_menu(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings) {
+     use craft::ui::contract::{Props as _, Show as _};
+     use craft::ui::menu::{Menu, MenuItem};
+@@ -222,6 +270,7 @@ pub(super) fn profile_menu(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &Devel
+ 
+ /// Publishes the visible rect of a menu level drawn in `ui` as `menu-level:<depth>`, as the menu bar's levels do: its
+ /// rows, less what a level taller than the window scrolled out of sight (the scroll strips belong to the level).
++#[cfg(not(target_arch = "wasm32"))]
+ fn publish_level(ui: &egui::Ui, depth: usize) {
+     if ui.is_sizing_pass() || craft::ui::runtime::measure::active(ui.ctx()) {
+         return;
+@@ -231,9 +280,17 @@ fn publish_level(ui: &egui::Ui, depth: usize) {
+ }
+ 
+ pub fn sub_title(ui: &mut egui::Ui, title: &str) {
+-    let t = Tokens::get(ui.ctx());
+-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
+-    ui.painter().text(pos2(r.left() + 24.0, r.center().y + 4.0), Align2::LEFT_CENTER, crate::i18n::tr(title), t.semibold(13.0), t.text_label);
++    #[cfg(target_arch = "wasm32")]
++    {
++        crate::darkroom::subtitle(ui, if title == "Noise Reduction" { "Noise reduction" } else { title });
++        return;
++    }
++    #[cfg(not(target_arch = "wasm32"))]
++    {
++        let t = Tokens::get(ui.ctx());
++        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
++        ui.painter().text(pos2(r.left() + 24.0, r.center().y + 4.0), Align2::LEFT_CENTER, crate::i18n::tr(title), t.semibold(13.0), t.text_label);
++    }
+ }
+ 
+ pub(super) fn section(
 diff --git a/crates/ui-egui/src/panels/histogram.rs b/crates/ui-egui/src/panels/histogram.rs
 index 54e794b..f4930fa 100644
 --- a/crates/ui-egui/src/panels/histogram.rs
@@ -747,11 +1903,323 @@ index 54e794b..f4930fa 100644
      let scroll = ui.spacing().scroll;
      clipping_rects_in(plot, scroll.bar_width, scroll.bar_outer_margin)
  }
+diff --git a/crates/ui-egui/src/panels/masking.rs b/crates/ui-egui/src/panels/masking.rs
+index 5314f6e..3c5b1de 100644
+--- a/crates/ui-egui/src/panels/masking.rs
++++ b/crates/ui-egui/src/panels/masking.rs
+@@ -93,85 +93,213 @@ fn tile_layout(width: f32, label: impl Fn(f32) -> f32) -> (usize, f32, f32) {
+     (2, room(2).max(24.0), 9.5)
+ }
+ 
++fn activate_type(app: &mut LightcraftApp, ui: &egui::Ui, kind: &str, keyboard: bool) {
++    // a gradient picked before and not drawn is put down: another choice here replaces it, or
++    // the next drag on the photo would still draw that gradient
++    if crate::panels::detail::gradient_tool(&app.ui.tool).is_some() {
++        app.ui.tool.clear();
++    }
++    match kind {
++        "colorRange" => {
++            // an empty colour range; clicking the photo samples it
++            let _ = app.run("mask.add", json!({"kind": "colorRange"}));
++            app.ui.tool = "colorRange".into();
++            app.toast(ui.ctx(), crate::i18n::tr("Click the photo to pick a colour · ⇧-click adds more"));
++        }
++        "object" => start_object(app, ui.ctx(), "new"),
++        "prompt" => start_describe(app, "new"),
++        "brush" => {
++            let _ = app.run("tool.brush", json!({"new": true}));
++        }
++        // picked with the pointer, a drag on the photo draws it (#2311); by keyboard
++        // or a screen reader, it is placed at once and its handles move with the arrows
++        "linear" | "radial" if !keyboard => {
++            let _ = app.run(&format!("tool.{kind}"), json!({"draw": true}));
++        }
++        "linear" | "radial" => {
++            let _ = app.run(&format!("tool.{kind}"), json!({}));
++        }
++        k => {
++            let _ = app.run("mask.add", json!({"kind": k}));
++        }
++    }
++}
++
++#[cfg(target_arch = "wasm32")]
++fn create_tools(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
++    use crate::{darkroom, icons::glyph};
++    use egui::StrokeKind;
++    let t = Tokens::get(ui.ctx());
++    darkroom::title(ui, "Masks");
++    ui.add_space(4.);
++    darkroom::subtitle(ui, "Create new mask");
++    ui.add_space(8.);
++    let sam = lightcraft_engine::segment::Segmenter::AVAILABLE;
++    let unavailable = "Object and text selection need the SAM model, unavailable in this build.";
++    let types = [
++        ("subject", "Subject", "User"),
++        ("sky", "Sky", "Cloud"),
++        ("background", "Background", "Image"),
++        ("object", "Object", "SquareDashedMousePointer"),
++        ("brush", "Brush", "Brush"),
++        ("linear", "Linear gradient", "Rows3"),
++        ("radial", "Radial gradient", "CircleDot"),
++        ("colorRange", "Color range", "Pipette"),
++        ("luminanceRange", "Luminance range", "SunDim"),
++    ];
++    let grid = darkroom::row(ui, 176.);
++    let w = (grid.width() - 8.) / 3.;
++    for (index, (kind, label, icon)) in types.iter().enumerate() {
++        let min = grid.min + vec2((index % 3) as f32 * (w + 4.), (index / 3) as f32 * 60.);
++        let r = Rect::from_min_size(min, vec2(w, 56.));
++        let enabled = sam || *kind != "object";
++        let hit = Hit::new(&format!("maskNew:{kind}"), *label)
++            .id(egui::Id::unique(("mask-new", id, kind)))
++            .enabled(enabled)
++            .fill(Fill::new(t.chrome, t.hover, 8.))
++            .show_at(ui, r);
++        ui.painter().rect_stroke(r, 8., Stroke::new(1., t.divider), StrokeKind::Inside);
++        let c = if enabled { t.text } else { t.text_dim };
++        let mut job = egui::text::LayoutJob::simple(label.to_string(), t.font(12.), c, w - 2.);
++        job.halign = egui::Align::Center;
++        for span in &mut job.sections {
++            span.format.line_height = Some(16.);
++        }
++        let g = ui.painter().layout_job(job);
++        let y = r.center().y - (20. + g.size().y) / 2.;
++        glyph(ui.painter(), Rect::from_center_size(pos2(r.center().x, y + 8.), vec2(16., 16.)), icon, t.text_dim);
++        ui.painter().galley(pos2(r.center().x, y + 20.), g.clone(), c);
++        register(ui, format!("maskNewLabel:{kind}"), Rect::from_min_size(pos2(r.left(), y + 20.), vec2(w, g.size().y)));
++        if !enabled {
++            hit.response.on_disabled_hover_text(unavailable);
++        } else if hit.clicked() && !measuring(ui) && app.session.active() == Some(id) {
++            activate_type(app, ui, kind, hit.by_key());
++        }
++    }
++    ui.add_space(12.);
++    if app.ui.describe.as_ref().is_some_and(|(op, _)| op == "new") {
++        egui::Frame::NONE.inner_margin(egui::Margin::symmetric(16, 0)).show(ui, |ui| describe_field(app, ui, true));
++    } else {
++        let r = darkroom::row(ui, 28.);
++        let hit = Hit::new("maskNew:prompt", "Describe what to select").enabled(sam).fill(Fill::new(t.canvas, t.hover, 6.)).show_at(ui, r);
++        glyph(ui.painter(), Rect::from_center_size(r.left_center() + vec2(16., 0.), vec2(16., 16.)), "Search", t.text_dim);
++        darkroom::text(
++            ui,
++            Rect::from_min_max(r.min + vec2(30., 0.), r.max - vec2(6., 0.)),
++            "Describe… e.g. sky · the red car",
++            t.font(14.),
++            t.text_dim,
++        );
++        if !sam {
++            hit.response.on_disabled_hover_text(unavailable);
++        } else if hit.clicked() {
++            activate_type(app, ui, "prompt", false);
++        }
++    }
++    ui.add_space(8.);
++}
++
++#[cfg(target_arch = "wasm32")]
++fn empty_options(app: &mut LightcraftApp, ui: &mut egui::Ui) {
++    use crate::{darkroom, icons::glyph, widgets::HitArea};
++    use egui::{Align2, Color32, StrokeKind};
++    let t = Tokens::get(ui.ctx());
++    let empty = darkroom::row(ui, 72.);
++    let text = "No masks yet. Choose a mask type above.";
++    let mut job = egui::text::LayoutJob::simple(text.to_string(), t.font(14.), t.text_dim, empty.width() - 16.);
++    job.halign = egui::Align::Center;
++    for span in &mut job.sections {
++        span.format.line_height = Some(20.);
++    }
++    let g = ui.painter().layout_job(job);
++    ui.painter().galley(empty.center() - vec2(0., g.size().y * 0.5), g, t.text_dim);
++    ui.add_space(8.);
++    let r = darkroom::row(ui, 32.);
++    let on = app.ui.mask_overlay;
++    let toggle = HitArea::new("Show mask", ui.scope_id().with("show-mask"))
++        .widget("icon:maskOverlay")
++        .selected(on)
++        .show_at(ui, Rect::from_min_size(r.min, vec2(134., 32.)));
++    let c = r.left_center() + vec2(16., 0.);
++    ui.painter().rect_filled(Rect::from_center_size(c, vec2(32., 18.)), 9., if on { t.text } else { t.button_border });
++    ui.painter().circle_filled(c + vec2(if on { 7. } else { -7. }, 0.), 8., t.chrome);
++    ui.painter().text(r.left_center() + vec2(40., 0.), Align2::LEFT_CENTER, "Show mask", t.font(14.), t.text);
++    toggle.face_under_ring();
++    if toggle.clicked() {
++        let _ = app.run("view.maskOverlay", json!({}));
++    }
++    let face = Rect::from_center_size(r.right_center() - vec2(23., 0.), vec2(46., 28.));
++    let b = HitArea::new("Overlay color", ui.scope_id().with("overlay-color")).widget("maskOverlay:color").show_at(ui, face);
++    let [red, green, blue] = app.ui.mask_overlay_color;
++    let chip = Rect::from_center_size(face.left_center() + vec2(14., 0.), vec2(16., 16.));
++    ui.painter().rect_filled(chip, 4., Color32::from_rgb(red, green, blue));
++    ui.painter().rect_stroke(chip, 4., Stroke::new(1., t.button_border), StrokeKind::Inside);
++    glyph(ui.painter(), Rect::from_center_size(face.right_center() - vec2(12., 0.), vec2(16., 16.)), "ChevronDown", t.text_dim);
++    b.face_under_ring();
++    egui::Popup::menu(&b.response).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
++        ui.set_width(260.);
++        overlay_options(app, ui);
++    });
++}
++
+ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
+     let t = Tokens::get(ui.ctx());
+     let d = app.session.develop_of(id).unwrap_or_default();
+-    header(ui, "Masking");
+-    egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 0, bottom: 10 }).show(ui, |ui| {
+-        ui.label(egui::RichText::new(crate::i18n::tr("Create New Mask")).color(t.text_dim));
+-        ui.add_space(6.0);
+-        let tiles: [(&str, &str, Icon); 10] = [
+-            ("object", "Object", Icon::Subject),
+-            ("prompt", "Describe", Icon::Subject),
+-            ("subject", "Subject", Icon::Subject),
+-            ("sky", "Sky", Icon::Sky),
+-            ("background", "Background", Icon::Subject),
+-            ("brush", "Brush", Icon::Brush),
+-            ("linear", "Linear", Icon::Linear),
+-            ("radial", "Radial", Icon::Radial),
+-            ("luminanceRange", "Luminance", Icon::Sliders),
+-            ("colorRange", "Color", Icon::Picker),
+-        ];
+-        let tiles = if lightcraft_engine::segment::Segmenter::AVAILABLE { &tiles[..] } else { &tiles[2..] };
+-        // four 52 pt tiles a row when they and their labels fit, else fewer (wider for a long label)
+-        let widest = |size: f32| {
+-            let font = t.font(size);
+-            tiles
+-                .iter()
+-                .map(|(_, l, _)| ui.painter().layout_no_wrap(crate::i18n::tr(l).to_string(), font.clone(), t.text_dim).size().x)
+-                .fold(0.0, f32::max)
+-        };
+-        let (cols, tile, size) = tile_layout(ui.available_width(), widest);
+-        egui::Grid::new("mask-tiles").spacing(vec2(TILE_GAP, TILE_GAP)).show(ui, |ui| {
+-            for (i, (kind, label, icon)) in tiles.iter().enumerate() {
+-                let (_, r) = ui.allocate_space(vec2(tile, 52.0));
+-                let resp = Hit::new(&format!("maskNew:{kind}"), crate::i18n::tr(label)).fill(Fill::new(t.inset, t.hover, 4.0)).show_at(ui, r);
+-                paint(ui.painter(), Rect::from_center_size(r.center() - vec2(0.0, 7.0), vec2(20.0, 20.0)), *icon, t.text_label);
+-                // (cut short only in a panel too narrow for the label: the full name on hover)
+-                let label = crate::i18n::tr(label);
+-                let g = one_line(ui.painter(), label, t.font(size), t.text_dim, tile - 2.0 * TILE_PAD);
+-                let elided = g.elided;
+-                let at = pos2(r.center().x, r.bottom() - 9.0) - g.size() / 2.0;
+-                register(ui, format!("maskNewLabel:{kind}"), Rect::from_min_size(at, g.size()));
+-                ui.painter().galley(at, g, t.text_dim);
+-                let resp = if elided { resp.on_hover_text(label) } else { resp };
+-                if resp.clicked() {
+-                    // a gradient picked before and not drawn is put down: another choice here replaces it, or
+-                    // the next drag on the photo would still draw that gradient
+-                    if crate::panels::detail::gradient_tool(&app.ui.tool).is_some() {
+-                        app.ui.tool.clear();
++    #[cfg(target_arch = "wasm32")]
++    create_tools(app, ui, id);
++    let web = cfg!(target_arch = "wasm32");
++    if !web {
++        header(ui, "Masking");
++    }
++    egui::Frame::NONE.inner_margin(if web { egui::Margin::ZERO } else { egui::Margin { left: 24, right: 22, top: 0, bottom: 10 } }).show(ui, |ui| {
++        if !web {
++            ui.label(egui::RichText::new(crate::i18n::tr("Create New Mask")).color(t.text_dim));
++            ui.add_space(6.0);
++            let tiles: [(&str, &str, Icon); 10] = [
++                ("object", "Object", Icon::Subject),
++                ("prompt", "Describe", Icon::Subject),
++                ("subject", "Subject", Icon::Subject),
++                ("sky", "Sky", Icon::Sky),
++                ("background", "Background", Icon::Subject),
++                ("brush", "Brush", Icon::Brush),
++                ("linear", "Linear", Icon::Linear),
++                ("radial", "Radial", Icon::Radial),
++                ("luminanceRange", "Luminance", Icon::Sliders),
++                ("colorRange", "Color", Icon::Picker),
++            ];
++            let tiles = if lightcraft_engine::segment::Segmenter::AVAILABLE { &tiles[..] } else { &tiles[2..] };
++            // four 52 pt tiles a row when they and their labels fit, else fewer (wider for a long label)
++            let widest = |size: f32| {
++                let font = t.font(size);
++                tiles
++                    .iter()
++                    .map(|(_, l, _)| ui.painter().layout_no_wrap(crate::i18n::tr(l).to_string(), font.clone(), t.text_dim).size().x)
++                    .fold(0.0, f32::max)
++            };
++            let (cols, tile, size) = tile_layout(ui.available_width(), widest);
++            egui::Grid::new("mask-tiles").spacing(vec2(TILE_GAP, TILE_GAP)).show(ui, |ui| {
++                for (i, (kind, label, icon)) in tiles.iter().enumerate() {
++                    let (_, r) = ui.allocate_space(vec2(tile, 52.0));
++                    let resp = Hit::new(&format!("maskNew:{kind}"), crate::i18n::tr(label)).fill(Fill::new(t.inset, t.hover, 4.0)).show_at(ui, r);
++                    paint(ui.painter(), Rect::from_center_size(r.center() - vec2(0.0, 7.0), vec2(20.0, 20.0)), *icon, t.text_label);
++                    // (cut short only in a panel too narrow for the label: the full name on hover)
++                    let label = crate::i18n::tr(label);
++                    let g = one_line(ui.painter(), label, t.font(size), t.text_dim, tile - 2.0 * TILE_PAD);
++                    let elided = g.elided;
++                    let at = pos2(r.center().x, r.bottom() - 9.0) - g.size() / 2.0;
++                    register(ui, format!("maskNewLabel:{kind}"), Rect::from_min_size(at, g.size()));
++                    ui.painter().galley(at, g, t.text_dim);
++                    let resp = if elided { resp.on_hover_text(label) } else { resp };
++                    if resp.clicked() {
++                        activate_type(app, ui, kind, resp.by_key());
+                     }
+-                    match *kind {
+-                        "colorRange" => {
+-                            // an empty colour range; clicking the photo samples it
+-                            let _ = app.run("mask.add", json!({"kind": "colorRange"}));
+-                            app.ui.tool = "colorRange".into();
+-                            app.toast(ui.ctx(), crate::i18n::tr("Click the photo to pick a colour · ⇧-click adds more"));
+-                        }
+-                        "object" => start_object(app, ui.ctx(), "new"),
+-                        "prompt" => start_describe(app, "new"),
+-                        "brush" => {
+-                            let _ = app.run("tool.brush", json!({"new": true}));
+-                        }
+-                        // picked with the pointer, a drag on the photo draws it (#2311); by keyboard
+-                        // or a screen reader, it is placed at once and its handles move with the arrows
+-                        "linear" | "radial" if !resp.by_key() => {
+-                            let _ = app.run(&format!("tool.{kind}"), json!({"draw": true}));
+-                        }
+-                        "linear" | "radial" => {
+-                            let _ = app.run(&format!("tool.{kind}"), json!({}));
+-                        }
+-                        k => {
+-                            let _ = app.run("mask.add", json!({"kind": k}));
+-                        }
++                    if i % cols == cols - 1 {
++                        ui.end_row();
+                     }
+                 }
+-                if i % cols == cols - 1 {
+-                    ui.end_row();
+-                }
+-            }
+-        });
+-        describe_field(app, ui, true);
++            });
++            describe_field(app, ui, true);
++        }
+         let seg = &app.session.segmenter;
+         let status = if seg.analyzing() {
+             Some("Analyzing the photo for AI masks…")
+@@ -204,6 +332,11 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
+             });
+         }
+     });
++    #[cfg(target_arch = "wasm32")]
++    if d.masks.is_empty() {
++        empty_options(app, ui);
++        return;
++    }
+     divider(ui);
+     // mask list
+     egui::Frame::NONE.inner_margin(egui::Margin { left: 16, right: 16, top: 8, bottom: 8 }).show(ui, |ui| {
 diff --git a/crates/ui-egui/src/panels/right.rs b/crates/ui-egui/src/panels/right.rs
-index 851a26d..5498bf5 100644
+index 851a26d..e02cfd6 100644
 --- a/crates/ui-egui/src/panels/right.rs
 +++ b/crates/ui-egui/src/panels/right.rs
-@@ -37,7 +37,8 @@ fn scroll_salt(panel: RightPanel) -> (&'static str, RightPanel) {
+@@ -20,6 +20,8 @@ mod keywords;
+ use crop::aspect_label;
+ pub(crate) use crop::tool_overlay_options;
+ use crop::{crop, red_eye, remove};
++#[cfg(target_arch = "wasm32")]
++pub(crate) use crop::{crop_options, geometry, healing_options};
+ #[cfg(test)]
+ use history::{HistoryRow, history_row, short_time};
+ use history::{activity, versions};
+@@ -37,7 +39,8 @@ fn scroll_salt(panel: RightPanel) -> (&'static str, RightPanel) {
  
  pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
      let t = Tokens::get(ui.ctx());
@@ -761,7 +2229,7 @@ index 851a26d..5498bf5 100644
      frame.show(ui, |ui| {
          // the bursts are the view's, not a photo's: they are there without a selection
          if app.ui.right == RightPanel::Bursts {
-@@ -76,13 +77,13 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
+@@ -76,13 +79,13 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
              return;
          };
          // the Edit panel's histogram stays above its sliders as they scroll (#2679)
@@ -777,7 +2245,7 @@ index 851a26d..5498bf5 100644
              ui.spacing_mut().item_spacing.y = 0.0;
              super::scopes::request_frame(app, ui, id);
              if app.ui.pixel_values {
-@@ -92,6 +93,9 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
+@@ -92,6 +95,9 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
          }
          // each panel keeps its own scroll position: Edit is where it was after Masking or Crop
          let mut area = egui::ScrollArea::vertical().id_salt(scroll_salt(app.ui.right)).auto_shrink([false, false]);
@@ -787,7 +2255,7 @@ index 851a26d..5498bf5 100644
          if let Some(offset) = held {
              area = area.vertical_scroll_offset(offset);
          }
-@@ -113,7 +117,21 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
+@@ -113,7 +119,21 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
          let scrolled = area.show(ui, |ui| {
              ui.spacing_mut().item_spacing.y = 0.0;
              match app.ui.right {
@@ -810,6 +2278,859 @@ index 851a26d..5498bf5 100644
                  RightPanel::Profiles => super::profiles::show(app, ui, id),
                  RightPanel::Crop => crop(app, ui, id),
                  RightPanel::Remove => remove(app, ui, id),
+diff --git a/crates/ui-egui/src/panels/right/crop.rs b/crates/ui-egui/src/panels/right/crop.rs
+index f946dad..39f3969 100644
+--- a/crates/ui-egui/src/panels/right/crop.rs
++++ b/crates/ui-egui/src/panels/right/crop.rs
+@@ -130,6 +130,7 @@ fn custom_aspect(ui: &mut egui::Ui, owner: PhotoId) -> Option<serde_json::Value>
+ 
+ /// The actual preset/custom popup used by the Crop panel. All commands retain their active
+ /// photo semantics; a menu belonging to an old/absent active photo cannot retarget another one.
++#[cfg(not(target_arch = "wasm32"))]
+ fn aspect_picker(app: &mut LightcraftApp, ui: &mut egui::Ui, owner: PhotoId, original: Option<f64>) {
+     use craft::ui::buttons::Button;
+     use craft::ui::contract::ShowContainer as _;
+@@ -216,206 +217,375 @@ fn aspect_picker(app: &mut LightcraftApp, ui: &mut egui::Ui, owner: PhotoId, ori
+ /// The Crop and Geometry panels for photo `id`: the aspect ratio and its lock, the angle, the
+ /// Overlay dropdown (with Flip Overlay for Triangle and Spiral) and the Upright dropdown, where
+ /// Guided starts drawing guides on the photo and any other mode stops it.
+-pub(super) fn crop(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
++#[cfg(target_arch = "wasm32")]
++pub(crate) fn crop_options(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
++    if let Some(size) = crate::panels::detail::crop_size_text(app, id) {
++        let shown = ui.label(format!("Size  {size}"));
++        crate::widgets::register(ui, "cropSize", shown.rect);
++    }
++    crop_style(app, ui);
++    if matches!(app.ui.crop_overlay, crate::state::CropOverlay::Triangle | crate::state::CropOverlay::Spiral)
++        && text_button(ui, "cropOverlayOrient", "Flip overlay (⇧O)", false).clicked()
++    {
++        let _ = app.run("view.cropOverlayOrientation", json!({}));
++    }
++    header(ui, "Geometry");
++    // Geometry controls are also available while cropping, so a guided
++    // correction still receives its canvas gestures in the Crop tool.
++    geometry(app, ui, id);
++}
++
++#[cfg(target_arch = "wasm32")]
++fn crop_tools(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
++    use crate::darkroom::{Style, button, choice, footer, icon, popup, row, select, title};
++    use crate::state::CropOverlay as O;
++    use egui::{Rect, vec2};
+     let d = app.session.develop_of(id).unwrap_or_default();
+-    header(ui, "Crop");
+-    padded(ui, |ui| {
+-        let original = app.session.catalog.photo(id).map(|p| {
+-            let (w, h) = (p.width.max(1) as f64, p.height.max(1) as f64);
+-            if d.orientation.swaps_axes() { h / w } else { w / h }
+-        });
+-        // wrapped: the label, the ratio and Lock are wider than a narrow panel, and a row wider than the panel would
+-        // widen the whole column (the sliders' values and the buttons below ran past its edge)
+-        ui.horizontal_wrapped(|ui| {
+-            ui.label(crate::i18n::tr("Aspect Ratio"));
+-            aspect_picker(app, ui, id, original);
+-            let locked = app.crop_tool_aspect().is_some();
+-            if text_button(ui, "cropLock", if locked { "Locked" } else { "Lock" }, locked).clicked() {
+-                let _ = app.run("crop.aspect", json!({"aspect": "toggle"}));
+-            }
+-        });
+-        // the size the crop gives at full resolution, kept up to date while it is dragged (issue #4106)
+-        if let Some(size) = crate::panels::detail::crop_size_text(app, id) {
+-            ui.horizontal(|ui| {
+-                ui.label(crate::i18n::tr("Size"));
+-                let r = ui.label(egui::RichText::new(size).color(Tokens::get(ui.ctx()).text_dim));
+-                crate::widgets::register(ui, "cropSize", r.rect);
+-            });
+-        }
+-        ui.add_space(6.0);
+-        ui.horizontal_wrapped(|ui| {
+-            if text_button(ui, "cropRotateLeft", crate::i18n::tr("Rotate Left"), false).clicked() {
+-                let _ = app.run("photo.rotateLeft", json!({}));
+-            }
+-            if text_button(ui, "cropRotateRight", crate::i18n::tr("Rotate Right"), false).clicked() {
+-                let _ = app.run("photo.rotateRight", json!({}));
+-            }
+-        });
+-        ui.add_space(6.0);
+-        ui.horizontal_wrapped(|ui| {
+-            if text_button(ui, "cropFlipH", crate::i18n::tr("Flip H"), d.crop.flip_h).clicked() {
+-                let _ = app.run("photo.flipHorizontal", json!({}));
+-            }
+-            if text_button(ui, "cropFlipV", crate::i18n::tr("Flip V"), d.crop.flip_v).clicked() {
+-                let _ = app.run("photo.flipVertical", json!({}));
+-            }
+-            if text_button(ui, "cropSwapAspect", crate::i18n::tr("Swap Aspect (X)"), false).clicked() {
+-                let _ = app.run("crop.rotateAspect", json!({}));
++    let real = aspect_real(ui) && ui.is_enabled() && app.session.active() == Some(id);
++    if !real {
++        ui.disable();
++    }
++    title(ui, "Crop");
++    let aspect = app.crop_tool_aspect();
++    let original = app.session.catalog.photo(id).map(|p| {
++        let (w, h) = (p.width.max(1) as f64, p.height.max(1) as f64);
++        if d.orientation.swaps_axes() { h / w } else { w / h }
++    });
++    let current = aspect_label(aspect, original);
++    let r = row(ui, 28.);
++    let pick = select(ui, r, "dropdown:cropAspect", "Aspect ratio", &current, true);
++    let mut picked = None;
++    if real {
++        popup(&pick.response, true, |ui| {
++            for (label, value) in ASPECT_PRESETS {
++                if choice(ui, &format!("button:cropAspect-{value}"), label, label == current, None).clicked() {
++                    picked = Some(json!({"aspect":value}));
++                }
+             }
+-            if text_button(ui, "cropReset", crate::i18n::tr("Reset"), false).clicked() {
+-                let _ = app.run("crop.reset", json!({}));
++            crate::widgets::divider(ui);
++            if let Some(custom) = custom_aspect(ui, id) {
++                picked = Some(custom);
++                ui.close();
+             }
+         });
+-    });
+-    let ang = lightcraft_develop::controls::find("crop.angle").copied();
+-    if let Some(spec) = ang {
+-        let out = slider(ui, &spec, d.crop.geometry.angle, true, Some("Straighten"));
+-        // A slider drag re-enters `crop.straighten` on every step. Without the crop the drag began
+-        // with, each step measures against the previous step's shrunken crop and it never grows
+-        // back (issue #1794, the same gap the rotate handle closes with `Gesture::CropRotate`). A
+-        // step that is not part of a drag (a key, a typed value, a reset) begins and stops in one
+-        // go, so it measures against the crop as it stands, which is what it would do without one.
++        if let Some(params) = picked
++            && app.session.active() == Some(id)
++        {
++            let _ = app.run("crop.aspect", params);
++        }
++    }
++    let locked = aspect.is_some();
++    if icon(
++        ui,
++        Rect::from_min_max(r.right_top() - vec2(28., 0.), r.max),
++        "button:cropLock",
++        "Lock aspect ratio",
++        if locked { "Lock" } else { "LockOpen" },
++        locked,
++    )
++    .clicked()
++    {
++        let _ = app.run("crop.aspect", json!({"aspect":"toggle"}));
++    }
++    ui.add_space(8.);
++    if let Some(spec) = lightcraft_develop::controls::find("crop.angle") {
++        let out = crate::widgets::slider_salted(ui, spec, d.crop.geometry.angle, true, Some("Angle"), egui::Id::unique(("crop", id)));
+         if out.drag_started {
+             app.ui.crop_angle_from = Some(d.crop.geometry);
+         }
+         let from = app.ui.crop_angle_from;
+-        let (stopped, cancelled) = (out.drag_stopped, out.cancelled);
+-        crate::panels::edit::apply_slider_out(app, &spec, out, |app, v| straighten(app, v, from));
+-        if stopped || cancelled {
++        crate::panels::edit::apply_slider_out(app, spec, out, |app, v| straighten(app, v, from));
++        if out.drag_stopped || out.cancelled {
+             app.ui.crop_angle_from = None;
+         }
+-        // an exact angle, typed (issue #534): a framework number field of its own, besides the slider's value
++    }
++    ui.add_space(8.);
++    let r = row(ui, 32.).shrink2(vec2(0., 2.));
++    if button(ui, Rect::from_min_size(r.min, vec2(48., 28.)), "button:straightenAuto", "Auto", None, Style::Outline, false, true).clicked() {
++        app.auto_straighten(ui.ctx());
++    }
++    let on = app.ui.tool == "straighten";
++    if button(
++        ui,
++        Rect::from_min_size(r.min + vec2(56., 0.), vec2(130., 28.)),
++        "button:straightenTool",
++        "Straighten tool",
++        Some("Ruler"),
++        Style::Ghost,
++        on,
++        true,
++    )
++    .on_hover_text("Drag along the horizon. Double-click for Auto.")
++    .clicked()
++    {
++        app.ui.tool = if on { String::new() } else { "straighten".into() };
++    }
++    ui.add_space(8.);
++    let r = row(ui, 32.).shrink2(vec2(0., 2.));
++    for (i, (key, cmd, action, image, on)) in [
++        ("cropRotateLeft", "photo.rotateLeft", "Rotate left", "RotateCcw", false),
++        ("cropRotateRight", "photo.rotateRight", "Rotate right", "RotateCw", false),
++        ("cropFlipH", "photo.flipHorizontal", "Flip horizontal", "FlipHorizontal2", d.crop.flip_h),
++        ("cropFlipV", "photo.flipVertical", "Flip vertical", "FlipVertical2", d.crop.flip_v),
++        ("cropSwapAspect", "crop.rotateAspect", "Swap aspect (X)", "ArrowLeftRight", false),
++    ]
++    .into_iter()
++    .enumerate()
++    {
++        let face = Rect::from_min_size(r.min + vec2(i as f32 * 36., 0.), vec2(28., 28.));
++        if icon(ui, face, &format!("button:{key}"), action, image, on).clicked() {
++            let _ = app.run(cmd, json!({}));
++        }
++    }
++    ui.add_space(8.);
++    let overlays = [
++        (O::Thirds, "Thirds", "thirds"),
++        (O::Grid, "Grid", "grid"),
++        (O::Golden, "Golden ratio", "golden"),
++        (O::Diagonal, "Diagonal", "diagonal"),
++        (O::Triangle, "Triangle", "triangle"),
++        (O::Spiral, "Spiral", "spiral"),
++        (O::None, "None", "none"),
++    ];
++    let name = overlays.iter().find(|o| o.0 == app.ui.crop_overlay).map_or("None", |o| o.1);
++    let r = row(ui, 28.);
++    let pick = select(ui, r, "dropdown:cropOverlay", "Tool overlay", name, false);
++    if real {
++        popup(&pick.response, true, |ui| {
++            for (o, label, key) in overlays {
++                if choice(ui, &format!("cropOverlay:{key}"), label, o == app.ui.crop_overlay, None).clicked() {
++                    app.ui.crop_overlay = o;
++                }
++            }
++        });
++    }
++    let (reset, done) = footer(ui, "button:cropReset", "Reset", "Apply", true);
++    if real && reset {
++        let _ = app.run("crop.reset", json!({}));
++    }
++    if real && done {
++        let _ = app.run("tool.done", json!({}));
++    }
++}
++
++pub(super) fn crop(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
++    #[cfg(target_arch = "wasm32")]
++    {
++        crop_tools(app, ui, id);
++    }
++    #[cfg(not(target_arch = "wasm32"))]
++    {
++        let d = app.session.develop_of(id).unwrap_or_default();
++        header(ui, "Crop");
+         padded(ui, |ui| {
+-            ui.horizontal(|ui| {
+-                use craft::behavior::{EditEvent, NumberCodec, Reader};
+-                use craft::ui::text::NumberField;
+-                ui.label(crate::i18n::tr("Angle"));
+-                let real = !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx());
+-                let number_spec = spec;
+-                let shown = NumberField::new(crate::i18n::tr("Angle").to_owned(), Bind::given(Some(d.crop.geometry.angle)).reset(Some(spec.default)))
+-                    .id_salt(("cropAngleField", id))
+-                    .range(spec.min..=spec.max)
+-                    .step(spec.step)
+-                    // a drag on the field moves 0.05° a point, as before
+-                    .scrub_step(0.05)
+-                    .commit_decimals(2)
+-                    .fixed_decimals(2)
+-                    .unit("°".to_owned())
+-                    // read as the Straighten value reads a typed one: "-3,25" too
+-                    .codec(
+-                        NumberCodec::new(Reader::new(), 2)
+-                            .fixed()
+-                            // a turned angle carries its sign, as the readout writes it ("+2.50")
+-                            .explicit_plus()
+-                            .parse_with(move |text| crate::widgets::typed_value(&number_spec, text.trim().trim_end_matches('°'))),
+-                    )
+-                    .show(ui);
+-                if real {
+-                    crate::widgets::register_response("cropAngleField", shown.response.rect, &shown.response);
++            let original = app.session.catalog.photo(id).map(|p| {
++                let (w, h) = (p.width.max(1) as f64, p.height.max(1) as f64);
++                if d.orientation.swaps_axes() { h / w } else { w / h }
++            });
++            // wrapped: the label, the ratio and Lock are wider than a narrow panel, and a row wider than the panel would
++            // widen the whole column (the sliders' values and the buttons below ran past its edge)
++            ui.horizontal_wrapped(|ui| {
++                ui.label(crate::i18n::tr("Aspect Ratio"));
++                aspect_picker(app, ui, id, original);
++                let locked = app.crop_tool_aspect().is_some();
++                if text_button(ui, "cropLock", if locked { "Locked" } else { "Lock" }, locked).clicked() {
++                    let _ = app.run("crop.aspect", json!({"aspect": "toggle"}));
+                 }
+-                if real && ui.is_enabled() {
+-                    const OWNER: &str = "cropAngleField";
+-                    let angle = |value: f64| (value.clamp(spec.min, spec.max) * 100.0).round() / 100.0;
+-                    // a scrub of the field (the pointer held) is live and one undo step; typing is not: a typed angle
+-                    // applies on Return or on leaving the field, no half-typed angles (-3° on the way to -3.25°)
+-                    let held = ui.input(|input| input.pointer.primary_down());
+-                    for event in &shown.events {
+-                        let owned = app.ui.dragging_control.as_deref() == Some(OWNER);
+-                        match event {
+-                            EditEvent::Begin { .. } if held => {
+-                                if app.run("develop.beginInteraction", json!({"label": "Straighten"})).is_ok() {
+-                                    app.ui.dragging_control = Some(OWNER.into());
+-                                    // as the slider: measure the whole scrub against the drawn crop (issue #1794)
+-                                    app.ui.crop_angle_from = Some(d.crop.geometry);
+-                                }
+-                            }
+-                            EditEvent::Update { value: Some(v), .. } if v.is_finite() && owned => {
+-                                let from = app.ui.crop_angle_from;
+-                                let _ = straighten(app, angle(*v), from);
+-                            }
+-                            EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } => {
+-                                if let Some(v) = after.filter(|v| v.is_finite())
+-                                    && (owned || angle(v) != d.crop.geometry.angle)
+-                                {
+-                                    // a scrub's last step is still a scrub's; a typed value is one shot, measured
+-                                    // against the crop as it stands
+-                                    let from = if owned { app.ui.crop_angle_from } else { None };
+-                                    let _ = straighten(app, angle(v), from);
++            });
++            // the size the crop gives at full resolution, kept up to date while it is dragged (issue #4106)
++            if let Some(size) = crate::panels::detail::crop_size_text(app, id) {
++                ui.horizontal(|ui| {
++                    ui.label(crate::i18n::tr("Size"));
++                    let r = ui.label(egui::RichText::new(size).color(Tokens::get(ui.ctx()).text_dim));
++                    crate::widgets::register(ui, "cropSize", r.rect);
++                });
++            }
++            ui.add_space(6.0);
++            ui.horizontal_wrapped(|ui| {
++                if text_button(ui, "cropRotateLeft", crate::i18n::tr("Rotate Left"), false).clicked() {
++                    let _ = app.run("photo.rotateLeft", json!({}));
++                }
++                if text_button(ui, "cropRotateRight", crate::i18n::tr("Rotate Right"), false).clicked() {
++                    let _ = app.run("photo.rotateRight", json!({}));
++                }
++            });
++            ui.add_space(6.0);
++            ui.horizontal_wrapped(|ui| {
++                if text_button(ui, "cropFlipH", crate::i18n::tr("Flip H"), d.crop.flip_h).clicked() {
++                    let _ = app.run("photo.flipHorizontal", json!({}));
++                }
++                if text_button(ui, "cropFlipV", crate::i18n::tr("Flip V"), d.crop.flip_v).clicked() {
++                    let _ = app.run("photo.flipVertical", json!({}));
++                }
++                if text_button(ui, "cropSwapAspect", crate::i18n::tr("Swap Aspect (X)"), false).clicked() {
++                    let _ = app.run("crop.rotateAspect", json!({}));
++                }
++                if text_button(ui, "cropReset", crate::i18n::tr("Reset"), false).clicked() {
++                    let _ = app.run("crop.reset", json!({}));
++                }
++            });
++        });
++        let ang = lightcraft_develop::controls::find("crop.angle").copied();
++        if let Some(spec) = ang {
++            let out = slider(ui, &spec, d.crop.geometry.angle, true, Some("Straighten"));
++            // A slider drag re-enters `crop.straighten` on every step. Without the crop the drag began
++            // with, each step measures against the previous step's shrunken crop and it never grows
++            // back (issue #1794, the same gap the rotate handle closes with `Gesture::CropRotate`). A
++            // step that is not part of a drag (a key, a typed value, a reset) begins and stops in one
++            // go, so it measures against the crop as it stands, which is what it would do without one.
++            if out.drag_started {
++                app.ui.crop_angle_from = Some(d.crop.geometry);
++            }
++            let from = app.ui.crop_angle_from;
++            let (stopped, cancelled) = (out.drag_stopped, out.cancelled);
++            crate::panels::edit::apply_slider_out(app, &spec, out, |app, v| straighten(app, v, from));
++            if stopped || cancelled {
++                app.ui.crop_angle_from = None;
++            }
++            // an exact angle, typed (issue #534): a framework number field of its own, besides the slider's value
++            padded(ui, |ui| {
++                ui.horizontal(|ui| {
++                    use craft::behavior::{EditEvent, NumberCodec, Reader};
++                    use craft::ui::text::NumberField;
++                    ui.label(crate::i18n::tr("Angle"));
++                    let real = !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx());
++                    let number_spec = spec;
++                    let shown =
++                        NumberField::new(crate::i18n::tr("Angle").to_owned(), Bind::given(Some(d.crop.geometry.angle)).reset(Some(spec.default)))
++                            .id_salt(("cropAngleField", id))
++                            .range(spec.min..=spec.max)
++                            .step(spec.step)
++                            // a drag on the field moves 0.05° a point, as before
++                            .scrub_step(0.05)
++                            .commit_decimals(2)
++                            .fixed_decimals(2)
++                            .unit("°".to_owned())
++                            // read as the Straighten value reads a typed one: "-3,25" too
++                            .codec(
++                                NumberCodec::new(Reader::new(), 2)
++                                    .fixed()
++                                    // a turned angle carries its sign, as the readout writes it ("+2.50")
++                                    .explicit_plus()
++                                    .parse_with(move |text| crate::widgets::typed_value(&number_spec, text.trim().trim_end_matches('°'))),
++                            )
++                            .show(ui);
++                    if real {
++                        crate::widgets::register_response("cropAngleField", shown.response.rect, &shown.response);
++                    }
++                    if real && ui.is_enabled() {
++                        const OWNER: &str = "cropAngleField";
++                        let angle = |value: f64| (value.clamp(spec.min, spec.max) * 100.0).round() / 100.0;
++                        // a scrub of the field (the pointer held) is live and one undo step; typing is not: a typed angle
++                        // applies on Return or on leaving the field, no half-typed angles (-3° on the way to -3.25°)
++                        let held = ui.input(|input| input.pointer.primary_down());
++                        for event in &shown.events {
++                            let owned = app.ui.dragging_control.as_deref() == Some(OWNER);
++                            match event {
++                                EditEvent::Begin { .. } if held => {
++                                    if app.run("develop.beginInteraction", json!({"label": "Straighten"})).is_ok() {
++                                        app.ui.dragging_control = Some(OWNER.into());
++                                        // as the slider: measure the whole scrub against the drawn crop (issue #1794)
++                                        app.ui.crop_angle_from = Some(d.crop.geometry);
++                                    }
+                                 }
+-                                if owned {
+-                                    let _ = app.run("develop.endInteraction", json!({}));
+-                                    app.ui.dragging_control = None;
+-                                    app.ui.crop_angle_from = None;
++                                EditEvent::Update { value: Some(v), .. } if v.is_finite() && owned => {
++                                    let from = app.ui.crop_angle_from;
++                                    let _ = straighten(app, angle(*v), from);
+                                 }
+-                            }
+-                            // Esc keeps the old angle and gives the field up, as the old one did, doing nothing else: the
+-                            // next Esc is the crop tool's
+-                            EditEvent::Cancel { .. } => {
+-                                if owned {
+-                                    let _ = app.run("develop.cancelInteraction", json!({}));
+-                                    app.ui.dragging_control = None;
+-                                    app.ui.crop_angle_from = None;
++                                EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } => {
++                                    if let Some(v) = after.filter(|v| v.is_finite())
++                                        && (owned || angle(v) != d.crop.geometry.angle)
++                                    {
++                                        // a scrub's last step is still a scrub's; a typed value is one shot, measured
++                                        // against the crop as it stands
++                                        let from = if owned { app.ui.crop_angle_from } else { None };
++                                        let _ = straighten(app, angle(v), from);
++                                    }
++                                    if owned {
++                                        let _ = app.run("develop.endInteraction", json!({}));
++                                        app.ui.dragging_control = None;
++                                        app.ui.crop_angle_from = None;
++                                    }
+                                 }
+-                                crate::widgets::take_escape(ui.ctx());
+-                                if let Some(rec) = craft::ui::runtime::focus::focused_rec(ui.ctx()).filter(|rec| rec.stop.id == shown.response.id) {
+-                                    ui.ctx().memory_mut(|memory| memory.surrender_focus(rec.stop.root));
++                                // Esc keeps the old angle and gives the field up, as the old one did, doing nothing else: the
++                                // next Esc is the crop tool's
++                                EditEvent::Cancel { .. } => {
++                                    if owned {
++                                        let _ = app.run("develop.cancelInteraction", json!({}));
++                                        app.ui.dragging_control = None;
++                                        app.ui.crop_angle_from = None;
++                                    }
++                                    crate::widgets::take_escape(ui.ctx());
++                                    if let Some(rec) = craft::ui::runtime::focus::focused_rec(ui.ctx()).filter(|rec| rec.stop.id == shown.response.id)
++                                    {
++                                        ui.ctx().memory_mut(|memory| memory.surrender_focus(rec.stop.root));
++                                    }
+                                 }
++                                _ => {}
+                             }
+-                            _ => {}
+                         }
+                     }
++                });
++            });
++        }
++        padded(ui, |ui| {
++            ui.horizontal(|ui| {
++                let on = app.ui.tool == "straighten";
++                if text_button(ui, "straightenTool", crate::i18n::tr("Straighten Tool"), on)
++                    .on_hover_text(crate::i18n::tr("Drag along the horizon; double-click for Auto"))
++                    .clicked()
++                {
++                    app.ui.tool = if on { String::new() } else { "straighten".into() };
++                }
++                if text_button(ui, "straightenAuto", crate::i18n::tr("Auto"), false).clicked() {
++                    app.auto_straighten(ui.ctx());
+                 }
+             });
+         });
+-    }
+-    padded(ui, |ui| {
+-        ui.horizontal(|ui| {
+-            let on = app.ui.tool == "straighten";
+-            if text_button(ui, "straightenTool", crate::i18n::tr("Straighten Tool"), on)
+-                .on_hover_text(crate::i18n::tr("Drag along the horizon; double-click for Auto"))
+-                .clicked()
++        // Crop's composition overlay is a view preference, not a develop edit or a canvas action. Layout probes must
++        // neither publish speculative choices nor activate the retained Flip action.
++        let real = !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx());
++        let interactive = real && ui.is_enabled() && app.session.active() == Some(id);
++        padded(ui, |ui| {
++            if !interactive {
++                ui.disable();
++            }
++            use crate::state::CropOverlay as O;
++            let overlays = [
++                (O::Thirds, "Thirds", "thirds"),
++                (O::Grid, "Grid", "grid"),
++                (O::Golden, "Golden Ratio", "golden"),
++                (O::Diagonal, "Diagonal", "diagonal"),
++                (O::Triangle, "Triangle", "triangle"),
++                (O::Spiral, "Spiral", "spiral"),
++                (O::None, "None", "none"),
++            ];
++            // scoped to the photo: a menu opened (or a row held) for one photo never picks for another
++            let picked = ui
++                .push_id(("crop-overlay", id), |ui| {
++                    crate::widgets::labeled_dropdown(ui, "cropOverlay", "Overlay", "", &overlays, app.ui.crop_overlay)
++                })
++                .inner;
++            if let Some(o) = picked
++                && interactive
+             {
+-                app.ui.tool = if on { String::new() } else { "straighten".into() };
++                app.ui.crop_overlay = o;
+             }
+-            if text_button(ui, "straightenAuto", crate::i18n::tr("Auto"), false).clicked() {
+-                app.auto_straighten(ui.ctx());
++            if matches!(app.ui.crop_overlay, O::Triangle | O::Spiral)
++                && text_button(ui, "cropOverlayOrient", crate::i18n::tr("Flip Overlay (⇧O)"), false).clicked()
++                && interactive
++            {
++                let _ = app.run("view.cropOverlayOrientation", json!({}));
+             }
+         });
+-    });
+-    // Crop's composition overlay is a view preference, not a develop edit or a canvas action. Layout probes must
+-    // neither publish speculative choices nor activate the retained Flip action.
+-    let real = !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx());
+-    let interactive = real && ui.is_enabled() && app.session.active() == Some(id);
+-    padded(ui, |ui| {
+-        if !interactive {
+-            ui.disable();
+-        }
+-        use crate::state::CropOverlay as O;
+-        let overlays = [
+-            (O::Thirds, "Thirds", "thirds"),
+-            (O::Grid, "Grid", "grid"),
+-            (O::Golden, "Golden Ratio", "golden"),
+-            (O::Diagonal, "Diagonal", "diagonal"),
+-            (O::Triangle, "Triangle", "triangle"),
+-            (O::Spiral, "Spiral", "spiral"),
+-            (O::None, "None", "none"),
+-        ];
+-        // scoped to the photo: a menu opened (or a row held) for one photo never picks for another
+-        let picked = ui
+-            .push_id(("crop-overlay", id), |ui| crate::widgets::labeled_dropdown(ui, "cropOverlay", "Overlay", "", &overlays, app.ui.crop_overlay))
+-            .inner;
+-        if let Some(o) = picked
+-            && interactive
+-        {
+-            app.ui.crop_overlay = o;
+-        }
+-        if matches!(app.ui.crop_overlay, O::Triangle | O::Spiral)
+-            && text_button(ui, "cropOverlayOrient", crate::i18n::tr("Flip Overlay (⇧O)"), false).clicked()
+-            && interactive
+-        {
+-            let _ = app.run("view.cropOverlayOrientation", json!({}));
+-        }
+-    });
++        crop_style(app, ui);
++        divider(ui);
++        header(ui, "Geometry");
++        geometry(app, ui, id);
++    }
++}
++
++fn crop_style(app: &mut LightcraftApp, ui: &mut egui::Ui) {
+     padded(ui, |ui| {
+         ui.label(crate::i18n::tr("Style"));
+         // Lightroom: the frame stays put and the image pans / rotates under it; Photoshop: the box
+@@ -426,8 +596,19 @@ pub(super) fn crop(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
+             app.ui.settings.crop_interaction_style = items[i].1.to_string();
+         }
+     });
+-    divider(ui);
+-    header(ui, "Geometry");
++}
++
++// Geometry can also open from Edit. Guides use Crop's inverse canvas map
++// and must go through its normal entry point before arming the gesture.
++fn start_guides(app: &mut LightcraftApp) {
++    if app.ui.right != crate::state::RightPanel::Crop && app.run("panel.crop", json!({})).is_err() {
++        return;
++    }
++    app.ui.tool = "guidedUpright".into();
++}
++
++pub(crate) fn geometry(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
++    let d = app.session.develop_of(id).unwrap_or_default();
+     padded(ui, |ui| {
+         use lightcraft_develop::Upright;
+         let modes = [
+@@ -442,7 +623,11 @@ pub(super) fn crop(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
+             let r = app.run("geometry.upright", json!({"mode": mode}));
+             upright_note(app, ui.ctx(), r.as_ref().ok());
+             // Guided starts drawing guides on the photo; any other mode stops it
+-            app.ui.tool = if mode == Upright::Guided { "guidedUpright".into() } else { String::new() };
++            if mode == Upright::Guided && r.is_ok() {
++                start_guides(app);
++            } else {
++                app.ui.tool.clear();
++            }
+         }
+         let guided = d.geometry.upright == lightcraft_develop::Upright::Guided;
+         ui.horizontal_wrapped(|ui| {
+@@ -457,7 +642,11 @@ pub(super) fn crop(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
+             if guided {
+                 let drawing = app.ui.tool == "guidedUpright";
+                 if text_button(ui, "uprightDraw", crate::i18n::tr("Draw Guides"), drawing).clicked() {
+-                    app.ui.tool = if drawing { String::new() } else { "guidedUpright".into() };
++                    if drawing {
++                        app.ui.tool.clear();
++                    } else {
++                        start_guides(app);
++                    }
+                 }
+                 if !d.geometry.guides.is_empty() && text_button(ui, "uprightClear", crate::i18n::tr("Clear Guides"), false).clicked() {
+                     let _ = app.run("geometry.guides", json!({"guides": []}));
+@@ -491,6 +680,15 @@ pub(super) fn crop(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
+ /// lets spots be selected and moved without painting new ones, Find Dust Spots, the brush settings
+ /// (which edit the selected spot too) and the Tool Overlay choice.
+ pub(super) fn remove(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
++    remove_controls(app, ui, id, false);
++}
++
++#[cfg(target_arch = "wasm32")]
++pub(crate) fn healing_options(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
++    remove_controls(app, ui, id, true);
++}
++fn remove_controls(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, more: bool) {
++    let web = cfg!(target_arch = "wasm32");
+     let real = !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx());
+     let interactive = real && ui.is_enabled() && app.session.active() == Some(id);
+     let gesture_key = egui::Id::unique("remove-brush-interaction-owner");
+@@ -513,67 +711,65 @@ pub(super) fn remove(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
+     let selected = app.session.active_spot.filter(|index| d.spots.get(*index).is_some());
+     // The common text_button and crop_checkbox already use SDK components. Keep
+     // those adapters, including text_button's native route, rather than duplicate them.
+-    header(ui, "Remove");
+-    padded(ui, |ui| {
+-        ui.push_id(("remove-header", id), |ui| {
+-            // None, the first item, is what shows while no brush is chosen: the photo then takes no new
+-            // spots (`retouch.rs`), and existing ones can still be selected and moved
+-            let modes = [
+-                ("", "None", "none"),
+-                ("remove", "Remove", "remove"),
+-                ("fill", "Content-Aware", "fill"),
+-                ("heal", "Heal", "heal"),
+-                ("clone", "Clone", "clone"),
+-            ];
+-            let current = modes.iter().find(|(tool, _, _)| app.ui.tool == *tool).map_or("", |m| m.0);
+-            if let Some(tool) = crate::widgets::labeled_dropdown(ui, "removeMode", "Mode", "", &modes, current)
+-                && interactive
+-            {
+-                app.ui.tool = tool.into();
+-            }
+-            ui.add_space(8.0);
+-            ui.label(crate::i18n::tr_format!("{} spot(s) on this photo", d.spots.len()));
+-            ui.add_space(4.0);
+-            if text_button(ui, "findDust", crate::i18n::tr("Find Dust Spots"), false)
+-                .on_hover_text(crate::i18n::tr("Heal the small, soft dark spots sensor dust leaves on smooth areas"))
+-                .clicked()
+-                && interactive
+-            {
+-                match app.run("spot.findDust", json!({})) {
+-                    Ok(r) => {
+-                        let n = r["added"].as_u64().unwrap_or(0);
+-                        app.toast(
+-                            ui.ctx(),
+-                            if n == 0 {
+-                                crate::i18n::tr("No dust spots found").to_string()
+-                            } else {
+-                                crate::i18n::tr_format!("Healed {n} dust spot{}", if n == 1 { "" } else { "s" }, n = n)
+-                            },
+-                        );
+-                    }
+-                    Err(e) => app.toast(ui.ctx(), e),
++    #[cfg(target_arch = "wasm32")]
++    if !more {
++        crate::darkroom::title(ui, "Healing");
++    }
++    if !web || more {
++        if !web {
++            header(ui, "Remove");
++        }
++        padded(ui, |ui| {
++            ui.push_id(("remove-header", id), |ui| {
++                // None, the first item, is what shows while no brush is chosen: the photo then takes no new
++                // spots (`retouch.rs`), and existing ones can still be selected and moved
++                let modes = [
++                    ("", "None", "none"),
++                    ("remove", "Remove", "remove"),
++                    ("fill", "Content-Aware", "fill"),
++                    ("heal", "Heal", "heal"),
++                    ("clone", "Clone", "clone"),
++                ];
++                let current = modes.iter().find(|(tool, _, _)| app.ui.tool == *tool).map_or("", |m| m.0);
++                if let Some(tool) = crate::widgets::labeled_dropdown(ui, "removeMode", "Mode", "", &modes, current)
++                    && interactive
++                {
++                    app.ui.tool = tool.into();
+                 }
+-            }
+-            ui.add_space(4.0);
+-            ui.label(
+-                egui::RichText::new(crate::i18n::tr("Paint over a distraction on the photo to remove it.")).color(Tokens::get(ui.ctx()).text_dim),
+-            );
++                ui.add_space(8.0);
++                ui.label(crate::i18n::tr_format!("{} spot(s) on this photo", d.spots.len()));
++                ui.add_space(4.0);
++                if !web
++                    && text_button(ui, "findDust", crate::i18n::tr("Find Dust Spots"), false)
++                        .on_hover_text(crate::i18n::tr("Heal the small, soft dark spots sensor dust leaves on smooth areas"))
++                        .clicked()
++                    && interactive
++                {
++                    find_dust(app, ui);
++                }
++                ui.add_space(4.0);
++                ui.label(
++                    egui::RichText::new(crate::i18n::tr("Paint over a distraction on the photo to remove it.")).color(Tokens::get(ui.ctx()).text_dim),
++                );
++            });
+         });
+-    });
+-    // Brush settings; with a spot selected they edit exactly that spot too.
++        // Brush settings; with a spot selected they edit exactly that spot too.
++    }
+     let sel = selected.and_then(|index| d.spots.get(index).map(|spot| (index, spot.clone())));
+     if let Some((i, sp)) = &sel {
+         if interactive {
+             (app.ui.remove_size, app.ui.remove_feather, app.ui.remove_opacity) = (sp.size as f32, sp.feather as f32, sp.opacity as f32);
+         }
+-        divider(ui);
+-        let mode = match sp.mode {
+-            lightcraft_develop::SpotMode::Heal => "Heal",
+-            lightcraft_develop::SpotMode::Clone => "Clone",
+-            lightcraft_develop::SpotMode::Remove => "Remove",
+-            lightcraft_develop::SpotMode::Fill => "Content-Aware",
+-        };
+-        crate::panels::edit::sub_title(ui, &crate::i18n::tr_format!("{mode} spot {} of {}", i + 1, d.spots.len(), mode = crate::i18n::tr(mode)));
++        if !web || more {
++            divider(ui);
++            let mode = match sp.mode {
++                lightcraft_develop::SpotMode::Heal => "Heal",
++                lightcraft_develop::SpotMode::Clone => "Clone",
++                lightcraft_develop::SpotMode::Remove => "Remove",
++                lightcraft_develop::SpotMode::Fill => "Content-Aware",
++            };
++            crate::panels::edit::sub_title(ui, &crate::i18n::tr_format!("{mode} spot {} of {}", i + 1, d.spots.len(), mode = crate::i18n::tr(mode)));
++        }
+     }
+     let plain = |id: &'static str, label: &'static str, min: f64, max: f64, default: f64| lightcraft_develop::ControlSpec {
+         id,
+@@ -599,7 +795,13 @@ pub(super) fn remove(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
+         (plain("ui.removeOpacity", "Opacity", 0.0, 100.0, 100.0), "opacity", sel.as_ref().map_or(app.ui.remove_opacity as f64, |(_, sp)| sp.opacity)),
+     ];
+     for (spec, key, v) in sliders {
++        if web && (key == "feather") != more {
++            continue;
++        }
+         let (out, cancelled) = field(ui, &spec, v, true);
++        if web {
++            ui.add_space(8.);
++        }
+         let scale = if key == "size" { 1000.0 } else { 1.0 };
+         if interactive && let Some(v) = out.value {
+             match key {
+@@ -629,11 +831,57 @@ pub(super) fn remove(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
+             }
+         }
+     }
++    #[cfg(target_arch = "wasm32")]
++    if !more {
++        use crate::darkroom::{Style, button, choice, footer, popup, row, select};
++        use egui::{Rect, vec2};
++        let r = row(ui, 28.);
++        let overlay = app.ui.tool_overlay;
++        let face = select(ui, r, "dropdown:toolOverlay", "Tool overlay", overlay.label(), false);
++        if interactive {
++            popup(&face.response, true, |ui| {
++                for mode in crate::state::ToolOverlay::ALL {
++                    if choice(ui, &format!("toolOverlay:{}", mode.name()), mode.label(), mode == overlay, None).clicked() {
++                        let _ = app.run("view.toolOverlay", json!({"mode":mode.name()}));
++                    }
++                }
++            });
++        }
++        ui.add_space(8.);
++        let r = row(ui, 32.).shrink2(vec2(0., 2.));
++        let w = 134_f32.min(r.width());
++        let left = Rect::from_min_size(r.min, vec2(w, 28.));
++        if button(ui, left, "button:findDust", "Find dust spots", Some("ScanSearch"), Style::Outline, false, interactive).clicked() {
++            find_dust(app, ui);
++        }
++        let right = if r.width() >= 260. {
++            Rect::from_min_max(r.min + vec2(w + 8., 0.), r.max)
++        } else {
++            ui.add_space(4.);
++            let next = row(ui, 28.);
++            Rect::from_min_size(next.min, vec2(w, 28.))
++        };
++        if button(ui, right, "button:spotRefresh", "Refresh source", Some("RefreshCw"), Style::Ghost, false, interactive && sel.is_some()).clicked() {
++            if let Err(e) = app.run("spot.refreshSource", json!({})) {
++                app.toast_error(ui.ctx(), e);
++            }
++        }
++        let (delete, done) = footer(ui, "button:removeClear", "Delete all spots", "Done", interactive && !d.spots.is_empty());
++        if interactive && delete {
++            for i in (0..d.spots.len()).rev() {
++                let _ = app.run("spot.delete", json!({"index":i}));
++            }
++        }
++        if interactive && done {
++            let _ = app.run("tool.done", json!({}));
++        }
++        return;
++    }
+     if sel.is_some() {
+         padded(ui, |ui| {
+             ui.push_id(("remove-selected-actions", id, selected), |ui| {
+                 ui.horizontal(|ui| {
+-                    if text_button(ui, "spotRefresh", crate::i18n::tr("Refresh Source (/)"), false).clicked() && interactive {
++                    if !web && text_button(ui, "spotRefresh", crate::i18n::tr("Refresh Source (/)"), false).clicked() && interactive {
+                         let _ = app.run("spot.refreshSource", json!({}));
+                     }
+                     if text_button(ui, "spotDelete", crate::i18n::tr("Delete (⌫)"), false).clicked() && interactive {
+@@ -657,6 +905,9 @@ pub(super) fn remove(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
+     {
+         app.ui.spots_threshold = v as f32;
+     }
++    if web {
++        return;
++    }
+     padded(ui, |ui| {
+         tool_overlay_options(app, ui);
+         ui.add_space(4.0);
+@@ -673,6 +924,23 @@ pub(super) fn remove(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
+ 
+ /// Tool Overlay: when the spot and mask pins show on the photo (Auto / Always / Selected / Never;
+ /// Shift+H steps through them). Remove and Masking panels.
++fn find_dust(app: &mut LightcraftApp, ui: &egui::Ui) {
++    match app.run("spot.findDust", json!({})) {
++        Ok(r) => {
++            let n = r["added"].as_u64().unwrap_or(0);
++            app.toast(
++                ui.ctx(),
++                if n == 0 {
++                    crate::i18n::tr("No dust spots found").to_string()
++                } else {
++                    crate::i18n::tr_format!("Healed {n} dust spot{}", if n == 1 { "" } else { "s" }, n = n)
++                },
++            );
++        }
++        Err(e) => app.toast(ui.ctx(), e),
++    }
++}
++
+ pub(crate) fn tool_overlay_options(app: &mut LightcraftApp, ui: &mut egui::Ui) {
+     use crate::state::{RightPanel, ToolOverlay};
+     use craft::ui::buttons::Button;
 diff --git a/crates/ui-egui/src/panels/topbar.rs b/crates/ui-egui/src/panels/topbar.rs
 index 1ca873c..87006f9 100644
 --- a/crates/ui-egui/src/panels/topbar.rs
@@ -832,6 +3153,19 @@ index 1ca873c..87006f9 100644
      // filter icon right of the search field
      let fr = Rect::from_center_size(pos2(sr.right() + 22.0, sr.center().y), vec2(28.0, 28.0));
      let filtering = app.session.filter != Default::default() || app.ui.filter_bar;
+diff --git a/crates/ui-egui/src/state.rs b/crates/ui-egui/src/state.rs
+index c6c4fce..8b12693 100644
+--- a/crates/ui-egui/src/state.rs
++++ b/crates/ui-egui/src/state.rs
+@@ -951,7 +951,7 @@ impl Default for UiState {
+             reveal_folder: None,
+             dragging_album: None,
+             dragging_section: None,
+-            curve_channel: "parametric".into(),
++            curve_channel: if cfg!(target_arch = "wasm32") { "master" } else { "parametric" }.into(),
+             mixer_mode: "red".into(),
+             mixer_tab: "mixer".into(),
+             mixer_adjust: "hsl".into(),
 diff --git a/crates/ui-egui/src/theme.rs b/crates/ui-egui/src/theme.rs
 index ffcac3a..5a31256 100644
 --- a/crates/ui-egui/src/theme.rs
@@ -1022,16 +3356,16 @@ index 1e559c3..38af768 100644
          draw.surface_look(plate, &cx.style.plate, cx.state());
          draw.icon(Rect::from_center_size(self.face.center(), Vec2::splat(side)), &IconSpec::glyph(&self.glyph).color(cx.resolve(&cx.style.glyph)));
 diff --git a/crates/ui-egui/src/widgets/slider.rs b/crates/ui-egui/src/widgets/slider.rs
-index d993f81..db2b342 100644
+index d993f81..a506a87 100644
 --- a/crates/ui-egui/src/widgets/slider.rs
 +++ b/crates/ui-egui/src/widgets/slider.rs
-@@ -255,6 +255,35 @@ fn show_row(props: &mut RowProps<'_>, ui: &mut Ui) {
+@@ -255,6 +255,45 @@ fn show_row(props: &mut RowProps<'_>, ui: &mut Ui) {
      let (id, enabled, value, scrub_rate) = (props.id, props.enabled, props.value, props.scrub_rate);
      let name = props.name.clone();
      // A vertical wheel edits only a row a press selected; a sideways swipe edits the row under the pointer.
 +    #[cfg(target_arch = "wasm32")]
 +    if ui.available_width() >= 210.
-+        && matches!(
++        && (matches!(
 +            spec.id,
 +            "light.exposure"
 +                | "light.contrast"
@@ -1045,7 +3379,17 @@ index d993f81..db2b342 100644
 +                | "wb.tintRel"
 +                | "color.vibrance"
 +                | "color.saturation"
-+        )
++                | "crop.angle"
++                | "ui.removeSize"
++                | "ui.removeOpacity"
++                | "ui.removeFeather"
++                | "ui.spotsThreshold"
++        ) || spec.id.starts_with("effects.")
++            || spec.id.starts_with("vignette.")
++            || spec.id.starts_with("grain.")
++            || spec.id.starts_with("detail.")
++            || spec.id.starts_with("mixer.")
++            || spec.id.starts_with("geometry."))
 +    {
 +        let events = with_env(
 +            ui,
@@ -1061,7 +3405,7 @@ index d993f81..db2b342 100644
      let out = with_env(
          ui,
          |set| {
-@@ -266,46 +295,189 @@ fn show_row(props: &mut RowProps<'_>, ui: &mut Ui) {
+@@ -266,46 +305,221 @@ fn show_row(props: &mut RowProps<'_>, ui: &mut Ui) {
              egui::Frame::NONE
                  .inner_margin(egui::Margin { left: 24, right: 22, top: 0, bottom: 0 })
                  .show(ui, |ui| {
@@ -1157,7 +3501,13 @@ index d993f81..db2b342 100644
 +    let gap = if row.width() <= 231. { 8. } else { 10. };
 +    let value_rect = Rect::from_min_max(row.right_top() - vec2(44., 0.), row.max);
 +    let track = Rect::from_min_max(row.min + vec2(96. + gap, 0.), value_rect.left_bottom() - vec2(gap, 0.));
-+    let name = props.name.clone();
++    let name = match spec.id {
++        "grain.amount" | "vignette.amount" | "detail.sharpenAmount" => "Amount".to_owned(),
++        "detail.nrLuminance" => "Luminance".to_owned(),
++        "crop.angle" => "Angle".to_owned(),
++        _ => props.name.clone(),
++    };
++    let plain = spec.min >= 0.;
 +    let hint = crate::i18n::tr(VALUE_HINT);
 +    let modifiers = DragModifiers::new(Some(DragModifier::Shift), None);
 +    let scale = if spec.id == "wb.temp" { SliderScale::custom(kelvin_position, kelvin_value_at) } else { SliderScale::Linear };
@@ -1183,6 +3533,8 @@ index d993f81..db2b342 100644
 +        .id_salt(("ws-value", id))
 +        .side(SideLabel::new().layout(FieldLayout::Line).scrub(true))
 +        .show_at(ui, row, |ui, _| {
++            let codec = NumberCodec::new(Reader::new(), usize::from(spec.decimals)).fixed();
++            let codec = if plain { codec } else { codec.explicit_plus() };
 +            NumberField::new(name.clone(), Bind::given(Some(value)).reset(Some(spec.default)))
 +                .id(id.with("number"))
 +                .range(spec.min..=spec.max)
@@ -1191,7 +3543,11 @@ index d993f81..db2b342 100644
 +                .scrub_step(props.scrub_rate)
 +                .scrub_by_label()
 +                .pointer_modifiers(modifiers)
-+                .codec(NumberCodec::new(Reader::new(), usize::from(spec.decimals)).parse_with(move |text| super::typed_value(&spec, text)))
++                .select_on_focus()
++                .codec(codec.parse_with(move |text| {
++                    let raw = if spec.id == "crop.angle" { text.trim().trim_end_matches('°') } else { text };
++                    super::typed_value(&spec, &raw.replace('−', "-"))
++                }))
 +                .fixed_decimals(usize::from(spec.decimals))
 +                .commit_decimals(usize::from(spec.decimals))
 +                .tooltip(hint.to_owned())
@@ -1217,7 +3573,9 @@ index d993f81..db2b342 100644
 +    ui.ctx().data_mut(|d| d.insert_temp(id.with("layer"), slider.response.layer_id));
 +    let shown = edits.value().copied().unwrap_or(value);
 +    let p = ui.painter();
-+    if !typing {
++    if typing {
++        crate::darkroom::ring(ui, value_rect, &t);
++    } else {
 +        let _ = slot.take_after(ui.ctx());
 +        let muted = if enabled { t.text_dim } else { t.text_disabled };
 +        let title = super::one_line(p, &name, t.font(14.), muted, 96.);
@@ -1229,14 +3587,14 @@ index d993f81..db2b342 100644
 +        let decimals = usize::from(spec.decimals);
 +        let digits = format!("{:.*}", decimals, shown.abs());
 +        let zero = digits.chars().all(|c| c == '0' || c == '.');
-+        let sign = if zero || spec.id == "wb.temp" {
++        let sign = if zero || plain {
 +            ""
 +        } else if shown < 0. {
 +            "−"
 +        } else {
 +            "+"
 +        };
-+        let ink = if enabled && !zero { t.text } else { muted };
++        let ink = if (if plain { (shown - spec.default).abs() >= spec.step * 0.5 } else { !zero }) && enabled { t.text } else { t.text_dim };
 +        p.text(value_rect.right_center(), Align2::RIGHT_CENTER, format!("{sign}{digits}"), t.font(14.), ink);
 +    }
 +    let y = track.center().y;
@@ -1246,6 +3604,24 @@ index d993f81..db2b342 100644
 +    let palette = match spec.id {
 +        "wb.temp" | "wb.tempRel" => Some([Color32::from_rgb(59, 130, 246), center, Color32::from_rgb(245, 158, 11)]),
 +        "wb.tint" | "wb.tintRel" => Some([Color32::from_rgb(34, 197, 94), center, Color32::from_rgb(217, 70, 239)]),
++        key if key.starts_with("mixer.") => {
++            let c = match key.split('.').nth(1).unwrap_or_default() {
++                "red" => 0xef4444,
++                "orange" => 0xf97316,
++                "yellow" => 0xeab308,
++                "green" => 0x22c55e,
++                "aqua" => 0x06b6d4,
++                "blue" => 0x3b82f6,
++                "purple" => 0x8b5cf6,
++                _ => 0xd946ef,
++            };
++            let rgb = [(c >> 16) as u8, (c >> 8) as u8, c as u8];
++            let mix = |weight: u16| {
++                let [r, g, b] = rgb.map(|channel| ((u16::from(channel) * weight + 212 * (100 - weight) + 50) / 100) as u8);
++                Color32::from_rgb(r, g, b)
++            };
++            Some([mix(12), mix(56), mix(100)])
++        }
 +        _ => None,
 +    };
 +    if let Some(stops) = palette.filter(|_| enabled) {
@@ -1259,13 +3635,13 @@ index d993f81..db2b342 100644
 +        p.add(mesh);
 +    } else {
 +        p.rect_filled(bar, 1.5, t.button_border);
-+        if enabled {
-+            let fill = Rect::from_two_pos(pos2(track.center().x, bar.top()), pos2(x, bar.bottom()));
++        if enabled || plain {
++            let fill = Rect::from_two_pos(pos2(if plain { track.left() } else { track.center().x }, bar.top()), pos2(x, bar.bottom()));
 +            p.rect_filled(fill, 0., t.text.gamma_multiply(0.55));
 +        }
 +    }
 +    p.circle_filled(pos2(x, y), 6., t.chrome);
-+    p.circle_stroke(pos2(x, y), 5.5, Stroke::new(1., if enabled { t.text_dim } else { t.text_disabled }));
++    p.circle_stroke(pos2(x, y), 5.5, Stroke::new(1., t.text_dim));
 +    if focused(slider.response.id) {
 +        p.rect_stroke(slider.response.rect, 8., Stroke::new(2., t.accent), StrokeKind::Inside);
 +    }
@@ -1277,10 +3653,10 @@ index d993f81..db2b342 100644
  /// discarded pass and its retry, which share a frame, both carry the live flag.
 diff --git a/crates/ui-egui/src/work_system.rs b/crates/ui-egui/src/work_system.rs
 new file mode 100644
-index 0000000..c21e903
+index 0000000..190321f
 --- /dev/null
 +++ b/crates/ui-egui/src/work_system.rs
-@@ -0,0 +1,794 @@
+@@ -0,0 +1,854 @@
 +//! The Work System file surface. Its per-document state lives only in this
 +//! web instance. Native panels, render jobs, commands and their dialogs remain
 +//! owned by LightCraft. The host owns selection grants and guarded file writes.
@@ -1312,6 +3688,8 @@ index 0000000..c21e903
 +    inspector: bool,
 +    last_panel: Option<RightPanel>,
 +    last_presets: bool,
++    comparing: Option<bool>,
++    options_owner: Option<PhotoId>,
 +}
 +
 +impl LightcraftApp {
@@ -1381,6 +3759,7 @@ index 0000000..c21e903
 +            if ws.protected || app.ui.dialog.is_some() {
 +                return Err("Close the current dialog or open an editable file.".into());
 +            }
++            ws.options_owner = app.session.active();
 +            ws.menu = Some(match params["group"].as_str() {
 +                Some("sort") => vec!["View".into(), "Sort".into()],
 +                Some("albums") => vec!["Photo".into(), "Add to Album".into()],
@@ -1536,7 +3915,7 @@ index 0000000..c21e903
 +                    .widget("ws:preset")
 +                    .show_at(ui, start)
 +                    .on_hover_text(if multiple { "Choose the preset to edit" } else { name });
-+                if button.hovered() {
++                if button.hovered() || egui::Popup::menu(&button.response).is_open() {
 +                    ui.painter().rect_filled(start, 8., t.hover);
 +                }
 +                if multiple {
@@ -1546,17 +3925,16 @@ index 0000000..c21e903
 +                label(ui, face, text, t.semibold(14.), t.text);
 +                button.face_under_ring();
 +                if multiple {
-+                    egui::Popup::menu(&button.response).show(|ui| {
-+                        egui::ScrollArea::vertical().max_height(320.).show(ui, |ui| {
-+                            for (i, item) in ws.presets.iter().enumerate() {
-+                                if ui.selectable_label(current == Some(i), item.as_str()).clicked() {
-+                                    if current != Some(i) {
-+                                        ws.request = Some(json!({"generation":ws.generation,"preset":i}).to_string());
-+                                    }
-+                                    ui.close();
-+                                }
++                    crate::darkroom::popup(&button.response, false, |ui| {
++                        let (_, row) = ui.allocate_space(vec2(ui.available_width(), 24.));
++                        crate::darkroom::text(ui, row.shrink2(vec2(6., 0.)), &format!("Presets in {}", ws.name), t.font(12.), t.text_dim);
++                        for (i, item) in ws.presets.iter().enumerate() {
++                            if crate::darkroom::choice(ui, &format!("ws:preset:{}:{i}", ws.generation), item, current == Some(i), None).clicked()
++                                && current != Some(i)
++                            {
++                                ws.request = Some(json!({"generation":ws.generation,"preset":i}).to_string());
 +                            }
-+                        });
++                        }
 +                    });
 +                } else if button.clicked() {
 +                    ws.request = Some(json!({"generation":ws.generation,"preset":ws.index}).to_string());
@@ -1813,6 +4191,52 @@ index 0000000..c21e903
 +            egui::ScrollArea::vertical().id_salt(("photo-commands", path.as_slice())).max_height((bounds.y - 120.0).clamp(60.0, 540.0)).show(
 +                ui,
 +                |ui| {
++                    // The native inspector has more controls than the compact
++                    // layouts. Keep them in the existing Photos > Photo tools
++                    // navigation and bind every action to the current photo.
++                    if let Some(owner) = ws.options_owner.filter(|id| app.session.active() == Some(*id)) {
++                        let options: &[&str] = match app.ui.right {
++                            RightPanel::Crop => &["Crop options"],
++                            RightPanel::Remove => &["Healing options"],
++                            RightPanel::Edit => &["Vignette options", "Curve options", "Color mixer options"],
++                            _ => &[],
++                        };
++                        if path.is_empty() {
++                            for &name in options {
++                                if ui.add(Button::new(format!("{name}   ›")).frame(false).min_size(vec2(ui.available_width(), 28.))).clicked() {
++                                    next = Some(name.to_owned());
++                                }
++                            }
++                            if !options.is_empty() {
++                                ui.separator();
++                            }
++                        } else if path.len() == 1 && options.contains(&path[0].as_str()) {
++                            ui.push_id(("photo-options", owner), |ui| match path[0].as_str() {
++                                "Crop options" => panels::right::crop_options(app, ui, owner),
++                                "Healing options" => panels::right::healing_options(app, ui, owner),
++                                "Vignette options" => panels::edit::effects_options(app, ui, owner),
++                                "Curve options" => panels::edit::curve_options(app, ui, owner),
++                                "Color mixer options" => {
++                                    for (name, tab, adjust, group) in [
++                                        ("HSL", "mixer", "hsl", "hue"),
++                                        ("All", "mixer", "hsl", "all"),
++                                        ("Color", "mixer", "color", "hue"),
++                                        ("Point color", "point", "hsl", "hue"),
++                                    ] {
++                                        let active = app.ui.mixer_tab == tab
++                                            && (tab == "point"
++                                                || (app.ui.mixer_adjust == adjust
++                                                    && (adjust == "color" || (app.ui.mixer_group == "all") == (group == "all"))));
++                                        if ui.selectable_label(active, name).clicked() {
++                                            pick = Some(("view.colorMixer".to_owned(), json!({"tab":tab,"adjust":adjust,"group":group})));
++                                        }
++                                    }
++                                }
++                                _ => {}
++                            });
++                            return;
++                        }
++                    }
 +                    let mut separator = false;
 +                    let mut empty = true;
 +                    for node in rows {
@@ -1868,7 +4292,8 @@ index 0000000..c21e903
 +        if id.starts_with("panel.") && id != "panel.presets" {
 +            app.ui.presets = false;
 +        }
-+        if let Err(e) = menubar::run_item(app, &id, params) {
++        let result = if id == "view.colorMixer" { app.run(&id, params).map(|_| ()) } else { menubar::run_item(app, &id, params).map(|_| ()) };
++        if let Err(e) = result {
 +            app.toast_error(ui.ctx(), e);
 +        }
 +    } else if !open || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -2073,5 +4498,16 @@ index 0000000..c21e903
 +        app.toast_error(ui.ctx(), e);
 +    }
 +    commands(app, &mut ws, ui);
++    // Report the engine state, including keyboard changes. Never displace
++    // a pending photo or preset request with a display-only notification.
++    let comparing = app.ui.view == ViewMode::Detail && app.ui.before_after == crate::state::BeforeAfter::SideBySide;
++    if ws.comparing != Some(comparing) {
++        if ws.request.is_none() {
++            ws.comparing = Some(comparing);
++            ws.request = Some(json!({"generation":ws.generation,"comparing":comparing}).to_string());
++        } else {
++            ui.ctx().request_repaint();
++        }
++    }
 +    app.work_system = Some(ws);
 +}

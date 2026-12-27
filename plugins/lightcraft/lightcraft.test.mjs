@@ -379,6 +379,11 @@ test("the header and Photos submenu call the native editor, without opening file
       ["squareSplitHorizontal", true],
     ],
   );
+  // A lone key is an engine binding but invalid in the host hint schema.
+  assert.deepEqual(
+    buttons.map((button) => button.shortcut),
+    ["⌘Z", "⇧⌘Z", undefined],
+  );
   const photos = actions.filter((action) => action.menu === "Photos");
   assert.equal(photos[0].menuIcon, "images");
   assert.deepEqual(
@@ -445,7 +450,9 @@ test("a sample preview only describes explicit adjustments on the first preset",
 });
 
 test("old and protected host-menu callbacks cannot reach a new engine document", async () => {
-  const { libraryTools, resetView, setProtected } = await import("./tools.ts");
+  const { libraryTools, resetView, setProtected, setComparison } = await import(
+    "./tools.ts"
+  );
   const { fileActions } = await import("../craft-kit/menu.ts");
   const baseline = {
     window: globalThis.window,
@@ -471,17 +478,33 @@ test("old and protected host-menu callbacks cannot reach a new engine document",
     const first = fileActions();
     const toolbar = first.filter((a) => a.placement === "toolbar");
     assert.equal(toolbar.length, 3);
+    const compared = () =>
+      fileActions().filter((entry) => entry.id === "lc-compare");
+    setComparison(true);
+    setComparison(true);
+    assert.deepEqual(
+      compared().map((row) => row.checked),
+      [true],
+    );
+    setComparison(false);
+    assert.deepEqual(
+      compared().map((row) => row.checked),
+      [false],
+    );
+    assert.deepEqual(calls, []);
     assert.deepEqual(
       first.filter((a) => a.menu === "Export image").map((a) => a.id),
       ["export-jpg", "export-png", "export-tif", "export-webp"],
     );
     await toolbar[0].run();
     setProtected(true);
+    setComparison(true);
     assert.deepEqual(fileActions(), []);
     await toolbar[1].run();
     resetView();
     libraryTools(page, true, assert.fail);
     setProtected(false);
+    assert.equal(Boolean(compared()[0].checked), false);
     await toolbar[1].run();
     assert.deepEqual(calls, ["edit.undo"]);
   } finally {

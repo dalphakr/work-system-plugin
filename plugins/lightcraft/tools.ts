@@ -19,6 +19,13 @@ let current: Menu | undefined;
 let unregister: (() => void) | undefined;
 let protectedView = true;
 
+export function setComparison(active: boolean) {
+  const compare = current?.edit.find((action) => action.id === "lc-compare");
+  if (!compare || Boolean(compare.checked) === active) return;
+  compare.checked = active;
+  updateMenu();
+}
+
 function closeInputs() {
   for (const box of document.querySelectorAll<HTMLDialogElement>(
     ".lightcraft-photos[open]",
@@ -88,6 +95,7 @@ export function editorActions(page: CraftPage): FileAction[] {
       id: "lc-undo",
       label: "Undo",
       icon: "undo",
+      shortcut: "⌘Z",
       placement: "toolbar",
       run: () => page.execute("edit.undo"),
     },
@@ -95,6 +103,7 @@ export function editorActions(page: CraftPage): FileAction[] {
       id: "lc-redo",
       label: "Redo",
       icon: "redo",
+      shortcut: "⇧⌘Z",
       placement: "toolbar",
       run: () => page.execute("edit.redo"),
     },
