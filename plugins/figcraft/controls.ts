@@ -107,6 +107,7 @@ export function attachTools(
   let compact = window.innerWidth <= 720;
   let selected = 0;
   let tool: string | undefined;
+  let bindings: Record<string, string> = {};
   const available = () => !disposed && current();
   let modal: HTMLDialogElement | undefined;
   let writable = false;
@@ -378,6 +379,7 @@ export function attachTools(
       compact,
       invoke,
       tool,
+      bindings,
     );
     if (writable && host && assets) {
       actions.splice(
@@ -430,8 +432,14 @@ export function attachTools(
     }
     unregister = setFileActions("figcraft", actions);
   }
-  function updateTool(next: string | undefined) {
-    if (!available() || !next || next === tool) return;
+  function updateTool(
+    next: string | undefined,
+    hints?: Record<string, string>,
+  ) {
+    if (!available() || !next) return;
+    const changed = hints && JSON.stringify(hints) !== JSON.stringify(bindings);
+    if (!changed && next === tool) return;
+    if (hints) bindings = hints;
     tool = next;
     if (!board && !compact && writable) render();
   }
@@ -496,9 +504,13 @@ export function attachTools(
       selection(doc);
       if (board || compact || !writable || !available()) return;
       const state = z
-        .object({ status: z.object({ tool: z.string() }) })
+        .object({
+          status: z.object({ tool: z.string() }),
+          workspaceShortcuts: z.record(z.string(), z.string()).optional(),
+        })
         .safeParse(await page.uiInspect({}));
-      if (state.success) updateTool(state.data.status.tool);
+      if (state.success)
+        updateTool(state.data.status.tool, state.data.workspaceShortcuts);
     } catch {
       // A tab switch can retire the document during either query.
     }

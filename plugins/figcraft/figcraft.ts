@@ -41,6 +41,7 @@ const branches = z.array(z.object({ index: id.nullish() }));
 const state = z.object({
   pendingOpens: id,
   status: z.object({ undo: id.optional(), tool: z.string().optional() }),
+  workspaceShortcuts: z.record(z.string(), z.string()).optional(),
   lastError: z.string().nullish(),
   tool: z.object({ busy: z.boolean() }),
   comments: z.object({ draft: z.unknown(), editing: z.unknown() }),
@@ -579,7 +580,7 @@ export const figcraft: CraftAdapter = {
     // has the complete depth, including repeated actions with the same label.
     const current = session(page);
     if (current.source?.id === doc.id)
-      current.tools?.updateTool(ui.status.tool);
+      current.tools?.updateTool(ui.status.tool, ui.workspaceShortcuts);
     const undo = ui.status.undo ?? doc.history.undo.length;
     return {
       token: JSON.stringify([doc.id, undo, doc.history]),

@@ -622,7 +622,9 @@ test("the workspace keeps one design command surface and preserves board-specifi
   const centered = wide.filter((a) => a.placement === "center");
   assert.equal(centered.length, 16);
   assert.deepEqual(
-    [...new Set(centered.map((a) => a.icon))],
+    centered
+      .filter((a) => a.menuIcon || !a.menu)
+      .map((a) => a.menuIcon ?? a.icon),
     ["cursor", "frame", "rectangleHorizontal", "path", "type"],
   );
   assert.deepEqual(
@@ -684,6 +686,66 @@ test("the workspace keeps one design command surface and preserves board-specifi
   calls.length = 0;
   for (const action of readOnly) await action.run();
   assert.ok(calls.every(([, needsEdit]) => !needsEdit));
+});
+
+test("the shape menu uses the real six tools, registered glyphs and only current shortcut hints", async () => {
+  const { editorActions } = await import("./actions.ts");
+  const { describeFileAction } = await import("../craft-kit/menu.ts");
+  const invoked = [];
+  const commands = editorActions(
+    false,
+    true,
+    false,
+    async (id) => invoked.push(id),
+    "arrow",
+    {
+      rectangle: "R",
+      line: "L",
+      arrow: "⇧L",
+      ellipse: "O",
+      polygon: "invalid",
+    },
+  );
+  const shape = commands.filter((row) => row.menu === "Rectangle");
+  assert.deepEqual(
+    shape.map((row) => row.id),
+    ["rectangle", "line", "arrow", "ellipse", "polygon", "star"],
+  );
+  const items = shape.map((row) => describeFileAction(row));
+  assert.deepEqual(
+    items.map((row) => row.icon),
+    [
+      "rectangleHorizontal",
+      "slash",
+      "moveUpRight",
+      "circle",
+      "triangle",
+      "star",
+    ],
+  );
+  assert.equal(items[0].menuIcon, "rectangleHorizontal");
+  assert.deepEqual(
+    items.filter((row) => row.checked).map((row) => row.id),
+    ["arrow"],
+  );
+  assert.deepEqual(
+    items.map((row) => row.shortcut),
+    ["R", "L", "⇧L", "O", undefined, undefined],
+  );
+  assert.equal(items[4].shortcut, undefined);
+  assert.equal(items[5].shortcut, undefined);
+  for (const row of shape) await row.run();
+  assert.deepEqual(
+    invoked,
+    shape.map((row) => row.id),
+  );
+  for (const row of shape) {
+    const legacy = describeFileAction(row, true);
+    assert.ok(["pen", "rectangle"].includes(legacy.icon));
+    assert.equal(legacy.placement, "toolbar");
+    for (const key of ["shortcut", "menuIcon", "checked", "run"])
+      assert.equal(key in legacy, false);
+  }
 });
 
 test("stale, revoked and disposed header commands cannot dispatch to a new document", async (t) => {

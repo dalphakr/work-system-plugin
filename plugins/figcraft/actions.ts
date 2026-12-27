@@ -6,36 +6,36 @@ const designTools = [
   [
     "Move",
     [
-      ["move", "Move"],
-      ["hand", "Hand"],
-      ["scale", "Scale"],
+      ["move", "Move", "cursor"],
+      ["hand", "Hand", "move"],
+      ["scale", "Scale", "scaling"],
     ],
   ],
   [
     "Frame",
     [
-      ["frame", "Frame"],
-      ["section", "Section"],
-      ["slice", "Slice"],
+      ["frame", "Frame", "frame"],
+      ["section", "Section", "squareDashed"],
+      ["slice", "Slice", "scissors"],
     ],
   ],
   [
     "Rectangle",
     [
-      ["rectangle", "Rectangle"],
-      ["line", "Line"],
-      ["arrow", "Arrow"],
-      ["ellipse", "Ellipse"],
-      ["polygon", "Polygon"],
-      ["star", "Star"],
+      ["rectangle", "Rectangle", "rectangleHorizontal"],
+      ["line", "Line", "slash"],
+      ["arrow", "Arrow", "moveUpRight"],
+      ["ellipse", "Ellipse", "circle"],
+      ["polygon", "Polygon", "triangle"],
+      ["star", "Star", "star"],
     ],
   ],
   [
     "Pen",
     [
-      ["pen", "Pen"],
-      ["pencil", "Pencil"],
-      ["shapeBuilder", "Shape builder"],
+      ["pen", "Pen", "path"],
+      ["pencil", "Pencil", "pencil"],
+      ["shapeBuilder", "Shape builder", "squaresUnite"],
     ],
   ],
 ] as const;
@@ -46,6 +46,7 @@ export function editorActions(
   compact: boolean,
   run: (action: string, needsEdit: boolean) => Promise<void>,
   tool?: string,
+  bindings: Readonly<Record<string, string>> = {},
 ) {
   const actions: FileAction[] = [];
   function add(
@@ -53,7 +54,13 @@ export function editorActions(
     label: string,
     options: Pick<
       FileAction,
-      "icon" | "menu" | "placement" | "presentation" | "menuIcon" | "checked"
+      | "icon"
+      | "menu"
+      | "placement"
+      | "presentation"
+      | "menuIcon"
+      | "checked"
+      | "shortcut"
     > = {},
     needsEdit = false,
   ) {
@@ -66,10 +73,16 @@ export function editorActions(
     });
   }
 
+  function hint(id: string) {
+    const value = bindings[id];
+    return value && /^(?:[A-Z]|[⌘⌥⇧⌃]{1,4}[A-Z0-9])$/.test(value)
+      ? value
+      : undefined;
+  }
   if (!board) {
     if (!compact) {
       for (const [menu, items] of designTools) {
-        for (const [id, label] of items) {
+        for (const [id, label, icon] of items) {
           add(
             id,
             label,
@@ -78,14 +91,9 @@ export function editorActions(
               checked: tool === id,
               menu,
               presentation: "icon",
-              icon: (
-                {
-                  Move: "cursor",
-                  Frame: "frame",
-                  Rectangle: "rectangleHorizontal",
-                  Pen: "path",
-                } as const
-              )[menu],
+              icon,
+              ...(id === items[0][0] ? { menuIcon: icon } : {}),
+              shortcut: hint(id),
             },
             true,
           );
@@ -97,6 +105,7 @@ export function editorActions(
         {
           placement: "center",
           checked: tool === "text",
+          shortcut: hint("text"),
           icon: "type",
           presentation: "icon",
         },

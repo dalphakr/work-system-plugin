@@ -297,8 +297,23 @@ index 398e97b..8e80046 100644
                  "panel.assets" => {
                      self.ui.left_tab = LeftTab::Assets;
                      self.ui.open_left_panel();
+diff --git a/crates/ui-egui/src/app/control.rs b/crates/ui-egui/src/app/control.rs
+index 5ba6827..4d7d03d 100644
+--- a/crates/ui-egui/src/app/control.rs
++++ b/crates/ui-egui/src/app/control.rs
+@@ -105,6 +105,10 @@ impl FigApp {
+             "lastError": self.ui.last_error,
+             "importReport": self.ui.import_report.as_ref().map(import_report::Report::inspect),
+         });
++        #[cfg(target_arch = "wasm32")]
++        {
++            state["workspaceShortcuts"] = crate::toolbar::workspace::shortcuts();
++        }
+         state["previewWindow"] = json!(self.ui.preview.as_ref().map(|p| p.window));
+         state["presentWindow"] = json!(self.ui.present_window.as_ref().map(|w| w.pres.inspect()));
+         state["homeSearch"] = json!(self.ui.home_view.file_query);
 diff --git a/crates/ui-egui/src/canvas.rs b/crates/ui-egui/src/canvas.rs
-index fc78d7b..0b0b89c 100644
+index fc78d7b..a1e9162 100644
 --- a/crates/ui-egui/src/canvas.rs
 +++ b/crates/ui-egui/src/canvas.rs
 @@ -601,6 +601,16 @@ pub fn show(app: &mut FigApp, ui: &mut Ui, worker: &mut Worker) {
@@ -340,6 +355,15 @@ index fc78d7b..0b0b89c 100644
      let dots = crate::board_bar::dots(app, bg, &t);
      // Motion previews the page at the playhead for the renderer alone: what the canvas hit-tests,
      // edits and records in undo is the real document.
+@@ -772,7 +790,7 @@ pub fn show(app: &mut FigApp, ui: &mut Ui, worker: &mut Worker) {
+     crate::board_facilitate::show(app, &ctx, rect);
+     crate::widget_bar::show(app, &ctx);
+     crate::variant_add::show(app, &ctx);
+-    crate::frame_add::show(app, &ctx);
++    crate::frame_add::show(app, &ctx, &painter);
+     crate::selection_spacing::draw(app, &painter);
+     crate::comments::draw(app, &painter);
+     crate::live_text::draw(app, &painter);
 diff --git a/crates/ui-egui/src/canvas/board_facilitate.rs b/crates/ui-egui/src/canvas/board_facilitate.rs
 index cddf013..993d62a 100644
 --- a/crates/ui-egui/src/canvas/board_facilitate.rs
@@ -431,6 +455,106 @@ index cddf013..993d62a 100644
  }
  
  fn vote_part(app: &mut FigApp, ui: &mut Ui, vote: VoteView, editable: bool, t: &Tokens) {
+diff --git a/crates/ui-egui/src/canvas/frame_add.rs b/crates/ui-egui/src/canvas/frame_add.rs
+index 2c9505b..ba47925 100644
+--- a/crates/ui-egui/src/canvas/frame_add.rs
++++ b/crates/ui-egui/src/canvas/frame_add.rs
+@@ -9,7 +9,10 @@ use serde_json::json;
+ 
+ use crate::FigApp;
+ use crate::a11y;
++#[cfg(not(target_arch = "wasm32"))]
+ use crate::board_connect::{RADIUS, paint_plus};
++#[cfg(target_arch = "wasm32")]
++const RADIUS: f32 = 12.0;
+ use crate::i18n::tr;
+ use crate::theme::Tokens;
+ 
+@@ -50,10 +53,35 @@ fn frame_at(app: &FigApp, at: Pos2) -> Option<NodeId> {
+ fn place(app: &FigApp, id: NodeId) -> Option<(Rect, Pos2)> {
+     let b = app.session.doc().ok()?.world_bounds(id)?;
+     let r = Rect::from_two_pos(app.to_screen(b.x0, b.y0), app.to_screen(b.x1, b.y1));
+-    Some((r, pos2(r.max.x + REACH, r.center().y)))
++    let x = r.right() + REACH;
++    #[cfg(target_arch = "wasm32")]
++    let x = x.min(app.canvas.rect.right() - RADIUS - 1.0).max(r.right() + RADIUS);
++    Some((r, pos2(x, r.center().y)))
+ }
+ 
+-pub fn show(app: &mut FigApp, ctx: &egui::Context) {
++#[cfg(target_arch = "wasm32")]
++fn workspace_button(ui: &mut egui::Ui, rect: Rect, response: &egui::Response, label: &str, t: &Tokens, canvas: Rect) {
++    let radius = egui::CornerRadius::same(12);
++    let shadow = egui::epaint::Shadow { offset: [0, 1], blur: 3, spread: 0, color: t.text.gamma_multiply(0.10) };
++    ui.painter().add(shadow.as_shape(rect, radius));
++    ui.painter().circle_filled(rect.center(), RADIUS, t.panel);
++    ui.painter().circle_stroke(rect.center(), RADIUS, egui::Stroke::new(1.0, t.border));
++    crate::icons::paint(ui.painter(), Rect::from_center_size(rect.center(), vec2(16.0, 16.0)), crate::icons::Icon::Plus, t.text);
++    a11y::ring_around(ui, rect, response);
++    if !response.hovered() && !response.has_focus() {
++        return;
++    }
++    let painter = ui.ctx().layer_painter(egui::LayerId::new(Order::Tooltip, response.id.with("hint"))).with_clip_rect(canvas);
++    let text = painter.layout(label.into(), crate::theme::regular(12.0), t.panel, (canvas.width() - 24.0).max(1.0));
++    let size = vec2(text.size().x + 24.0, text.size().y.max(16.0) + 12.0);
++    let left = (rect.right() - size.x).max(canvas.left());
++    let top = if rect.bottom() + 6.0 + size.y <= canvas.bottom() { rect.bottom() + 6.0 } else { rect.top() - 6.0 - size.y };
++    let tip = Rect::from_min_size(pos2(left, top.max(canvas.top())), size);
++    painter.rect_filled(tip, egui::CornerRadius::same(8), t.text);
++    painter.galley(tip.center() - text.size() / 2.0, text, t.panel);
++}
++
++pub fn show(app: &mut FigApp, ctx: &egui::Context, _painter: &egui::Painter) {
+     // Dev Mode edits nothing.
+     let idle = !app.session.tool.busy()
+         && !app.session.tool.dev_mode
+@@ -61,6 +89,14 @@ pub fn show(app: &mut FigApp, ctx: &egui::Context) {
+         && app.session.active_read_only().is_none()
+         && !app.session.doc().is_ok_and(figcraft_engine::board::is_board)
+         && app.session.ds().is_ok_and(|ds| ds.text_edit.is_none());
++    #[cfg(target_arch = "wasm32")]
++    let idle = idle
++        && app.ui.mobile_panel.is_none()
++        && app.ui.picker.is_none()
++        && !egui::Popup::is_any_open(ctx)
++        && app.ui.view_only.is_none()
++        && app.ui.pending_opens.is_empty()
++        && app.session.docs.get(figcraft_engine::branches::file_tab(&app.session)).is_some_and(|ds| crate::toolbar::workspace::writable(ctx, ds.uid));
+     let pointer = ctx.input(|i| i.pointer.hover_pos()).filter(|p| idle && app.canvas.rect.contains(*p));
+     // Ids are per document: the frame is remembered with its document and page.
+     let Ok(here) = app.session.ds().map(|ds| (ds.uid, ds.page)) else { return };
+@@ -89,14 +125,29 @@ pub fn show(app: &mut FigApp, ctx: &egui::Context) {
+     let empty = ctx.input(|i| i.modifiers.alt);
+     let label = if empty { tr("Add an empty frame beside") } else { tr("Add a copy beside") };
+     let t = Tokens::get(ctx);
++    #[cfg(not(target_arch = "wasm32"))]
+     let accent = crate::theme::canvas_accent(ctx);
++    #[cfg(target_arch = "wasm32")]
++    if app.session.prefs.highlight_on_hover
++        && let Ok(ds) = app.session.ds()
++        && ds.hover != Some(id)
++        && !ds.selection.contains(&id)
++    {
++        super::outline::draw_outline(app, _painter, &ds.doc, id, egui::Stroke::new(1.0, t.accent_strong));
++    }
+     let clicked = Area::new(Id::unique(("frame_add", "plus")))
++        .default_size(vec2(RADIUS * 2.0, RADIUS * 2.0))
+         .fixed_pos(c - vec2(RADIUS, RADIUS))
+         .order(Order::Middle)
+         .show(ctx, |ui| {
+             let (rect, resp) = ui.allocate_exact_size(vec2(2.0, 2.0) * RADIUS, Sense::click());
+-            paint_plus(ui.painter(), rect.center(), resp.hovered(), &t, accent);
+-            let resp = resp.on_hover_text(label);
++            #[cfg(target_arch = "wasm32")]
++            workspace_button(ui, rect, &resp, label, &t, app.canvas.rect);
++            #[cfg(not(target_arch = "wasm32"))]
++            let resp = {
++                paint_plus(ui.painter(), rect.center(), resp.hovered(), &t, accent);
++                resp.on_hover_text(label)
++            };
+             a11y::button(&resp, label);
+             resp.clicked()
+         })
 diff --git a/crates/ui-egui/src/canvas/frame_labels.rs b/crates/ui-egui/src/canvas/frame_labels.rs
 index 9e85e10..b1a92bb 100644
 --- a/crates/ui-egui/src/canvas/frame_labels.rs
@@ -483,10 +607,20 @@ index 70c921b..0d78839 100644
          if refused || crate::menus::dev_mode_refuses(app, "file.import") {
              refused = true;
 diff --git a/crates/ui-egui/src/canvas/overlays.rs b/crates/ui-egui/src/canvas/overlays.rs
-index 1bb29e6..7ca0c4f 100644
+index 1bb29e6..63e970e 100644
 --- a/crates/ui-egui/src/canvas/overlays.rs
 +++ b/crates/ui-egui/src/canvas/overlays.rs
-@@ -479,6 +479,17 @@ fn shown_geometry(
+@@ -55,7 +55,8 @@ pub(super) fn overlays(app: &FigApp, painter: &egui::Painter, t: &Tokens) -> Vec
+         && app.session.prefs.highlight_on_hover
+         && app.session.tool.overlay.measure_box.is_none()
+     {
+-        draw_outline(app, painter, &doc, h, stroke(outline_colour(&doc, h, accent(painter)), 1.5));
++        let frame = cfg!(target_arch = "wasm32") && doc.node(h).is_some_and(|n| matches!(n.kind, NodeKind::Frame) && n.parent == Some(page));
++        draw_outline(app, painter, &doc, h, if frame { stroke(t.accent_strong, 1.0) } else { stroke(outline_colour(&doc, h, accent(painter)), 1.5) });
+     }
+     pick_outline(app, painter, &doc);
+     match_outlines(app, painter, &doc, page, &sel);
+@@ -479,6 +480,17 @@ fn shown_geometry(
  /// on an axis names that mode there instead of the number ("Fill × 48"). Text outside auto layout
  /// keeps its numbers.
  fn dimensions_label(doc: &Document, sel: &[NodeId], w: f64, h: f64) -> String {
@@ -504,7 +638,7 @@ index 1bb29e6..7ca0c4f 100644
      // A child in its parent's flow hugs or fills; an auto layout frame hugs its contents wherever it is. An absolute
      // child, or a layer moved out of the flow with its Fill kept, has no Fill there.
      let sizing = match sel {
-@@ -738,13 +749,26 @@ fn transform_box(
+@@ -738,13 +750,35 @@ fn transform_box(
          quad(painter, q, stroke(col, 1.0));
      }
      for c in q.iter().take(handles) {
@@ -519,6 +653,15 @@ index 1bb29e6..7ca0c4f 100644
 +        painter.rect_stroke(r, corners, stroke(col, 1.0), StrokeKind::Inside);
      }
      if let Some(label) = label.filter(|_| app.session.prefs.show_dimensions) {
++        #[cfg(target_arch = "wasm32")]
++        if app
++            .session
++            .ds()
++            .is_ok_and(|ds| matches!(ds.selection.as_slice(), [id] if ds.doc.node(*id).is_some_and(|n| matches!(n.kind,NodeKind::Frame))))
++            && !app.session.tool.busy()
++        {
++            return None;
++        }
          let bottom = q.iter().map(|p| p.y).fold(f32::MIN, f32::max);
          let cx = q.iter().map(|p| p.x).sum::<f32>() / 4.0;
 +        #[cfg(target_arch = "wasm32")]
@@ -647,10 +790,10 @@ index 1dbf8fb..0e5f82e 100644
      // Physical pixels per grid unit: whole steps from 16 px up (quarter steps on fractional
 diff --git a/crates/ui-egui/src/icons/workspace.rs b/crates/ui-egui/src/icons/workspace.rs
 new file mode 100644
-index 0000000..5f80b84
+index 0000000..54ed328
 --- /dev/null
 +++ b/crates/ui-egui/src/icons/workspace.rs
-@@ -0,0 +1,613 @@
+@@ -0,0 +1,635 @@
 +//! Licensed Lucide paths from the approved editor reference. See licenses/Lucide.txt.
 +//! Render as egui geometry, independent of the artwork, display scale and theme.
 +use super::{Color32, Icon, Painter, Rect};
@@ -1170,6 +1313,25 @@ index 0000000..5f80b84
 +            static PATHS: OnceLock<Vec<BezPath>> = OnceLock::new();
 +            (&PATHS, &["M8 21s-4-3-4-9 4-9 4-9", "M16 3s4 3 4 9-4 9-4 9", "M15 9L9 15", "M9 9L15 15"])
 +        }
++        "Pipette" => {
++            static PATHS: OnceLock<Vec<BezPath>> = OnceLock::new();
++            (
++                &PATHS,
++                &[
++                    "m12 9-8.414 8.414A2 2 0 0 0 3 18.828v1.344a2 2 0 0 1-.586 1.414A2 2 0 0 1 3.828 21h1.344a2 2 0 0 0 1.414-.586L15 12",
++                    "m18 9 .4.4a1 1 0 1 1-3 3l-3.8-3.8a1 1 0 1 1 3-3l.4.4 3.4-3.4a1 1 0 1 1 3 3z",
++                    "m2 22 .414-.414",
++                ],
++            )
++        }
++        "X" => {
++            static PATHS: OnceLock<Vec<BezPath>> = OnceLock::new();
++            (&PATHS, &["M18 6 6 18", "m6 6 12 12"])
++        }
++        "Triangle" => {
++            static PATHS: OnceLock<Vec<BezPath>> = OnceLock::new();
++            (&PATHS, &["M13.73 4a2 2 0 0 0-3.46 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"])
++        }
 +        _ => return,
 +    };
 +    for path in cache.get_or_init(|| source.iter().filter_map(|d| BezPath::from_svg(d).ok()).collect()) {
@@ -1259,6 +1421,9 @@ index 0000000..5f80b84
 +        Icon::AlignBottom => "AlignEndHorizontal",
 +        Icon::AlignVCenter => "AlignCenterHorizontal",
 +        Icon::Preview => "Play",
++        Icon::Eyedropper => "Pipette",
++        Icon::Close => "X",
++        Icon::Polygon => "Triangle",
 +        _ => return false,
 +    };
 +    glyph(painter, rect, color, label);
@@ -3232,7 +3397,7 @@ index cc16ac6..80d7fa2 100644
      if let Some(fill) = fill {
          ui.painter().rect_filled(r, CornerRadius::ZERO, fill);
 diff --git a/crates/ui-egui/src/panels/right/paints.rs b/crates/ui-egui/src/panels/right/paints.rs
-index 235bd72..f7fadd3 100644
+index 235bd72..8a46fb1 100644
 --- a/crates/ui-egui/src/panels/right/paints.rs
 +++ b/crates/ui-egui/src/panels/right/paints.rs
 @@ -16,26 +16,28 @@ use crate::property_rows::PropertyKind;
@@ -3352,7 +3517,7 @@ index 235bd72..f7fadd3 100644
  ) -> Rect {
      let t = Tokens::get(ui.ctx());
      let ids = ids.to_vec();
-@@ -850,7 +870,11 @@ fn paint_row(
+@@ -850,7 +870,12 @@ fn paint_row(
      };
      let resp = row_target(ui, 32.0, highlight, |ui| {
          // A fill row has a third button (hide from exports), 28 more with its gap.
@@ -3362,10 +3527,29 @@ index 235bd72..f7fadd3 100644
 +        } else {
 +            ui.available_width() - 60.0 - if fills { 28.0 } else { 0.0 } - if animated { 32.0 } else { 0.0 }
 +        };
++        let field_rect = Rect::from_min_size(ui.cursor().min, vec2(w, FIELD_H));
          let (sresp, e) = widgets::paint_field(ui, Id::unique(("swatch", fills, i)), Id::unique(("pop", fills, i)), &display, w, |child, text_r| {
              let r = child.max_rect();
              // The variable bound to this paint's colour (its key on the layers: `fill` or `fills/<i>/color`).
-@@ -942,19 +966,38 @@ fn paint_row(
+@@ -925,7 +950,16 @@ fn paint_row(
+         crate::home::focus_ring(ui, &t, sresp.rect, &sresp, 4);
+         // A tracked colour is edited by its keyframe diamond, so the swatch leaves the picker closed.
+         if !tracked {
+-            app.picker_control(crate::colorpicker::PickerTarget::Paint { fills, index: i, ids: ids.clone() }, &sresp);
++            let target = crate::colorpicker::PickerTarget::Paint { fills, index: i, ids: ids.clone() };
++            app.picker_control(target.clone(), &sresp);
++            if cfg!(target_arch = "wasm32") && app.ui.picker.as_ref() == Some(&target) && app.ui.picker_button_id == Some(sresp.id) {
++                ui.painter().rect_stroke(
++                    field_rect.expand(1.0),
++                    CornerRadius::same(7),
++                    egui::Stroke::new(3.0, t.border_strong),
++                    egui::StrokeKind::Middle,
++                );
++            }
+         }
+         match e {
+             Some(FieldEdit::Set(v)) => {
+@@ -942,19 +976,38 @@ fn paint_row(
          }
          // The row's buttons are one group on the grid: 24 each, 4 between them. A fill's first
          // one keeps it on the canvas but out of exports: pressed while it is.
@@ -3417,7 +3601,7 @@ index 235bd72..f7fadd3 100644
          if export {
              app.run(cmd, json!({"ids": ids, "index": i, "showInExport": !p.show_in_export}));
          }
-@@ -981,6 +1024,10 @@ fn paint_row(
+@@ -981,6 +1034,10 @@ fn paint_row(
      let paste = if fills { tr("Paste fill") } else { tr("Paste stroke") };
      let can_paste = app.session.clipboard.paint.as_ref().is_some_and(|(f, _)| *f == fills);
      row_context_menu(ui, r, Id::unique(("paint_menu", fills, i))).show(|ui| {
@@ -4084,10 +4268,68 @@ index 2c98b80..c46def0 100644
          ]);
          for (label, a) in items {
 diff --git a/crates/ui-egui/src/popover.rs b/crates/ui-egui/src/popover.rs
-index eab56b3..b9ba768 100644
+index eab56b3..d9a2d7d 100644
 --- a/crates/ui-egui/src/popover.rs
 +++ b/crates/ui-egui/src/popover.rs
-@@ -219,7 +219,10 @@ impl Popover {
+@@ -89,6 +89,10 @@ pub struct Popover {
+     pub tab: Option<String>,
+     /// The `tab` was clicked on the last [`Popover::show`].
+     pub tab_clicked: bool,
++    /// State local to this picker instance. Closed pickers retain no expanded controls.
++    pub(crate) paint_details: bool,
++    #[cfg(target_arch = "wasm32")]
++    pub(crate) paint_origin: Option<figcraft_color::Color>,
+     width: f32,
+     pad: f32,
+     surface: Surface,
+@@ -120,6 +124,9 @@ impl Popover {
+             title: title.into(),
+             tab: None,
+             tab_clicked: false,
++            paint_details: false,
++            #[cfg(target_arch = "wasm32")]
++            paint_origin: None,
+             width: WIDTH,
+             pad: SLOT_PAD,
+             surface: Surface::Panel,
+@@ -179,13 +186,16 @@ impl Popover {
+         // The anchor rule needs the panel's height, which only a layout gives: the first frame
+         // lays it out invisibly and the next one places it — a jump would show.
+         let first = self.size.y <= 0.0;
++        let paint = cfg!(target_arch = "wasm32") && self.id == crate::colorpicker::window_id();
++        let inset = if paint { 12.0 } else { TITLE_LEFT };
++        let frame_gap = if paint { EDGE } else { SCREEN_GAP };
+         let pos = match self.place {
+             Place::At(p) => clamp(p, self.size, screen),
+             Place::Auto => {
+                 let p = match open {
+                     Open::At(p) => p,
+-                    Open::Anchor(a) => open_pos(a, self.size, screen),
+-                    Open::AnchorMirrored(a) => open_pos(a, self.size, screen) + vec2(self.size.x, 0.0),
++                    Open::Anchor(a) => open_pos(a, self.size, screen, frame_gap),
++                    Open::AnchorMirrored(a) => open_pos(a, self.size, screen, frame_gap) + vec2(self.size.x, 0.0),
+                 };
+                 clamp(p, self.size, screen)
+             }
+@@ -205,13 +215,14 @@ impl Popover {
+             // 1. The header: the title, then the X at the right.
+             let (header, _) = ui.allocate_exact_size(vec2(self.width, HEADER_H), Sense::hover());
+             let close_rect = Rect::from_min_size(pos2(header.max.x - CLOSE_RIGHT - CLOSE, header.center().y - CLOSE / 2.0), Vec2::splat(CLOSE));
++            let close_rect = if paint { close_rect.expand(2.0) } else { close_rect };
+             let handle = Rect::from_min_max(header.min, pos2(close_rect.min.x - 6.0, header.max.y));
+             let drag = ui.interact(handle, self.id.with("drag"), Sense::drag());
+-            let font = semibold(11.0);
++            let font = semibold(if paint { 14.0 } else { 11.0 });
+             let tab = self.tab.as_ref().map(|tab| ui.painter().layout_no_wrap(tab.clone(), font.clone(), Color32::PLACEHOLDER));
+             let tab_w = tab.as_ref().map_or(0.0, |g| g.size().x + 2.0 * TAB_PAD + TAB_GAP);
+-            let title = widgets::elide_font(ui, &self.title, (handle.width() - TITLE_LEFT - 8.0 - tab_w).max(0.0), font.clone());
+-            let title = ui.painter().text(pos2(header.min.x + TITLE_LEFT, header.center().y), Align2::LEFT_CENTER, title, font, header_text(t, dark));
++            let title = widgets::elide_font(ui, &self.title, (handle.width() - inset - 8.0 - tab_w).max(0.0), font.clone());
++            let title = ui.painter().text(pos2(header.min.x + inset, header.center().y), Align2::LEFT_CENTER, title, font, header_text(t, dark));
+             self.tab_clicked = false;
+             if let (Some(galley), Some(label)) = (tab, self.tab.as_deref()) {
+                 // Over the drag handle, so its presses are the tab's.
+@@ -219,7 +230,10 @@ impl Popover {
                      Rect::from_min_size(pos2(title.max.x + TAB_GAP, header.center().y - CLOSE / 2.0), vec2(galley.size().x + 2.0 * TAB_PAD, CLOSE));
                  let resp = ui.interact(r, self.id.with("tab"), Sense::click());
                  crate::a11y::tab(&resp, label, false);
@@ -4099,6 +4341,60 @@ index eab56b3..b9ba768 100644
                      ui.painter().rect_filled(r, CornerRadius::same(5), if dark { Color32::from_white_alpha(20) } else { t.hover });
                  }
                  let color = if resp.hovered() || dark { header_text(t, dark) } else { t.text_secondary };
+@@ -254,9 +268,10 @@ impl Popover {
+             let panel = Rect::from_min_size(header.min, vec2(self.width, frame.response.rect.max.y - header.min.y));
+             let shadow = ctx.global_style().visuals.popup_shadow;
+             let fill = if dark { t.menu } else { t.panel };
+-            let shapes = vec![
+-                egui::Shape::from(shadow.as_shape(panel, RADIUS)),
+-                RectShape::filled(panel, CornerRadius::same(RADIUS), fill).into(),
++            let radius = if paint { 10 } else { RADIUS };
++            let mut shapes = vec![
++                egui::Shape::from(shadow.as_shape(panel, radius)),
++                RectShape::filled(panel, CornerRadius::same(radius), fill).into(),
+                 // A point of the theme's border colour under the header.
+                 RectShape::filled(
+                     Rect::from_min_max(pos2(panel.min.x, header.max.y - 1.0), pos2(panel.max.x, header.max.y)),
+@@ -265,6 +280,9 @@ impl Popover {
+                 )
+                 .into(),
+             ];
++            if paint {
++                shapes.push(RectShape::stroke(panel, CornerRadius::same(radius), egui::Stroke::new(1.0, t.border), egui::StrokeKind::Outside).into());
++            }
+             ui.painter().set(bg, egui::Shape::Vec(shapes));
+             if self.rect != panel {
+                 ctx.request_repaint();
+@@ -301,15 +319,26 @@ fn close_button(ui: &mut Ui, id: Id, rect: Rect, dark: bool, t: Tokens) -> bool
+     if resp.hovered() {
+         ui.painter().rect_filled(rect, CornerRadius::same(5), if dark { Color32::from_white_alpha(20) } else { t.hover });
+     }
+-    icons::paint(ui.painter(), crate::widgets::icon_glyph_rect(rect), Icon::Close, if dark { t.menu_text } else { t.icon });
++    icons::paint(
++        ui.painter(),
++        Rect::from_center_size(rect.center(), Vec2::splat(16.0)),
++        Icon::Close,
++        if dark {
++            t.menu_text
++        } else if cfg!(target_arch = "wasm32") {
++            t.icon_secondary
++        } else {
++            t.icon
++        },
++    );
+     resp.clicked()
+ }
+ 
+ /// The opening position: the right edge on `anchor.x` (the right panel's left edge), the top on
+ /// `anchor.y` (the button's top) — lifted, when that runs its bottom past the screen's bottom, to
+ /// keep [`SCREEN_GAP`] under it.
+-fn open_pos(anchor: Pos2, size: Vec2, screen: Rect) -> Pos2 {
+-    let bottom = screen.max.y - SCREEN_GAP;
++fn open_pos(anchor: Pos2, size: Vec2, screen: Rect, gap: f32) -> Pos2 {
++    let bottom = screen.max.y - gap;
+     let y = if anchor.y + size.y > bottom { bottom - size.y } else { anchor.y };
+     pos2(anchor.x - size.x, y)
+ }
 diff --git a/crates/ui-egui/src/services.rs b/crates/ui-egui/src/services.rs
 index fac6fbd..74d6c78 100644
 --- a/crates/ui-egui/src/services.rs
@@ -4218,10 +4514,10 @@ index 771f93f..b6a4a85 100644
      if ink_bar || app.ui.tool_flyout.is_some() || !app.session.can_return_to_instance() {
 diff --git a/crates/ui-egui/src/toolbar/workspace.rs b/crates/ui-egui/src/toolbar/workspace.rs
 new file mode 100644
-index 0000000..994c105
+index 0000000..97010c4
 --- /dev/null
 +++ b/crates/ui-egui/src/toolbar/workspace.rs
-@@ -0,0 +1,373 @@
+@@ -0,0 +1,389 @@
 +//! The web port edits the one archive Work System attached. All document UI
 +//! remains local to egui. The header can ask for a named action, never a
 +//! command string, script, path or arbitrary engine parameters.
@@ -4351,7 +4647,23 @@ index 0000000..994c105
 +    Ok(())
 +}
 +
-+fn writable(ctx: &Context, uid: u64) -> bool {
++/// The header only advertises the active engine bindings. The canvas
++/// remains responsible for dispatch and for the user's keyboard preferences.
++pub(crate) fn shortcuts() -> Value {
++    let mut keys = serde_json::Map::new();
++    for group in [MOVE, FRAME, SHAPE, PEN, TEXT] {
++        for &(tool, _) in group.tools {
++            let id = tool.id();
++            if let Some(binding) = crate::shortcuts::shortcut(&format!("tool.{id}")) {
++                let hint = figcraft_engine::keymap::display(binding, figcraft_engine::keymap::Platform::Mac);
++                keys.insert(id.to_owned(), Value::String(hint));
++            }
++        }
++    }
++    Value::Object(keys)
++}
++
++pub(crate) fn writable(ctx: &Context, uid: u64) -> bool {
 +    ctx.data(|d| d.get_temp::<(u64, bool, bool)>(Id::unique("ws_header"))).is_some_and(|(source, write, _)| source == uid && write)
 +}
 +
@@ -4457,7 +4769,7 @@ index 0000000..994c105
 +                (resp.clicked() && active.is_some()) || (resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::F10) && i.modifiers.shift));
 +            right::context_popup_or_keys(&resp, requested).show(|ui| {
 +                for &(id, mark) in group.tools {
-+                    if right::menu_icon_item(ui, Some(mark), Some(id == current), tr(id.label()), id.shortcut()) {
++                    if right::menu_icon_item(ui, Some(mark), Some(id == current), tr(id.label()), &pretty_shortcut(id.shortcut())) {
 +                        choose(app, id);
 +                        app.ui.mobile_panel = None;
 +                        ui.close();
@@ -4596,7 +4908,7 @@ index 0000000..994c105
 +    }
 +}
 diff --git a/crates/ui-egui/src/widgets.rs b/crates/ui-egui/src/widgets.rs
-index 12b5fc2..772ee03 100644
+index 12b5fc2..c37e1ff 100644
 --- a/crates/ui-egui/src/widgets.rs
 +++ b/crates/ui-egui/src/widgets.rs
 @@ -18,13 +18,13 @@ pub mod style_picker;
@@ -4651,16 +4963,21 @@ index 12b5fc2..772ee03 100644
      };
      let lead_rect = Rect::from_min_size(rect.min, vec2(lead_w, FIELD_H));
      let edit_rect = Rect::from_min_max(pos2(rect.min.x + lead_w, rect.min.y), rect.max);
-@@ -708,7 +721,7 @@ fn number_field_impl(
+@@ -708,7 +721,12 @@ fn number_field_impl(
      // The label scrubs with the pointer; the keyboard stops at the value only.
      let lead_resp = ui.interact(lead_rect, id.with("lead"), Sense::CLICK | Sense::DRAG);
      let hovered = field_resp.hovered() || lead_resp.hovered() || editing.is_some();
 -    ui.painter().rect_filled(rect, CornerRadius::same(5), t.field);
-+    ui.painter().rect_filled(rect, CornerRadius::same(if cfg!(target_arch = "wasm32") { 6 } else { 5 }), t.field);
++    let picker_alpha = cfg!(target_arch = "wasm32") && id == Id::unique("cp_a") && width == 60.0;
++    if picker_alpha {
++        ui.painter().rect(rect, CornerRadius::same(8), if t.dark { t.field } else { t.panel }, Stroke::new(1.0, t.border), StrokeKind::Inside);
++    } else {
++        ui.painter().rect_filled(rect, CornerRadius::same(if cfg!(target_arch = "wasm32") { 6 } else { 5 }), t.field);
++    }
      if editing.is_some() {
          ui.painter().rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, t.focus), StrokeKind::Inside);
      } else if hovered {
-@@ -855,7 +868,11 @@ fn number_field_impl(
+@@ -855,9 +873,18 @@ fn number_field_impl(
                  Some(v) => format!("{}{}", fmt_num_local(v), suffix),
                  None => empty.text().to_string(),
              };
@@ -4671,9 +4988,17 @@ index 12b5fc2..772ee03 100644
 +                t.text_secondary
 +            };
              // A value too long for its room ends in "…", so a cut number never reads as another.
-             crate::bidi::paint_name(ui.painter(), pos2(edit_rect.min.x, rect.center().y), &s, regular(11.0), col, edit_rect.width());
+-            crate::bidi::paint_name(ui.painter(), pos2(edit_rect.min.x, rect.center().y), &s, regular(11.0), col, edit_rect.width());
++            if picker_alpha {
++                ui.painter().text(edit_rect.left_center(), Align2::LEFT_CENTER, s.trim_end_matches('%'), regular(14.0), t.text);
++                ui.painter().text(rect.right_center() - vec2(6.0, 0.0), Align2::RIGHT_CENTER, "%", regular(14.0), t.text_secondary);
++            } else {
++                crate::bidi::paint_name(ui.painter(), pos2(edit_rect.min.x, rect.center().y), &s, regular(11.0), col, edit_rect.width());
++            }
          }
-@@ -883,7 +900,7 @@ fn number_field_impl(
+     }
+     // The variable button shows while the pointer is over a bindable field.
+@@ -883,7 +910,7 @@ fn number_field_impl(
  /// its padding, leaving the value room for a few characters (a longer label ends in an ellipsis).
  pub(crate) fn text_lead_width(ui: &Ui, label: &str, field_w: f32) -> f32 {
      let text = ui.painter().layout_no_wrap(label.to_string(), regular(11.0), Color32::PLACEHOLDER).size().x;
@@ -4682,7 +5007,7 @@ index 12b5fc2..772ee03 100644
  }
  
  /// A field bound to a variable: the lead, then the variable's name in a chip; the chip opens the
-@@ -893,7 +910,7 @@ pub fn bound_field(ui: &mut Ui, id: Id, lead: Lead, rect: Rect, name: &str) -> O
+@@ -893,7 +920,7 @@ pub fn bound_field(ui: &mut Ui, id: Id, lead: Lead, rect: Rect, name: &str) -> O
      let t = Tokens::get(ui.ctx());
      let resp = ui.interact(rect, id.with("bound"), Sense::click());
      a11y::combo(&resp, lead.name(), name, false);
@@ -4691,7 +5016,7 @@ index 12b5fc2..772ee03 100644
      if resp.hovered() {
          ui.painter().rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, t.field_hover_border), StrokeKind::Inside);
      }
-@@ -1182,7 +1199,7 @@ fn text_field_in(ui: &mut Ui, id: Id, value: &str, rect: Rect, placeholder: &str
+@@ -1182,7 +1209,7 @@ fn text_field_in(ui: &mut Ui, id: Id, value: &str, rect: Rect, placeholder: &str
      let resp = ui.interact(rect, id.with("click"), field_sense(editing.is_some()));
      let shown = if secret { std::borrow::Cow::Owned("•".repeat(value.chars().count())) } else { std::borrow::Cow::Borrowed(value) };
      a11y::text(&resp, name, &shown);
@@ -4700,7 +5025,7 @@ index 12b5fc2..772ee03 100644
      if editing.is_some() {
          ui.painter().rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, t.focus), StrokeKind::Inside);
      } else if resp.hovered() {
-@@ -1271,10 +1288,14 @@ fn field_editor_aligned(ui: &mut Ui, rect: Rect, id: Id, text: &mut String, hint
+@@ -1271,10 +1298,14 @@ fn field_editor_aligned(ui: &mut Ui, rect: Rect, id: Id, text: &mut String, hint
  pub(crate) fn search_box(ui: &mut Ui, field: Rect, id: Id, text: &mut String, hint: &str) -> Response {
      let t = Tokens::get(ui.ctx());
      let rtl = rtl(ui);
@@ -4718,7 +5043,7 @@ index 12b5fc2..772ee03 100644
      let align = if rtl { Align2::RIGHT_CENTER } else { Align2::LEFT_CENTER };
      let r = field_editor_aligned(ui, editor, id, text, hint, false, align);
      if r.has_focus() {
-@@ -1289,7 +1310,7 @@ pub(crate) fn search_box(ui: &mut Ui, field: Rect, id: Id, text: &mut String, hi
+@@ -1289,7 +1320,7 @@ pub(crate) fn search_box(ui: &mut Ui, field: Rect, id: Id, text: &mut String, hi
  pub fn text_input(ui: &mut Ui, id: Id, text: &mut String, width: f32, hint: &str) -> Response {
      let t = Tokens::get(ui.ctx());
      let (rect, _) = ui.allocate_exact_size(vec2(width, FIELD_H), Sense::hover());
@@ -4727,7 +5052,7 @@ index 12b5fc2..772ee03 100644
      let r = field_editor(ui, rect, id, text, hint, false);
      if r.has_focus() {
          ui.painter().rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, t.focus), StrokeKind::Inside);
-@@ -1425,9 +1446,14 @@ fn dropdown_in(ui: &mut Ui, label: &str, width: f32, lead: Option<DropLead>, rtl
+@@ -1425,9 +1456,14 @@ fn dropdown_in(ui: &mut Ui, label: &str, width: f32, lead: Option<DropLead>, rtl
      let mut x = rect.min.x + 8.0;
      match lead {
          Some(DropLead::Icon(i)) => {
@@ -4745,7 +5070,7 @@ index 12b5fc2..772ee03 100644
          }
          Some(DropLead::Dot(c)) => {
              ui.painter().circle_filled(pos2(flip_x(rtl, rect, x + 5.0), rect.center().y), 4.5, c);
-@@ -1459,11 +1485,11 @@ fn dropdown_frame(ui: &mut Ui, label: &str, width: f32, rtl: bool) -> (Rect, Res
+@@ -1459,11 +1495,11 @@ fn dropdown_frame(ui: &mut Ui, label: &str, width: f32, rtl: bool) -> (Rect, Res
      let t = Tokens::get(ui.ctx());
      let (rect, resp) = ui.allocate_exact_size(vec2(width, FIELD_H), Sense::click());
      a11y::combo(&resp, "", label, a11y::menu_open(&resp));
@@ -4759,7 +5084,7 @@ index 12b5fc2..772ee03 100644
      icons::paint(ui.painter(), Rect::from_center_size(chevron, vec2(12.0, 12.0)), Icon::Chevron, t.icon_secondary);
      (rect, resp)
  }
-@@ -1524,7 +1550,8 @@ fn segmented_in(ui: &mut Ui, items: &[(Icon, &str)], active: Option<usize>, cell
+@@ -1524,7 +1560,8 @@ fn segmented_in(ui: &mut Ui, items: &[(Icon, &str)], active: Option<usize>, cell
      let names: Vec<&str> = items.iter().map(|(_, tip)| *tip).collect();
      segments(ui, &names, active, cell, true, rtl, |ui, r, i, on, t| {
          if let Some((icon, _)) = items.get(i) {
@@ -4769,7 +5094,7 @@ index 12b5fc2..772ee03 100644
          }
      })
  }
-@@ -1566,7 +1593,7 @@ fn segments(
+@@ -1566,7 +1603,7 @@ fn segments(
      let t = Tokens::get(ui.ctx());
      let w = cell * names.len() as f32;
      let (rect, _) = ui.allocate_exact_size(vec2(w, FIELD_H), Sense::hover());
@@ -4778,7 +5103,7 @@ index 12b5fc2..772ee03 100644
      let mut out = None;
      for (i, name) in names.iter().enumerate() {
          let r = flip_rect(rtl, rect, Rect::from_min_size(pos2(rect.min.x + i as f32 * cell, rect.min.y), vec2(cell, FIELD_H)));
-@@ -1577,7 +1604,9 @@ fn segments(
+@@ -1577,7 +1614,9 @@ fn segments(
          a11y::toggle(&resp, name, active == Some(i));
          if active == Some(i) {
              ui.painter().rect_filled(r.shrink(2.0), CornerRadius::same(4), t.panel);
@@ -4789,7 +5114,7 @@ index 12b5fc2..772ee03 100644
          } else if resp.hovered() {
              ui.painter().rect_filled(r.shrink(2.0), CornerRadius::same(4), t.hover);
          }
-@@ -1667,41 +1696,60 @@ pub fn section_header(ui: &mut Ui, title: &str, buttons: &[(Icon, &str)], dim: b
+@@ -1667,41 +1706,60 @@ pub fn section_header(ui: &mut Ui, title: &str, buttons: &[(Icon, &str)], dim: b
  
  /// [`section_header`], with the header's own response for a right-click menu.
  pub fn section_header_resp(ui: &mut Ui, title: &str, buttons: &[(Icon, &str)], dim: bool) -> (Option<usize>, egui::Response) {
@@ -4857,7 +5182,7 @@ index 12b5fc2..772ee03 100644
  }
  
  /// Runs `add` as the group of buttons at a row's right end: two 24 pt buttons 4 pt apart, the last
-@@ -1855,8 +1903,12 @@ pub fn paint_field_of(
+@@ -1855,8 +1913,12 @@ pub fn paint_field_of(
  ) -> (Response, Option<Edit>) {
      let t = Tokens::get(ui.ctx());
      let (r, _) = ui.allocate_exact_size(vec2(width, FIELD_H), Sense::hover());
@@ -4872,7 +5197,7 @@ index 12b5fc2..772ee03 100644
      match paint {
          Some(p) => paint_swatch(ui.painter(), sw, p),
          None => {
-@@ -1874,7 +1926,9 @@ pub fn paint_field_of(
+@@ -1874,7 +1936,9 @@ pub fn paint_field_of(
      let mut child = ui.new_child(egui::UiBuilder::new().max_rect(text_r));
      content(&mut child, text_r);
      let op_r = Rect::from_min_max(pos2(r.max.x - 48.0, r.min.y), r.max);
@@ -4883,7 +5208,7 @@ index 12b5fc2..772ee03 100644
      let mut child = ui.new_child(egui::UiBuilder::new().max_rect(op_r));
      let (value, off) = opacity;
      let field = child.add_enabled_ui(off.is_none(), |ui| number_field_mixed(ui, opacity_id, Lead::Named(tr("Opacity")), value, "%", 48.0, 1.0));
-@@ -2305,7 +2359,7 @@ pub fn note(ui: &mut Ui, text: &str, color: Color32) {
+@@ -2305,7 +2369,7 @@ pub fn note(ui: &mut Ui, text: &str, color: Color32) {
  pub fn sublabels(ui: &mut Ui, a: &str, b: Option<&str>) {
      let t = Tokens::get(ui.ctx());
      let w = ui.available_width();
@@ -4892,7 +5217,7 @@ index 12b5fc2..772ee03 100644
      let col = col_width(w);
      // Each label fits its column on one line (long translations end with an ellipsis, in full on hover).
      let a_w = if b.is_some() { col } else { w - PAD - PAD_RIGHT };
-@@ -2322,6 +2376,54 @@ pub fn sublabels(ui: &mut Ui, a: &str, b: Option<&str>) {
+@@ -2322,6 +2386,54 @@ pub fn sublabels(ui: &mut Ui, a: &str, b: Option<&str>) {
  }
  
  /// Width of one of the two field columns in a panel `w` wide (leaving the icon column).
@@ -4947,6 +5272,718 @@ index 12b5fc2..772ee03 100644
 +        );
 +    })
 +}
+diff --git a/crates/ui-egui/src/widgets/colorpicker.rs b/crates/ui-egui/src/widgets/colorpicker.rs
+index 5754846..ce4233b 100644
+--- a/crates/ui-egui/src/widgets/colorpicker.rs
++++ b/crates/ui-egui/src/widgets/colorpicker.rs
+@@ -443,7 +443,8 @@ fn sync_picker_target(app: &mut FigApp) -> bool {
+         return false;
+     };
+     let (uid, page) = (ds.uid, ds.page);
+-    if let Some((_, owner_uid, _, true)) = app.ui.picker_context.clone()
++    if let Some((_, owner_uid, _, image_owner)) = app.ui.picker_context.clone()
++        && (cfg!(target_arch = "wasm32") || image_owner)
+         && owner_uid != uid
+     {
+         finish_document(app, owner_uid);
+@@ -453,7 +454,7 @@ fn sync_picker_target(app: &mut FigApp) -> bool {
+     if let Some((owner_target, owner_uid, owner_page, image_owner)) = app.ui.picker_context.clone()
+         && owner_target == target
+         && owner_uid == uid
+-        && image_owner
++        && (cfg!(target_arch = "wasm32") || image_owner)
+         && owner_page != page
+     {
+         close_picker(app);
+@@ -551,6 +552,198 @@ fn page_colors(app: &FigApp, ui: &Ui) -> Vec<Color> {
+     colors
+ }
+ 
++/// The hosted inspector keeps one row for model, editable colour and opacity.
++/// The six digits and percentage get separate fixed fields in either theme.
++#[cfg(target_arch = "wasm32")]
++fn hex_fields(ui: &mut Ui, c: Color, model_id: Id) -> Option<(Color, bool)> {
++    let t = Tokens::get(ui.ctx());
++    let (line, _) = ui.allocate_exact_size(vec2(256.0, 28.0), Sense::hover());
++    let field = |left: f32, width: f32| Rect::from_min_size(line.min + vec2(left, 0.0), vec2(width, 28.0));
++    let model = field(12.0, 68.0);
++    let hex = field(88.0, 88.0);
++    let alpha = field(184.0, 60.0);
++    let frame = |r: Rect| {
++        let fill = if t.dark { t.field } else { t.panel };
++        ui.painter().rect(r, CornerRadius::same(8), fill, Stroke::new(1.0, t.border), StrokeKind::Inside);
++    };
++    frame(model);
++    frame(hex);
++    let resp = ui.interact(model, model_id.with("choose"), Sense::click());
++    crate::a11y::combo(&resp, tr("Color model"), "Hex", crate::a11y::menu_open(&resp));
++    ui.painter().text(model.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, MODELS[0], regular(14.0), t.text);
++    icons::paint(ui.painter(), Rect::from_center_size(model.right_center() - vec2(15.0, 0.0), vec2(12.0, 12.0)), Icon::Chevron, t.icon_secondary);
++    crate::right::menu_popup(&resp).show(|ui| {
++        for (i, model) in MODELS.iter().enumerate() {
++            if crate::right::menu_check(ui, i == 0, model, "") {
++                ui.data_mut(|d| d.insert_temp(model_id, i));
++                ui.close();
++            }
++        }
++    });
++    let mut out = None;
++    ui.painter().text(hex.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, "#", regular(14.0), t.text_secondary);
++    let edit = Rect::from_min_max(hex.min + vec2(21.0, 4.0), hex.max - vec2(5.0, 4.0));
++    let value = c.to_hex();
++    let mut font = regular(14.0);
++    if ui.painter().layout_no_wrap(value.clone(), font.clone(), t.text).size().x > edit.width() - 1.0 {
++        font = egui::FontId::monospace(14.0);
++    }
++    if let Some(input) = widgets::text_field_inline_named(ui, Id::unique("cp_hex"), &value, edit, font, tr("Hex color"))
++        && let Some(color) = Color::from_hex_or_name(&input)
++    {
++        let digits = input.trim().trim_start_matches('#');
++        let explicit = matches!(digits.len(), 4 | 8) && digits.chars().all(|c| c.is_ascii_hexdigit());
++        out = Some((if explicit { color } else { color.with_alpha(c.a) }, true));
++    }
++    let current = out.map_or(c, |(color, _)| color);
++    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(alpha).layout(egui::Layout::left_to_right(egui::Align::Center)));
++    if let Some(change) = widgets::number_field(
++        &mut child,
++        Id::unique("cp_a"),
++        widgets::Lead::Named(tr("Opacity")),
++        Some((f64::from(current.a) * 100.0).round()),
++        "%",
++        alpha.width(),
++        1.0,
++    ) {
++        let (v, done) = match change {
++            widgets::FieldEdit::Set(v) => (v, true),
++            widgets::FieldEdit::Scrub(v, d) => (v, d),
++        };
++        out = Some((current.with_alpha((v / 100.0).clamp(0.0, 1.0) as f32), done));
++    }
++    out
++}
++
++/// For paint targets that accept styles, Libraries opens the same native
++/// style/variable browser as the inspector. Custom returns to the colour.
++#[cfg(target_arch = "wasm32")]
++fn paint_tabs(ui: &mut Ui, details: &mut bool) -> bool {
++    let t = Tokens::get(ui.ctx());
++    let (line, _) = ui.allocate_exact_size(vec2(256.0, 32.0), Sense::hover());
++    let mut x = line.left() + 12.0;
++    let y = line.bottom() - 1.0;
++    ui.painter().hline(x..=line.right() - 12.0, y, Stroke::new(1.0, t.border));
++    for (i, title) in [tr("Custom"), tr("Libraries")].iter().enumerate() {
++        let text = ui.painter().layout_no_wrap((*title).into(), crate::theme::semibold(14.0), Color32::PLACEHOLDER);
++        let rect = Rect::from_min_size(pos2(x, line.top()), vec2(text.size().x, 32.0));
++        let resp = ui.interact(rect, Id::unique(("cp_tab", i)), Sense::click());
++        crate::a11y::tab(&resp, title, i == 0);
++        crate::a11y::ring_around(ui, rect, &resp);
++        let color = if i == 0 || resp.hovered() { t.text } else { t.text_secondary };
++        ui.painter().galley(rect.center() - text.size() / 2.0, text, color);
++        if i == 0 {
++            ui.painter().hline(rect.x_range(), y, Stroke::new(2.0, t.text));
++            if resp.clicked() {
++                *details = !*details;
++            }
++            resp.tip(tr("Paint type, blend mode and contrast"));
++        } else if resp.clicked() {
++            return true;
++        }
++        x = rect.right() + 16.0;
++    }
++    false
++}
++
++/// Keep the saved and live colours together, including while dragging.
++#[cfg(target_arch = "wasm32")]
++fn color_controls(ui: &mut Ui, hsb: &mut Hsb, original: Color, color: Color, details: &mut bool) -> (bool, bool, Option<(f32, bool)>, bool) {
++    let t = Tokens::get(ui.ctx());
++    let (row, _) = ui.allocate_exact_size(vec2(256.0, 32.0), Sense::hover());
++    let drop = Rect::from_center_size(row.left_center() + vec2(26.0, 0.0), vec2(28.0, 28.0));
++    let resp = ui.interact(drop, Id::unique("cp_dropper"), Sense::click()).tip(tr("Pick color (I)"));
++    crate::a11y::button(&resp, tr("Pick color"));
++    if resp.hovered() {
++        ui.painter().rect_filled(drop, CornerRadius::same(6), t.hover);
++    }
++    icons::paint(ui.painter(), Rect::from_center_size(drop.center(), vec2(16.0, 16.0)), Icon::Eyedropper, t.text);
++    let hue = Rect::from_min_size(row.min + vec2(48.0, 0.0), vec2(160.0, 12.0));
++    let (changed, done) = hue_slider(ui, hue, hsb);
++    let alpha = alpha_slider(ui, hue.translate(vec2(0.0, 20.0)), color);
++    let current = hsb.to_color().with_alpha(alpha.map_or(color.a, |(v, _)| v));
++    let pair = Rect::from_center_size(row.right_center() - vec2(26.0, 0.0), vec2(28.0, 28.0));
++    let options = ui.interact(pair, Id::unique("cp_paint_options"), Sense::click()).tip(tr("Paint type, blend mode and contrast"));
++    crate::a11y::disclosure(&options, tr("Paint options"), *details);
++    if options.clicked() {
++        *details = !*details;
++    }
++    for (i, value) in [current, original].iter().enumerate() {
++        let top = i == 0;
++        let box_rect = Rect::from_min_size(pair.min + vec2(0.0, i as f32 * 14.0), vec2(28.0, 14.0));
++        let corners = if top { CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 } } else { CornerRadius { nw: 0, ne: 0, sw: 6, se: 6 } };
++        ui.painter().rect_filled(box_rect, corners, doc_c32(ui.ctx(), *value));
++    }
++    ui.painter().rect_stroke(pair, CornerRadius::same(6), Stroke::new(1.0, t.border), StrokeKind::Inside);
++    (changed, done, alpha, resp.clicked())
++}
++
++/// Read solid local colour styles from the current document. Other page
++/// colours and recent choices remain available from the source heading.
++#[cfg(target_arch = "wasm32")]
++fn document_swatches(app: &mut FigApp, ui: &mut Ui, target: &PickerTarget, paint: &mut Paint) {
++    let t = Tokens::get(ui.ctx());
++    let Some(color) = paint.solid_color() else {
++        return;
++    };
++    let local: Vec<_> = app
++        .session
++        .doc()
++        .ok()
++        .into_iter()
++        .flat_map(figcraft_engine::library::local_styles)
++        .filter_map(|style| {
++            let figcraft_doc::StyleKind::Paint { paints } = &style.kind else { return None };
++            let [solid] = paints.as_slice() else { return None };
++            Some((style.name.clone(), solid.solid_color()?))
++        })
++        .collect();
++    let page: Vec<_> = page_colors(app, ui).into_iter().map(|c| (c.to_css_hex(), c)).collect();
++    let recent = app.session.recent_colors.iter().take(14).map(|c| (c.to_css_hex(), *c)).collect();
++    let sources = [(tr("Color styles"), local), (tr("On this page"), page), (tr("Recent colors"), recent)];
++    let source_id = Id::unique("workspace_color_source");
++    let selected = ui.data(|d| d.get_temp::<usize>(source_id)).unwrap_or(0);
++    let Some(index) =
++        sources.get(selected).filter(|(_, s)| !s.is_empty()).map(|_| selected).or_else(|| sources.iter().position(|(_, s)| !s.is_empty()))
++    else {
++        return;
++    };
++    let (name, colors) = &sources[index];
++    let (line, _) = ui.allocate_exact_size(vec2(256.0, 20.0), Sense::hover());
++    let header = ui.interact(line.shrink2(vec2(12.0, 0.0)), source_id, Sense::click()).tip(tr("Colors to pick from"));
++    crate::a11y::combo(&header, tr("Colors to pick from"), name, crate::a11y::menu_open(&header));
++    ui.painter().text(line.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, *name, regular(12.0), t.text_secondary);
++    crate::right::menu_popup(&header).show(|ui| {
++        for (i, (title, items)) in sources.iter().enumerate() {
++            if !items.is_empty() && crate::right::menu_check(ui, i == index, title, "") {
++                ui.data_mut(|d| d.insert_temp(source_id, i));
++                ui.close();
++            }
++        }
++    });
++    ui.add_space(8.0);
++    let rows = colors.len().div_ceil(10);
++    let (area, _) = ui.allocate_exact_size(vec2(256.0, rows as f32 * 22.0 - 4.0), Sense::hover());
++    let start = (((ui.clip_rect().top() - area.top()) / 22.0).floor().max(0.0) as usize).saturating_mul(10);
++    let end = (((ui.clip_rect().bottom() - area.top()) / 22.0).ceil().max(0.0) as usize).saturating_mul(10);
++    let active = colors.iter().position(|(_, c)| c.to_rgba8() == color.to_rgba8());
++    for (i, (label, c)) in colors.iter().enumerate().skip(start).take(end.saturating_sub(start)) {
++        let r = Rect::from_min_size(area.min + vec2(12.0 + (i % 10) as f32 * 214.0 / 9.0, (i / 10) as f32 * 22.0), vec2(18.0, 18.0));
++        let sw = ui.interact(r, source_id.with((index, i)), Sense::click()).tip(label);
++        crate::a11y::color(&sw, label, &c.to_css_hex());
++        if c.a < 1.0 {
++            widgets::checker(ui.painter(), r, 4.0);
++        }
++        ui.painter().rect(r, CornerRadius::same(4), doc_c32(ui.ctx(), *c), Stroke::new(1.0, t.border_strong), StrokeKind::Inside);
++        if active == Some(i) || sw.hovered() || sw.has_focus() {
++            ui.painter().rect_stroke(r.expand(2.0), CornerRadius::same(6), Stroke::new(1.0, t.text), StrokeKind::Outside);
++        }
++        if sw.clicked() {
++            set_color(app, target, paint, *c, stop_id(), ui);
++        }
++    }
++}
++
+ /// Colour models the value row can show.
+ const MODELS: [&str; 7] = ["Hex", "RGB", "HSL", "HSB", "LCH", "OKLCH", "CSS"];
+ 
+@@ -559,6 +752,10 @@ const MODELS: [&str; 7] = ["Hex", "RGB", "HSL", "HSB", "LCH", "OKLCH", "CSS"];
+ fn model_fields(ui: &mut Ui, c: Color) -> Option<(Color, bool)> {
+     let model_id = Id::unique("cp_model");
+     let model: usize = ui.data(|d| d.get_temp(model_id)).unwrap_or(0).min(MODELS.len() - 1);
++    #[cfg(target_arch = "wasm32")]
++    if model == 0 {
++        return hex_fields(ui, c, model_id);
++    }
+     let mut out: Option<Color> = None;
+     let mut done = true;
+     widgets::start_row(ui, 16.0, |ui| {
+@@ -750,34 +947,76 @@ fn hue_color(ctx: &egui::Context, h: f32) -> Color32 {
+     doc_c32(ctx, Hsb { h, s: 1.0, b: 1.0 }.to_color())
+ }
+ 
++/// Follow the rounded bounds with short strips at each end. The interior
++/// remains a linear gradient and the pointer always uses the full field.
++#[cfg(target_arch = "wasm32")]
++fn rounded_gradient(ui: &Ui, rect: Rect, radius: f32, steps: u32, shade: impl Fn(f32, f32) -> Color32) {
++    let mut mesh = Mesh::default();
++    let mut section = |x: f32, inset: f32| {
++        let k = mesh.vertices.len() as u32;
++        let u = x / rect.width();
++        for y in [inset, rect.height() - inset] {
++            mesh.colored_vertex(rect.min + vec2(x, y), shade(u, y / rect.height()));
++        }
++        if k > 0 {
++            mesh.add_triangle(k - 2, k - 1, k);
++            mesh.add_triangle(k - 1, k, k + 1);
++        }
++    };
++    for i in 0..=8 {
++        let (sin, cos) = (std::f32::consts::FRAC_PI_2 * i as f32 / 8.0).sin_cos();
++        section(radius * (1.0 - cos), radius * (1.0 - sin));
++    }
++    for i in 1..steps {
++        let x = rect.width() * i as f32 / steps as f32;
++        if x > radius && x < rect.width() - radius {
++            section(x, 0.0);
++        }
++    }
++    for i in 0..=8 {
++        let (sin, cos) = (std::f32::consts::FRAC_PI_2 * i as f32 / 8.0).sin_cos();
++        section(rect.width() - radius * (1.0 - sin), radius * (1.0 - cos));
++    }
++    ui.painter().add(mesh);
++}
++
+ /// Side of the saturation/brightness square: the picker's width less 16 points on either side.
+ const AREA: f32 = 208.0;
+ 
+ /// Draw the saturation/value square, `lines` over it (saturation, brightness, both 0..=1) and its
+ /// knob, updating `hsb.s` and `hsb.b` on click or drag; returns `(changed, done)`.
+ fn sv_square(ui: &mut Ui, rect: Rect, hsb: &mut Hsb, lines: &[Vec<(f32, f32)>]) -> (bool, bool) {
+-    // White → hue horizontally, then transparent → black vertically.
+-    let mut m = Mesh::default();
+-    let hc = hue_color(ui.ctx(), hsb.h);
+-    let corners = [(rect.left_top(), Color32::WHITE), (rect.right_top(), hc), (rect.right_bottom(), hc), (rect.left_bottom(), Color32::WHITE)];
+-    for (p, c) in corners {
+-        m.colored_vertex(p, c);
+-    }
+-    m.add_triangle(0, 1, 2);
+-    m.add_triangle(0, 2, 3);
+-    ui.painter().add(m);
+-    let mut m2 = Mesh::default();
+-    for (p, c) in [
+-        (rect.left_top(), Color32::TRANSPARENT),
+-        (rect.right_top(), Color32::TRANSPARENT),
+-        (rect.right_bottom(), Color32::BLACK),
+-        (rect.left_bottom(), Color32::BLACK),
+-    ] {
+-        m2.colored_vertex(p, c);
++    #[cfg(target_arch = "wasm32")]
++    {
++        let hue = hue_color(ui.ctx(), hsb.h);
++        rounded_gradient(ui, rect, 8.0, 1, |x, _| Color32::WHITE.lerp_to_gamma(hue, x));
++        rounded_gradient(ui, rect, 8.0, 1, |_, y| Color32::from_black_alpha((255.0 * y).round() as u8));
++    }
++    #[cfg(not(target_arch = "wasm32"))]
++    {
++        // White → hue horizontally, then transparent → black vertically.
++        let mut m = Mesh::default();
++        let hc = hue_color(ui.ctx(), hsb.h);
++        let corners = [(rect.left_top(), Color32::WHITE), (rect.right_top(), hc), (rect.right_bottom(), hc), (rect.left_bottom(), Color32::WHITE)];
++        for (p, c) in corners {
++            m.colored_vertex(p, c);
++        }
++        m.add_triangle(0, 1, 2);
++        m.add_triangle(0, 2, 3);
++        ui.painter().add(m);
++        let mut m2 = Mesh::default();
++        for (p, c) in [
++            (rect.left_top(), Color32::TRANSPARENT),
++            (rect.right_top(), Color32::TRANSPARENT),
++            (rect.right_bottom(), Color32::BLACK),
++            (rect.left_bottom(), Color32::BLACK),
++        ] {
++            m2.colored_vertex(p, c);
++        }
++        m2.add_triangle(0, 1, 2);
++        m2.add_triangle(0, 2, 3);
++        ui.painter().add(m2);
+     }
+-    m2.add_triangle(0, 1, 2);
+-    m2.add_triangle(0, 2, 3);
+-    ui.painter().add(m2);
+     // A white line with a dark edge, seen on any hue and brightness.
+     for line in lines {
+         let points: Vec<_> = line.iter().map(|&(s, b)| pos2(rect.min.x + s * rect.width(), rect.min.y + (1.0 - b) * rect.height())).collect();
+@@ -794,29 +1033,35 @@ fn sv_square(ui: &mut Ui, rect: Rect, hsb: &mut Hsb, lines: &[Vec<(f32, f32)>])
+         changed = true;
+     }
+     let knob = pos2(rect.min.x + hsb.s * rect.width(), rect.min.y + (1.0 - hsb.b) * rect.height());
+-    ui.painter().circle_stroke(knob, 6.0, Stroke::new(2.0, Color32::WHITE));
+-    ui.painter().circle_stroke(knob, 7.0, Stroke::new(1.0, Color32::from_black_alpha(80)));
++    let radius = if cfg!(target_arch = "wasm32") { 8.0 } else { 6.0 };
++    ui.painter().circle_stroke(knob, radius, Stroke::new(2.0, Color32::WHITE));
++    ui.painter().circle_stroke(knob, radius + 1.5, Stroke::new(1.0, Color32::from_black_alpha(80)));
+     (changed, resp.drag_stopped() || resp.clicked())
+ }
+ 
+ /// Draw the hue gradient and knob, updating `hsb.h` clamped below 360; returns
+ /// `(changed, done)`.
+ fn hue_slider(ui: &mut Ui, rect: Rect, hsb: &mut Hsb) -> (bool, bool) {
+-    let n = 12;
+-    let mut m = Mesh::default();
+-    for i in 0..=n {
+-        let t = i as f32 / n as f32;
+-        let x = rect.min.x + t * rect.width();
+-        let c = hue_color(ui.ctx(), t * 360.0);
+-        m.colored_vertex(pos2(x, rect.min.y), c);
+-        m.colored_vertex(pos2(x, rect.max.y), c);
+-        if i > 0 {
+-            let k = (i * 2) as u32;
+-            m.add_triangle(k - 2, k - 1, k);
+-            m.add_triangle(k - 1, k, k + 1);
+-        }
+-    }
+-    ui.painter().add(m);
++    #[cfg(target_arch = "wasm32")]
++    rounded_gradient(ui, rect, 6.0, 12, |x, _| hue_color(ui.ctx(), x * 360.0));
++    #[cfg(not(target_arch = "wasm32"))]
++    {
++        let n = 12;
++        let mut m = Mesh::default();
++        for i in 0..=n {
++            let t = i as f32 / n as f32;
++            let x = rect.min.x + t * rect.width();
++            let c = hue_color(ui.ctx(), t * 360.0);
++            m.colored_vertex(pos2(x, rect.min.y), c);
++            m.colored_vertex(pos2(x, rect.max.y), c);
++            if i > 0 {
++                let k = (i * 2) as u32;
++                m.add_triangle(k - 2, k - 1, k);
++                m.add_triangle(k - 1, k, k + 1);
++            }
++        }
++        ui.painter().add(m);
++    }
+     slider_knob(ui, rect, hsb.h / 360.0, Id::unique("cp_hue"))
+         .map(|(t, done)| {
+             hsb.h = (t * 360.0).clamp(0.0, 359.9);
+@@ -828,8 +1073,8 @@ fn hue_slider(ui: &mut Ui, rect: Rect, hsb: &mut Hsb) -> (bool, bool) {
+ fn slider_knob(ui: &mut Ui, rect: Rect, t: f32, id: Id) -> Option<(f32, bool)> {
+     let resp = ui.interact(rect.expand(4.0), id, Sense::click_and_drag());
+     let x = rect.min.x + t.clamp(0.0, 1.0) * rect.width();
+-    ui.painter().circle_stroke(pos2(x, rect.center().y), rect.height() / 2.0 + 1.0, Stroke::new(2.0, Color32::WHITE));
+-    ui.painter().circle_stroke(pos2(x, rect.center().y), rect.height() / 2.0 + 2.0, Stroke::new(1.0, Color32::from_black_alpha(80)));
++    ui.painter().circle_stroke(pos2(x, rect.center().y), rect.height() / 2.0 + 2.0, Stroke::new(2.0, Color32::WHITE));
++    ui.painter().circle_stroke(pos2(x, rect.center().y), rect.height() / 2.0 + 3.5, Stroke::new(1.0, Color32::from_black_alpha(80)));
+     if (resp.dragged() || resp.clicked() || resp.drag_started())
+         && let Some(p) = resp.interact_pointer_pos()
+     {
+@@ -844,20 +1089,38 @@ fn slider_knob(ui: &mut Ui, rect: Rect, t: f32, id: Id) -> Option<(f32, bool)> {
+ /// Draw the checkerboard and transparent-to-opaque alpha gradient with a knob; returns the
+ /// new alpha and done state, or `None` when the slider is not interacting.
+ fn alpha_slider(ui: &mut Ui, rect: Rect, color: Color) -> Option<(f32, bool)> {
+-    widgets::checker(&ui.painter().with_clip_rect(rect), rect, rect.height() / 2.0);
+-    let mut m = Mesh::default();
+-    let opaque = doc_c32(ui.ctx(), color.with_alpha(1.0));
+-    for (p, c) in [
+-        (rect.left_top(), Color32::TRANSPARENT),
+-        (rect.right_top(), opaque),
+-        (rect.right_bottom(), opaque),
+-        (rect.left_bottom(), Color32::TRANSPARENT),
+-    ] {
+-        m.colored_vertex(p, c);
++    #[cfg(target_arch = "wasm32")]
++    {
++        ui.painter().rect_filled(rect, CornerRadius::same(6), Color32::WHITE);
++        let cell = vec2(4.0, 4.0);
++        for i in 1..(rect.width() / 4.0) as usize - 1 {
++            for j in 0..3 {
++                if (i + j) % 2 == 0 {
++                    let r = Rect::from_min_size(rect.min + vec2(4.0 * i as f32, 4.0 * j as f32), cell);
++                    ui.painter().rect_filled(r, CornerRadius::ZERO, Color32::from_gray(212));
++                }
++            }
++        }
++        let opaque = doc_c32(ui.ctx(), color.with_alpha(1.0));
++        rounded_gradient(ui, rect, 6.0, 1, |x, _| opaque.gamma_multiply(x));
++    }
++    #[cfg(not(target_arch = "wasm32"))]
++    {
++        widgets::checker(&ui.painter().with_clip_rect(rect), rect, rect.height() / 2.0);
++        let mut m = Mesh::default();
++        let opaque = doc_c32(ui.ctx(), color.with_alpha(1.0));
++        for (p, c) in [
++            (rect.left_top(), Color32::TRANSPARENT),
++            (rect.right_top(), opaque),
++            (rect.right_bottom(), opaque),
++            (rect.left_bottom(), Color32::TRANSPARENT),
++        ] {
++            m.colored_vertex(p, c);
++        }
++        m.add_triangle(0, 1, 2);
++        m.add_triangle(0, 2, 3);
++        ui.painter().add(m);
+     }
+-    m.add_triangle(0, 1, 2);
+-    m.add_triangle(0, 2, 3);
+-    ui.painter().add(m);
+     slider_knob(ui, rect, color.a, Id::unique("cp_alpha"))
+ }
+ 
+@@ -1385,7 +1648,9 @@ fn show_picker(app: &mut FigApp, ctx: &egui::Context) {
+         PickerTarget::PluginField { plugin, .. } => crate::plugins_ui::field_window(app, ctx, plugin).map(|r| pos2(r.min.x - 248.0, r.min.y)),
+         _ => None,
+     };
+-    let top = app.ui.picker_button.map_or(140.0, |r| r.min.y);
++    let hosted = cfg!(target_arch = "wasm32");
++    let top =
++        app.ui.picker_button.map_or(140.0, |r| if hosted && matches!(target, PickerTarget::Paint { .. }) { r.center().y - 14.0 } else { r.min.y });
+     // An overlay background is edited in the interaction editor, which sits beside the Design
+     // panel: the picker goes beside that editor rather than over it.
+     let editor = match &target {
+@@ -1396,15 +1661,35 @@ fn show_picker(app: &mut FigApp, ctx: &egui::Context) {
+         (Some(p), _) => Open::At(p),
+         (None, Some(r)) if app.ui.mirrored => Open::AnchorMirrored(pos2(r.max.x + 8.0, top)),
+         (None, Some(r)) => Open::Anchor(pos2(r.min.x - 8.0, top)),
+-        (None, None) => beside_design_panel(app, screen, top),
++        (None, None) => match beside_design_panel(app, screen, top) {
++            Open::Anchor(anchor) if hosted => Open::Anchor(anchor + vec2(12.0, 0.0)),
++            Open::AnchorMirrored(anchor) if hosted => Open::AnchorMirrored(anchor - vec2(12.0, 0.0)),
++            pos => pos,
++        },
+     };
+     // The colour picker's own header — title 16 in, the X 8 in from the right — is the shared
+     // popover's chrome now; the picker keeps its body. Its area id is [`window_id`], the one the
+     // style picker looks up to tell a press in here from one outside.
+     let mut pop = app.ui.picker_popover.take().unwrap_or_else(|| Popover::with_id(window_id(), tr("Custom")).pad(0.0));
++    let mut details = pop.paint_details;
++    let mut library = false;
++    let tabs = libraries_tab(app, &target);
++    if hosted {
++        pop = pop.width(256.0);
++        pop.title = match &target {
++            PickerTarget::Paint { fills: false, .. } => tr("Stroke"),
++            PickerTarget::Paint { fills: true, .. } | PickerTarget::TextRange { .. } => tr("Fill"),
++            PickerTarget::PageBackground => tr("Page"),
++            PickerTarget::SelectionColor { .. } => tr("Selection colors"),
++            _ => tr("Color"),
++        }
++        .into();
++    }
++    #[cfg(target_arch = "wasm32")]
++    let initial = *pop.paint_origin.get_or_insert_with(|| paint.preview_color());
+     // Beside the title, Libraries opens the style browser in the picker's place for the paints a
+     // style can go on.
+-    pop.tab = libraries_tab(app, &target).then(|| tr("Libraries").to_string());
++    pop.tab = (!hosted && tabs).then(|| tr("Libraries").to_string());
+     // Sampling a colour from the canvas — the eyedropper this picker's own button started, or the
+     // colour it just sampled — is the press, not a press outside: neither may close the picker.
+     let picking = app.session.tool.pick_only || app.session.tool.picked.is_some();
+@@ -1420,36 +1705,51 @@ fn show_picker(app: &mut FigApp, ctx: &egui::Context) {
+     // A dropdown open as the picker draws takes this Escape: it closes itself in the body, which
+     // would otherwise leave the popover seeing none open and closing as well.
+     let escape = egui::Popup::is_any_open(ctx);
+-    let closed = pop.show(ctx, open, Hold { rects: &held, escape }, |ui| {
++    let mut body = |ui: &mut Ui| {
+         ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
++        #[cfg(target_arch = "wasm32")]
++        {
++            ui.spacing_mut().item_spacing.y = 0.0;
++            ui.add_space(12.0);
++            if tabs {
++                library = paint_tabs(ui, &mut details);
++                ui.add_space(8.0);
++            }
++            ui.spacing_mut().item_spacing.y = 8.0;
++        }
++        let compact = hosted && !details && matches!(paint.kind, PaintKind::Solid { .. }) && !image_pending(ui.ctx(), &target);
+         // The eyedropper's colour goes to this picker's paint (a stroke, an effect, a gradient stop...).
+         if let Some(c) = app.session.tool.picked.take() {
+             set_color(app, &target, &mut paint, c, stop_id(), ui);
+         }
+         // Paint type.
+-        if !matches!(
+-            target,
+-            PickerTarget::Effect { .. }
+-                | PickerTarget::Grid { .. }
+-                | PickerTarget::PageBackground
+-                | PickerTarget::Variable { .. }
+-                | PickerTarget::PluginField { .. }
+-                | PickerTarget::Ink { .. }
+-                | PickerTarget::OverlayBackground { .. }
+-        ) {
++        if !compact
++            && !matches!(
++                target,
++                PickerTarget::Effect { .. }
++                    | PickerTarget::Grid { .. }
++                    | PickerTarget::PageBackground
++                    | PickerTarget::Variable { .. }
++                    | PickerTarget::PluginField { .. }
++                    | PickerTarget::Ink { .. }
++                    | PickerTarget::OverlayBackground { .. }
++            )
++        {
+             paint_type_row(ui, app, &target, &mut paint);
+         }
+         // The paint's own blend mode, with the paints and layers under it.
+-        if !matches!(
+-            target,
+-            PickerTarget::Effect { .. }
+-                | PickerTarget::Grid { .. }
+-                | PickerTarget::PageBackground
+-                | PickerTarget::Variable { .. }
+-                | PickerTarget::PluginField { .. }
+-                | PickerTarget::Ink { .. }
+-                | PickerTarget::OverlayBackground { .. }
+-        ) {
++        if !compact
++            && !matches!(
++                target,
++                PickerTarget::Effect { .. }
++                    | PickerTarget::Grid { .. }
++                    | PickerTarget::PageBackground
++                    | PickerTarget::Variable { .. }
++                    | PickerTarget::PluginField { .. }
++                    | PickerTarget::Ink { .. }
++                    | PickerTarget::OverlayBackground { .. }
++            )
++        {
+             blend_row(ui, app, &target, &mut paint);
+         }
+         // Gradient stops.
+@@ -1483,8 +1783,12 @@ fn show_picker(app: &mut FigApp, ctx: &egui::Context) {
+                 .map(|(h, s, b, _)| Hsb { h, s, b })
+                 .unwrap_or_else(|| Hsb::from_color(color));
+             // The colour area, inset from the picker's sides as its other rows are.
+-            let (area, _) = ui.allocate_exact_size(vec2(240.0, AREA), Sense::hover());
+-            let sq = Rect::from_center_size(area.center(), vec2(AREA, AREA));
++            if hosted {
++                ui.spacing_mut().item_spacing.y = 0.0;
++            }
++            let (panel, size) = if hosted { (vec2(256.0, 160.0), vec2(232.0, 160.0)) } else { (vec2(240.0, AREA), vec2(AREA, AREA)) };
++            let (area, _) = ui.allocate_exact_size(panel, Sense::hover());
++            let sq = Rect::from_center_size(area.center(), size);
+             // With the contrast section open, lines on the area part the colours of this hue (at
+             // this alpha) that reach the level chosen from those that don't.
+             let lines = match (&paint.kind, app.session.prefs.contrast_open) {
+@@ -1494,27 +1798,48 @@ fn show_picker(app: &mut FigApp, ctx: &egui::Context) {
+                 _ => Vec::new(),
+             };
+             let (c1, d1) = sv_square(ui, sq, &mut hsb, &lines);
+-            // The eyedropper at the start of the hue and alpha rows (their right end when
+-            // mirrored); the sliders themselves keep running from left to right, as values do.
+-            let rtl = widgets::rtl(ui);
+-            let (row, _) = ui.allocate_exact_size(vec2(240.0, 28.0), Sense::hover());
+-            let hr =
+-                widgets::flip_rect(rtl, row, Rect::from_min_max(pos2(row.min.x + 48.0, row.min.y + 8.0), pos2(row.max.x - 16.0, row.max.y - 8.0)));
+-            let dropper = widgets::flip_rect(rtl, row, Rect::from_min_size(pos2(row.min.x + 12.0, row.center().y - 12.0), vec2(24.0, 24.0)));
+-            if icons::button(&mut ui.new_child(egui::UiBuilder::new().max_rect(dropper)), Icon::Eyedropper, 24.0, false, tr("Pick color (I)"))
+-                .clicked()
+-            {
+-                app.run("edit.pickColor", json!({"apply": false}));
+-                return;
+-            }
+-            let (c2, d2) = hue_slider(ui, hr, &mut hsb);
+-            let (row, _) = ui.allocate_exact_size(vec2(240.0, 20.0), Sense::hover());
+-            let ar =
+-                widgets::flip_rect(rtl, row, Rect::from_min_max(pos2(row.min.x + 48.0, row.min.y + 2.0), pos2(row.max.x - 16.0, row.max.y - 6.0)));
+-            let mut new_alpha = None;
+-            if let Some((a, d)) = alpha_slider(ui, ar, color) {
+-                new_alpha = Some((a, d));
+-            }
++            #[cfg(target_arch = "wasm32")]
++            let (c2, d2, new_alpha) = {
++                ui.add_space(12.0);
++                let (changed, done, alpha, pick) = color_controls(ui, &mut hsb, initial, color, &mut details);
++                if pick {
++                    app.run("edit.pickColor", json!({"apply":false}));
++                    return;
++                }
++                ui.add_space(12.0);
++                (changed, done, alpha)
++            };
++            #[cfg(not(target_arch = "wasm32"))]
++            let (c2, d2, new_alpha) = {
++                // The eyedropper at the start of the hue and alpha rows (their right end when
++                // mirrored); the sliders themselves keep running from left to right, as values do.
++                let rtl = widgets::rtl(ui);
++                let (row, _) = ui.allocate_exact_size(vec2(240.0, 28.0), Sense::hover());
++                let hr = widgets::flip_rect(
++                    rtl,
++                    row,
++                    Rect::from_min_max(pos2(row.min.x + 48.0, row.min.y + 8.0), pos2(row.max.x - 16.0, row.max.y - 8.0)),
++                );
++                let dropper = widgets::flip_rect(rtl, row, Rect::from_min_size(pos2(row.min.x + 12.0, row.center().y - 12.0), vec2(24.0, 24.0)));
++                if icons::button(&mut ui.new_child(egui::UiBuilder::new().max_rect(dropper)), Icon::Eyedropper, 24.0, false, tr("Pick color (I)"))
++                    .clicked()
++                {
++                    app.run("edit.pickColor", json!({"apply": false}));
++                    return;
++                }
++                let (c2, d2) = hue_slider(ui, hr, &mut hsb);
++                let (row, _) = ui.allocate_exact_size(vec2(240.0, 20.0), Sense::hover());
++                let ar = widgets::flip_rect(
++                    rtl,
++                    row,
++                    Rect::from_min_max(pos2(row.min.x + 48.0, row.min.y + 2.0), pos2(row.max.x - 16.0, row.max.y - 6.0)),
++                );
++                let mut new_alpha = None;
++                if let Some((a, d)) = alpha_slider(ui, ar, color) {
++                    new_alpha = Some((a, d));
++                }
++                (c2, d2, new_alpha)
++            };
+             let mut nc = hsb.to_color().with_alpha(color.a);
+             let mut done = d1 || d2;
+             let mut changed = c1 || c2;
+@@ -1530,6 +1855,9 @@ fn show_picker(app: &mut FigApp, ctx: &egui::Context) {
+                 changed = true;
+                 done |= d;
+             }
++            if hosted {
++                ui.add_space(8.0);
++            }
+             ui.data_mut(|d| d.insert_temp(Id::unique("cp_hsb"), (hsb.h, hsb.s, hsb.b, nc.to_rgba8())));
+             // A Display P3 colour sRGB can't show: the canvas (sRGB) shows the nearest one.
+             if app.session.doc().is_ok_and(|d| d.color_profile.conversion_to(figcraft_color::ColorProfile::Srgb).clips(nc)) {
+@@ -1554,7 +1882,8 @@ fn show_picker(app: &mut FigApp, ctx: &egui::Context) {
+             if done {
+                 finish(app);
+             }
+-            if matches!(paint.kind, PaintKind::Solid { .. })
++            if !compact
++                && matches!(paint.kind, PaintKind::Solid { .. })
+                 && let Some((id, at)) = contrast_layer(app, &target)
+                 && contrast_row(app, ui, id, at, &t)
+             {
+@@ -1575,6 +1904,15 @@ fn show_picker(app: &mut FigApp, ctx: &egui::Context) {
+                 }
+             }
+         }
++        #[cfg(target_arch = "wasm32")]
++        if compact {
++            document_swatches(app, ui, &target, &mut paint);
++            ui.add_space(12.0);
++            return;
++        }
++        if hosted {
++            ui.spacing_mut().item_spacing.y = 8.0;
++        }
+         // The colours used on this page or the recent ones, as the dropdown over them chooses.
+         let sources = [page_colors(app, ui), app.session.recent_colors.iter().take(14).copied().collect()];
+         if let Some(chosen) = swatch_source(ui, &sources) {
+@@ -1588,11 +1926,20 @@ fn show_picker(app: &mut FigApp, ctx: &egui::Context) {
+             });
+         }
+         ui.add_space(12.0);
++    };
++    let closed = pop.show(ctx, open, Hold { rects: &held, escape }, |ui| {
++        if hosted {
++            let max_height = (crate::popover::max_height(screen) - crate::popover::HEADER_H).max(1.0);
++            egui::ScrollArea::vertical().id_salt("cp_options").auto_shrink([false, true]).max_height(max_height).show(ui, |ui| body(ui));
++        } else {
++            body(ui);
++        }
+     });
++    pop.paint_details = details;
+     if closed {
+         set_image_pending(ctx, None);
+         close(app);
+-    } else if pop.tab_clicked && crate::style_picker::open_for_paint(app, &target, pop.rect.min.y) {
++    } else if (pop.tab_clicked || library) && crate::style_picker::open_for_paint(app, &target, pop.rect.min.y) {
+         set_image_pending(ctx, None);
+     } else if app.ui.picker.is_some() {
+         // Kept only while the picker is open: a body that closed it (the eyedropper) doesn't leave
 diff --git a/crates/ui-egui/src/widgets/style_picker.rs b/crates/ui-egui/src/widgets/style_picker.rs
 index 9c5bf07..32ed310 100644
 --- a/crates/ui-egui/src/widgets/style_picker.rs
