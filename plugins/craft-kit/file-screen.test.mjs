@@ -273,6 +273,69 @@ test("refusal Undo carries the captured token into adapter dispatch and never re
 });
 
 for (const legacy of [false, true]) {
+  test(`delayed ${legacy ? "legacy" : "current"} actions cannot follow a private selection change`, async (t) => {
+    const f = await frame(t, () => (legacy ? "invalid_input" : undefined));
+    const calls = [];
+    const bind = (target) => () => calls.push(target);
+    const row = {
+      id: "sort-asc",
+      label: "Sort A to Z",
+      menu: "Data",
+      run: bind("D5:D9"),
+    };
+    const register = () =>
+      setFileActions(
+        "sheet",
+        [{ ...row, menuPath: [{ label: "Sort", icon: "arrowUpDown" }] }],
+        [row],
+      );
+    const menus = () =>
+      f.calls
+        .filter(
+          ([method, data]) =>
+            method === "work-system/files/menu" && data.items.length,
+        )
+        .map(([, data]) => data);
+    const dispatch = async (menu) =>
+      (
+        await f.request("work-system/files/action", {
+          id: row.id,
+          revision: menu.revision,
+        })
+      ).result.accepted;
+
+    const remove = register();
+    t.after(remove);
+    await new Promise((resolve) => setImmediate(resolve));
+    const before = menus().at(-1);
+    const status = Promise.withResolvers();
+    const delayed = status.promise.then(() => dispatch(before));
+    // The public rows are identical, including when a flat fallback reuses a row.
+    row.run = bind("H15:H19");
+    const clear = register();
+    t.after(clear);
+    remove();
+    const after = menus().at(-1);
+    status.resolve();
+    assert.equal(await delayed, false);
+    assert.deepEqual(calls, []);
+    assert.equal(after.revision, before.revision + 1);
+    assert.deepEqual(after.items, before.items);
+    assert.doesNotMatch(JSON.stringify(menus()), /D5:D9|H15:H19/);
+    assert.doesNotThrow(() => structuredClone(after));
+
+    // Notifications and new row objects with the same binding must settle.
+    const count = menus().length;
+    for (let i = 0; i < 3; ++i) {
+      t.after(register());
+      f.screen.dismissNotice();
+    }
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(menus().length, count);
+    assert.equal(await dispatch(after), true);
+    assert.deepEqual(calls, ["H15:H19"]);
+  });
+
   test(`file actions use only the current ${legacy ? "legacy" : "nested"} callback list and revision`, {
     timeout: 5000,
   }, async (t) => {

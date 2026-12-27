@@ -678,8 +678,14 @@ class CraftFileScreen {
       items,
     };
     const signature = JSON.stringify(menu);
-    this.menuCommands = commands;
-    if (signature === this.menuSignature) return;
+    // Equal descriptions can target a different private selection. Bind the
+    // published revision to its callbacks, even if an adapter reuses a row.
+    if (
+      signature === this.menuSignature &&
+      commands.every((item, i) => item.run === this.menuCommands[i]?.run)
+    )
+      return;
+    this.menuCommands = commands.map((item) => ({ ...item, run: item.run }));
     this.menuSignature = signature;
     const revision = ++this.menuRevision;
     void this.host
