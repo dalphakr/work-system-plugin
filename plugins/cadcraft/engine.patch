@@ -1325,7 +1325,7 @@ index 218a2e6..e652400 100644
      ui.horizontal(|ui| {
          if ui.button(crate::tl!("Reset to Defaults")).clicked() {
 diff --git a/crates/ui-egui/src/palettes.rs b/crates/ui-egui/src/palettes.rs
-index 6605d60..1ed46ce 100644
+index 6605d60..17eec1b 100644
 --- a/crates/ui-egui/src/palettes.rs
 +++ b/crates/ui-egui/src/palettes.rs
 @@ -155,7 +155,13 @@ pub fn toolsets(app: &mut CadApp, ui: &mut egui::Ui) {
@@ -1343,7 +1343,15 @@ index 6605d60..1ed46ce 100644
              p.text(
                  tr.center(),
                  egui::Align2::CENTER_CENTER,
-@@ -586,6 +592,10 @@ fn prop_row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
+@@ -579,13 +585,17 @@ pub(crate) fn layers_section(app: &mut CadApp, ui: &mut egui::Ui) {
+     }
+ }
+ 
+-/// Properties row: a right-aligned translated label in a 106-point layout box that exposes a Label node to accessibility and names the control added by `add`.
++/// Translate the property name and use the label to name the controls for accessibility.
+ fn prop_row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
+     data_row(ui, crate::i18n::t(label), add);
+ }
  
  /// A Properties row labelled with the drawing's own text (an attribute tag), shown as it is: a
  /// name that happens to match an interface string must not be translated.
@@ -1359,29 +1367,58 @@ index 6605d60..1ed46ce 100644
  }
  
 +#[cfg(target_arch = "wasm32")]
-+fn value_box(ui: &mut egui::Ui, text: &str, combo: bool, _enabled: bool) -> egui::Response {
-+    selector(ui, text, combo, None)
++fn value_box(ui: &mut egui::Ui, text: &str, combo: bool, enabled: bool) -> egui::Response {
++    crate::workspace::inspector::value_field(ui, text, combo, None, enabled)
 +}
 +
 +#[cfg(not(target_arch = "wasm32"))]
  fn value_box(ui: &mut egui::Ui, text: &str, combo: bool, enabled: bool) -> egui::Response {
      let t = Tokens::get();
      let w = ui.available_width() - 10.0;
-@@ -623,9 +639,11 @@ fn value_box(ui: &mut egui::Ui, text: &str, combo: bool, enabled: bool) -> egui:
+@@ -620,12 +636,22 @@ fn value_box(ui: &mut egui::Ui, text: &str, combo: bool, enabled: bool) -> egui:
+     resp
+ }
+ 
++fn property_input(ui: &mut egui::Ui, te: egui::Id, buf: &mut String, interactive: bool) -> egui::Response {
++    #[cfg(target_arch = "wasm32")]
++    {
++        crate::workspace::inspector::input(ui, te, buf, interactive)
++    }
++    #[cfg(not(target_arch = "wasm32"))]
++    {
++        ui.add_sized([ui.available_width() - 10., 20.], egui::TextEdit::singleline(buf).id(te).font(crate::theme::body()).interactive(interactive))
++    }
++}
++
  /// An editable numeric/text field that commits on Enter or focus loss.
  fn edit_field(ui: &mut egui::Ui, id: egui::Id, value: String) -> Option<String> {
      let mut buf = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| value.clone());
 -    let w = ui.available_width() - 10.0;
      let te = id.with("te");
 -    let resp = ui.add_sized([w, 20.0], egui::TextEdit::singleline(&mut buf).id(te).font(crate::theme::body()));
-+    #[cfg(target_arch = "wasm32")]
-+    let resp = crate::workspace::inspector::input(ui, te, &mut buf);
-+    #[cfg(not(target_arch = "wasm32"))]
-+    let resp = ui.add_sized([ui.available_width() - 10., 20.0], egui::TextEdit::singleline(&mut buf).id(te).font(crate::theme::body()));
++    let resp = property_input(ui, te, &mut buf, true);
      let mut out = None;
      // Keyboard focus from memory: `Response::has_focus` is false while the window itself is
      // unfocused, which dropped the typed text every frame.
-@@ -741,11 +759,21 @@ fn report_bad(app: &mut CadApp, bad: Option<String>) {
+@@ -663,15 +689,13 @@ fn attr_field(ui: &mut egui::Ui, id: egui::Id, a: &cadcraft_engine::AttributeRow
+         // neither a commit nor a new pending buffer may reach the one here now. The field shows
+         // the drawing's value, inert for this frame, and editing resumes on the next one.
+         let mut buf = a.value.clone();
+-        let w = ui.available_width() - 10.0;
+-        ui.add_sized([w, 20.0], egui::TextEdit::singleline(&mut buf).id(te).font(crate::theme::body()).interactive(false));
++        property_input(ui, te, &mut buf, false);
+         return None;
+     }
+     let pending = ui.data(|d| d.get_temp::<PendingAttr>(id));
+     let mut buf = pending.map_or_else(|| a.value.clone(), |p| p.text);
+-    let w = ui.available_width() - 10.0;
+     let te = id.with("te");
+-    let resp = ui.add_sized([w, 20.0], egui::TextEdit::singleline(&mut buf).id(te).font(crate::theme::body()));
++    let resp = property_input(ui, te, &mut buf, true);
+     // Keyboard focus from memory, as in `edit_field`.
+     if ui.memory(|m| m.has_focus(te)) {
+         ui.data_mut(|d| d.insert_temp(id, PendingAttr { row: a.clone(), text: buf.clone() }));
+@@ -741,11 +765,21 @@ fn report_bad(app: &mut CadApp, bad: Option<String>) {
  }
  
  /// A drop-down of `items` showing `current`; returns the item clicked.
@@ -1404,7 +1441,7 @@ index 6605d60..1ed46ce 100644
          // A drawing can have more layers or linetypes than fit on the screen (#3400).
          egui::ScrollArea::vertical().max_height(LAYER_MENU_HEIGHT).show(ui, |ui| {
              for it in items {
-@@ -786,6 +814,7 @@ fn read_only(ui: &mut egui::Ui, text: &str) {
+@@ -786,6 +820,7 @@ fn read_only(ui: &mut egui::Ui, text: &str) {
  
  /// The All and My halves of the Properties header's segmented control, which ends at `right`:
  /// 35 px each, wider where a label needs it (a Tamil "All" does), so labels never overlap.
@@ -1412,7 +1449,7 @@ index 6605d60..1ed46ce 100644
  fn segment_halves(right: f32, top: f32, all_width: f32, my_width: f32) -> (Rect, Rect) {
      let fit = |text: f32| (text + 12.0).max(35.0);
      let my = Rect::from_min_size(pos2(right - fit(my_width), top), vec2(fit(my_width), 18.0));
-@@ -828,6 +857,44 @@ fn selected_types(ui: &egui::Ui, app: &CadApp, sel: &[cadcraft_engine::doc::Hand
+@@ -828,6 +863,44 @@ fn selected_types(ui: &egui::Ui, app: &CadApp, sel: &[cadcraft_engine::doc::Hand
  
  /// The Properties header: All/My, the selection-type filter and the PICKADD / Select Objects /
  /// Quick Select buttons.
@@ -1457,7 +1494,29 @@ index 6605d60..1ed46ce 100644
  fn properties_header(app: &mut CadApp, ui: &mut egui::Ui) {
      let t = Tokens::get();
      let hr = section_header(ui, "Properties");
-@@ -1003,12 +1070,18 @@ fn plot_style_table_row(
+@@ -986,14 +1059,17 @@ fn plot_style_table_row(
+         let shown = if current.is_empty() { "None".to_string() } else { current.to_string() };
+         let new_item = crate::tl!("New...").to_string();
+         let items = std::iter::once("None".to_string()).chain(cadcraft_doc::plot_style_table_names(d)).chain(std::iter::once(new_item.clone()));
+-        match pick_menu(ui, &shown, items) {
++        let enabled = !current.is_empty() && !cadcraft_doc::no_plot_style_table(current);
++        #[cfg(target_arch = "wasm32")]
++        let (picked, edit) = crate::workspace::inspector::with_action(ui, crate::tl!("Edit..."), enabled, |ui| pick_menu(ui, &shown, items));
++        #[cfg(not(target_arch = "wasm32"))]
++        let (picked, edit) = (pick_menu(ui, &shown, items), ui.add_enabled(enabled, egui::Button::new(crate::tl!("Edit...")).small()));
++        match picked {
+             Some(n) if n == new_item => manager = Some((None, Some(crate::plotstyles::Assign::Page(sheet.to_string())))),
+             Some(n) => act("pagesetup", json!({ "layout": sheet, "plotStyleTable": n })),
+             None => {}
+         }
+-        let edit = ui
+-            .add_enabled(!current.is_empty() && !cadcraft_doc::no_plot_style_table(current), egui::Button::new(crate::tl!("Edit...")).small())
+-            .on_hover_text(crate::tl!("Edit this plot style table in the Plot Style Manager"));
++        let edit = edit.on_hover_text(crate::tl!("Edit this plot style table in the Plot Style Manager"));
+         if edit.clicked() {
+             manager = Some((Some(current.to_string()), None));
+         }
+@@ -1003,12 +1079,18 @@ fn plot_style_table_row(
  
  /// Properties palette: the selection's common properties, or the current defaults when nothing is selected; formats lengths per drawing units and dispatches setter commands.
  pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
@@ -1476,16 +1535,34 @@ index 6605d60..1ed46ce 100644
      let h = &d.header;
      // Lengths are shown as the drawing's units say (UNITS), and read back in any format.
      let (lu, lp) = (h.i64("LUNITS", 2), h.i64("LUPREC", 4));
-@@ -1042,7 +1115,7 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
+@@ -1042,7 +1124,8 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
              });
          }
          prop_row(ui, "Color", |ui| {
 -            ui.menu_button(format!("■ {}", crate::i18n::t(&Color::from_aci(h.i64("CECOLOR", 256) as i16).name())), |ui| {
-+            property_menu(ui, format!("■ {}", crate::i18n::t(&Color::from_aci(h.i64("CECOLOR", 256) as i16).name())), |ui| {
++            let color = Color::from_aci(h.i64("CECOLOR", 256) as i16);
++            let choices = |ui: &mut egui::Ui| {
                  for (n, c) in [
                      ("ByLayer", 256),
                      ("ByBlock", 0),
-@@ -1081,7 +1154,7 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
+@@ -1059,7 +1142,15 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
+                         ui.close();
+                     }
+                 }
+-            });
++            };
++            #[cfg(target_arch = "wasm32")]
++            {
++                let layer = d.layer(&h.str("CLAYER", "0")).map_or(Color::WHITE, |layer| layer.color);
++                let resp = selector(ui, crate::i18n::t(&color.name()), true, Some(color.resolve(layer, Color::WHITE)));
++                egui::Popup::from_toggle_button_response(&resp).width(resp.rect.width()).show(choices);
++            }
++            #[cfg(not(target_arch = "wasm32"))]
++            property_menu(ui, format!("■ {}", crate::i18n::t(&color.name())), choices);
+         });
+         prop_row(ui, "Layer", |ui| {
+             if let Some(l) = pick_menu(ui, &h.str("CLAYER", "0"), layers) {
+@@ -1081,7 +1172,7 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
              }
          });
          prop_row(ui, "Lineweight", |ui| {
@@ -1494,7 +1571,7 @@ index 6605d60..1ed46ce 100644
                  for n in ["ByLayer", "ByBlock", "Default"] {
                      if ui.button(crate::i18n::t(n)).clicked() {
                          act("lweight", json!({ "lineweight": n }));
-@@ -1205,6 +1278,9 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
+@@ -1205,6 +1296,9 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
      let mut att_set: Option<Value> = None;
      // A Properties attribute field whose pending text was discarded after a change or removal.
      let mut att_stale = false;
@@ -1504,7 +1581,7 @@ index 6605d60..1ed46ce 100644
      let group = |ui: &mut egui::Ui, title: &str| {
          let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
          ui.painter().rect_filled(r.shrink2(vec2(6.0, 1.0)), 2.0, t.chrome_dark);
-@@ -1212,7 +1288,22 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
+@@ -1212,7 +1306,22 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
      };
      group(ui, "General");
      prop_row(ui, "Color", |ui| {
@@ -1527,7 +1604,7 @@ index 6605d60..1ed46ce 100644
          if let Some(c) = crate::layers::color_button_resolved(
              ui,
              egui::Id::unique(("properties_color", ids)),
-@@ -1226,7 +1317,7 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
+@@ -1226,7 +1335,7 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
          }
      });
      prop_row(ui, "Layer", |ui| {
@@ -1536,7 +1613,7 @@ index 6605d60..1ed46ce 100644
              egui::ScrollArea::vertical().id_salt("properties_layer_menu").max_height(LAYER_MENU_HEIGHT).show(ui, |ui| {
                  for l in &layers {
                      if ui.button(l).clicked() {
-@@ -1238,17 +1329,21 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
+@@ -1238,17 +1347,21 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
          });
      });
      prop_row(ui, "Linetype", |ui| {
@@ -1568,7 +1645,7 @@ index 6605d60..1ed46ce 100644
      });
      prop_row(ui, "Linetype scale", |ui| {
          if let Some(f) = number(edit_field(ui, ui.scope_id().with(("lts", ids)), lts.clone()), &mut bad) {
-@@ -1256,7 +1351,7 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
+@@ -1256,7 +1369,7 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
          }
      });
      prop_row(ui, "Lineweight", |ui| {
@@ -1577,7 +1654,7 @@ index 6605d60..1ed46ce 100644
              for n in ["ByLayer", "ByBlock", "Default"] {
                  if ui.button(crate::i18n::t(n)).clicked() {
                      set = Some(json!({ "handles": ids, "lineweight": n }));
-@@ -1274,8 +1369,7 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
+@@ -1274,8 +1387,7 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
      prop_row(ui, "Transparency", |ui| {
          // A click inside leaves the menu open, so a click on the percentage box starts typing in
          // it instead of closing the menu (#3573); ByLayer and ByBlock close it themselves.
@@ -1587,7 +1664,7 @@ index 6605d60..1ed46ce 100644
              for v in ["ByLayer", "ByBlock"] {
                  if ui.button(crate::i18n::t(v)).clicked() {
                      set = Some(json!({ "handles": ids, "transparency": v }));
-@@ -1301,7 +1395,17 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
+@@ -1301,7 +1413,17 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
                      ui.data_mut(|d| d.remove::<u8>(tid));
                  }
              });
@@ -1606,7 +1683,7 @@ index 6605d60..1ed46ce 100644
      });
      let real = |v: f64| format!("{v:.4}");
      let realx = |v: f64| exact(real(v), v);
-@@ -1400,7 +1504,7 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
+@@ -1400,7 +1522,7 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
              }
              EntityKind::Hatch(hh) => {
                  prop_row(ui, "Pattern", |ui| {
@@ -1615,7 +1692,7 @@ index 6605d60..1ed46ce 100644
                          if let Some(name) = patterns::menu(ui, &hh.pattern, d) {
                              set = Some(json!({ "handles": ids, "pattern": name }));
                              ui.close();
-@@ -1650,7 +1754,7 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
+@@ -1650,7 +1772,7 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
              EntityKind::Hatch(_) => {
                  let pattern = shared("hatch.pattern", &|k| if let EntityKind::Hatch(h) = k { Some(h.pattern.clone()) } else { None });
                  prop_row(ui, "Pattern", |ui| {
@@ -1625,10 +1702,25 @@ index 6605d60..1ed46ce 100644
                              set = Some(json!({ "handles": ids, "pattern": name }));
                              ui.close();
 diff --git a/crates/ui-egui/src/palettes/described.rs b/crates/ui-egui/src/palettes/described.rs
-index 590e5f8..591c391 100644
+index 590e5f8..5ad2a9b 100644
 --- a/crates/ui-egui/src/palettes/described.rs
 +++ b/crates/ui-egui/src/palettes/described.rs
-@@ -34,6 +34,9 @@ pub(super) fn described(ui: &egui::Ui, app: &CadApp, sel: &[Handle]) -> Option<A
+@@ -8,11 +8,13 @@ use std::sync::Arc;
+ use cadcraft_engine::doc::{Drawing, Handle};
+ use cadcraft_engine::properties::{Description, Kind, Row, VARIES};
+ use cadcraft_engine::units::AngleSettings;
++#[cfg(not(target_arch = "wasm32"))]
+ use egui::{Sense, pos2, vec2};
+ use serde_json::{Value, json};
+ 
+-use super::{edit_field, number, value_box};
++use super::{edit_field, number, property_menu, value_box};
+ use crate::CadApp;
++#[cfg(not(target_arch = "wasm32"))]
+ use crate::theme::Tokens;
+ 
+ /// What the engine says the palette shows for `sel`, worked out again only when the drawing,
+@@ -34,6 +36,9 @@ pub(super) fn described(ui: &egui::Ui, app: &CadApp, sel: &[Handle]) -> Option<A
  }
  
  /// A group header, as the palette draws General and Geometry.
@@ -1638,6 +1730,107 @@ index 590e5f8..591c391 100644
  fn group(ui: &mut egui::Ui, title: &str) {
      let t = Tokens::get();
      let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
+@@ -107,27 +112,9 @@ struct Rows<'a> {
+ 
+ fn described_row(ui: &mut egui::Ui, rows: &Rows<'_>, row: &Row, edit: &mut Option<Edit>, bad: &mut Option<String>) {
+     let Rows { d, ids, angles, text_style } = *rows;
+-    let t = Tokens::get();
+     let key = row.key;
+     let mut picked: Option<Value> = None;
+-    ui.horizontal(|ui| {
+-        // The label: in the accent color where a dimension overrides its style, with a menu
+-        // that goes back to the style's value.
+-        let color = if row.overridden { t.accent } else { t.text_dim };
+-        let mut job = egui::text::LayoutJob::simple(crate::i18n::t(row.label).to_string(), crate::theme::body(), color, 106.0);
+-        job.halign = egui::Align::RIGHT;
+-        let galley = ui.painter().layout_job(job);
+-        let sense = if row.overridden { Sense::click() } else { Sense::hover() };
+-        let (lr, resp) = ui.allocate_exact_size(vec2(118.0, galley.size().y.max(22.0)), sense);
+-        ui.painter().galley(pos2(lr.right() - 6.0, lr.center().y - galley.size().y / 2.0), galley, color);
+-        if row.overridden {
+-            resp.on_hover_text(crate::tl!("Overrides the dimension style. Right-click to use the style's value.")).context_menu(|ui| {
+-                if ui.button(crate::tl!("Use the style's value")).clicked() {
+-                    *edit = Some(Edit { params: json!({ "handles": ids, "clear": [key] }), label: row.label });
+-                    ui.close();
+-                }
+-            });
+-        }
++    let add = |ui: &mut egui::Ui| {
+         let shown = shown(row);
+         if !row.editable {
+             let tip = note(row, text_style).unwrap_or_else(|| crate::tl!("Read-only").to_string());
+@@ -155,7 +142,7 @@ fn described_row(ui: &mut egui::Ui, rows: &Rows<'_>, row: &Row, edit: &mut Optio
+                 }
+             }
+             Kind::Bool => {
+-                ui.menu_button(shown, |ui| {
++                property_menu(ui, shown, |ui| {
+                     for (v, label) in [(true, "Yes"), (false, "No")] {
+                         if ui.button(crate::i18n::t(label)).clicked() {
+                             picked = Some(json!(v));
+@@ -167,7 +154,7 @@ fn described_row(ui: &mut egui::Ui, rows: &Rows<'_>, row: &Row, edit: &mut Optio
+             Kind::Choice | Kind::TextStyle | Kind::DimStyle => {
+                 // Choice labels are ours to translate; style names are the drawing's.
+                 let translate = row.kind == Kind::Choice;
+-                ui.menu_button(shown, |ui| {
++                property_menu(ui, shown, |ui| {
+                     for o in &row.options {
+                         let label = if translate { crate::i18n::t(&o.label).to_string() } else { o.label.clone() };
+                         if ui.button(label).clicked() {
+@@ -178,7 +165,7 @@ fn described_row(ui: &mut egui::Ui, rows: &Rows<'_>, row: &Row, edit: &mut Optio
+                 });
+             }
+             Kind::Color => {
+-                ui.menu_button(format!("■ {shown}"), |ui| {
++                property_menu(ui, format!("■ {shown}"), |ui| {
+                     for (n, c) in [
+                         ("ByBlock", 0),
+                         ("ByLayer", 256),
+@@ -204,7 +191,7 @@ fn described_row(ui: &mut egui::Ui, rows: &Rows<'_>, row: &Row, edit: &mut Optio
+                 let names = std::iter::once("ByBlock".to_string()).chain(
+                     d.linetypes.iter().map(|l| l.name.clone()).filter(|n| !n.eq_ignore_ascii_case("ByLayer") && !n.eq_ignore_ascii_case("ByBlock")),
+                 );
+-                ui.menu_button(shown, |ui| {
++                property_menu(ui, shown, |ui| {
+                     for n in names {
+                         let label = if n == "ByBlock" { crate::i18n::t("ByBlock").to_string() } else { n.clone() };
+                         if ui.button(label).clicked() {
+@@ -219,7 +206,34 @@ fn described_row(ui: &mut egui::Ui, rows: &Rows<'_>, row: &Row, edit: &mut Optio
+                 value_box(ui, &shown, false, false);
+             }
+         }
+-    });
++    };
++    #[cfg(target_arch = "wasm32")]
++    let resp = crate::workspace::inspector::property_row(ui, crate::i18n::t(row.label), row.overridden, add);
++    #[cfg(not(target_arch = "wasm32"))]
++    let resp = ui
++        .horizontal(|ui| {
++            let t = Tokens::get();
++            // The label: in the accent color where a dimension overrides its style, with a menu
++            // that goes back to the style's value.
++            let color = if row.overridden { t.accent } else { t.text_dim };
++            let mut job = egui::text::LayoutJob::simple(crate::i18n::t(row.label).to_string(), crate::theme::body(), color, 106.0);
++            job.halign = egui::Align::RIGHT;
++            let galley = ui.painter().layout_job(job);
++            let sense = if row.overridden { Sense::click() } else { Sense::hover() };
++            let (lr, resp) = ui.allocate_exact_size(vec2(118.0, galley.size().y.max(22.0)), sense);
++            ui.painter().galley(pos2(lr.right() - 6.0, lr.center().y - galley.size().y / 2.0), galley, color);
++            add(ui);
++            resp
++        })
++        .inner;
++    if row.overridden {
++        resp.on_hover_text(crate::tl!("Overrides the dimension style. Right-click to use the style's value.")).context_menu(|ui| {
++            if ui.button(crate::tl!("Use the style's value")).clicked() {
++                *edit = Some(Edit { params: json!({ "handles": ids, "clear": [key] }), label: row.label });
++                ui.close();
++            }
++        });
++    }
+     if let Some(v) = picked.filter(|v| row.varies || *v != row.value) {
+         *edit = Some(Edit { params: json!({ "handles": ids, key: v }), label: row.label });
+     }
 diff --git a/crates/ui-egui/src/shortcut_menus.rs b/crates/ui-egui/src/shortcut_menus.rs
 index 35536d8..62e874b 100644
 --- a/crates/ui-egui/src/shortcut_menus.rs
@@ -2610,10 +2803,10 @@ index 0000000..48e6ecd
 +}
 diff --git a/crates/ui-egui/src/workspace/inspector.rs b/crates/ui-egui/src/workspace/inspector.rs
 new file mode 100644
-index 0000000..17973eb
+index 0000000..369f938
 --- /dev/null
 +++ b/crates/ui-egui/src/workspace/inspector.rs
-@@ -0,0 +1,309 @@
+@@ -0,0 +1,346 @@
 +//! One fixed web inspector. The desktop docking tree and the full layer manager
 +//! remain available for custom arrangements and advanced layer operations.
 +use super::*;
@@ -2686,16 +2879,27 @@ index 0000000..17973eb
 +    let g = ui.painter().layout_job(job);
 +    ui.painter().with_clip_rect(r).galley(r.left_center() - vec2(0., g.size().y / 2.), g, color);
 +}
-+fn field(ui: &Ui, r: Rect, focused: bool) {
++const CONTROL_HEIGHT: f32 = 28.;
++const ROW_HEIGHT: f32 = 32.;
++const LABEL_WIDTH: f32 = 104.;
++const COLUMN_GAP: f32 = 8.;
++const INSET: f32 = 12.;
++
++fn field_frame(focused: bool) -> egui::Frame {
 +    let color = if focused { neutral(163, 115) } else { neutral(229, 64) };
-+    ui.painter().rect_filled(r, 8., neutral(255, 22));
-+    ui.painter().rect_stroke(r, 8., Stroke::new(1., color), egui::StrokeKind::Inside);
++    egui::Frame::NONE.fill(neutral(255, 22)).corner_radius(8.).stroke(Stroke::new(1., color)).inner_margin(egui::Margin::symmetric(8, 0))
 +}
 +
 +pub(crate) fn selector(ui: &mut Ui, text: &str, arrow: bool, color: Option<Rgb>) -> Response {
++    value_field(ui, text, arrow, color, true)
++}
++
++pub(crate) fn value_field(ui: &mut Ui, text: &str, arrow: bool, color: Option<Rgb>, interactive: bool) -> Response {
 +    let t = Tokens::get();
-+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width().max(1.), 28.), Sense::click());
-+    field(ui, r, resp.has_focus());
++    let sense = if interactive { Sense::click() } else { Sense::hover() };
++    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width().max(1.), CONTROL_HEIGHT), sense);
++    let frame = field_frame(resp.has_focus());
++    ui.painter().rect(r, frame.corner_radius, frame.fill, frame.stroke, egui::StrokeKind::Inside);
 +    let mut area = r.shrink2(vec2(9., 0.));
 +    if let Some(c) = color {
 +        swatch(ui, Rect::from_center_size(area.left_center() + vec2(6., 0.), vec2(12., 12.)), c);
@@ -2708,20 +2912,24 @@ index 0000000..17973eb
 +    } else {
 +        ui.painter().with_clip_rect(area).text(area.right_center(), Align2::RIGHT_CENTER, text, regular(), t.text);
 +    }
-+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, resp.enabled(), text));
++    let role = if interactive { egui::Role::Button } else { egui::Role::Label };
++    resp.widget_info(|| egui::WidgetInfo::labeled(role, resp.enabled(), text));
 +    if text_width(ui, text, regular()) > area.width() { resp.on_hover_text(text) } else { resp }
 +}
 +
-+pub(crate) fn input(ui: &mut Ui, te: egui::Id, buf: &mut String) -> Response {
-+    let r = Rect::from_min_size(ui.next_widget_position(), vec2(ui.available_width().max(1.), 28.));
-+    field(ui, r, ui.memory(|m| m.has_focus(te)));
-+    ui.add_sized(
-+        r.size(),
++/// The editor paints its own frame so the text, pointer target and border
++/// share the same rectangle even in a vertically centered horizontal row.
++pub(crate) fn input(ui: &mut Ui, te: egui::Id, buf: &mut String, interactive: bool) -> Response {
++    let size = vec2(ui.available_width().max(1.), CONTROL_HEIGHT);
++    let frame = field_frame(interactive && ui.memory(|m| m.has_focus(te)));
++    ui.add(
 +        egui::TextEdit::singleline(buf)
 +            .id(te)
++            .interactive(interactive)
 +            .font(regular())
-+            .frame(egui::Frame::NONE)
-+            .margin(egui::Margin::symmetric(8, 0))
++            .desired_width(size.x)
++            .min_size(size)
++            .frame(frame)
 +            .align(Align2::RIGHT_CENTER),
 +    )
 +}
@@ -2735,21 +2943,43 @@ index 0000000..17973eb
 +    ui.painter().text(r.left_center() + vec2(12., 0.), Align2::LEFT_CENTER, title, medium(), Tokens::get().text_dim);
 +}
 +pub(crate) fn property(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
++    property_row(ui, label, false, add);
++}
++
++/// Reserve one row before building its controls. A wide child (e.g. a
++/// drawing-defined menu item) cannot change the width of subsequent rows.
++pub(crate) fn property_row(ui: &mut Ui, label: &str, overridden: bool, add: impl FnOnce(&mut Ui)) -> Response {
 +    let t = Tokens::get();
-+    ui.horizontal(|ui| {
-+        ui.spacing_mut().item_spacing = vec2(0., 0.);
-+        ui.add_space(12.);
-+        let (r, resp) = ui.allocate_exact_size(vec2(104., 32.), Sense::hover());
-+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, resp.enabled(), label));
-+        truncated(ui, r, label, regular(), t.text_dim);
-+        if text_width(ui, label, regular()) > r.width() {
-+            resp.clone().on_hover_text(label);
-+        }
-+        ui.add_space(8.);
-+        ui.allocate_ui(vec2((ui.available_width() - 12.).max(1.), 28.), |ui| {
-+            ui.label_inputs_by(resp.id, add);
-+        });
-+    });
++    let row = take(ui, ROW_HEIGHT).shrink2(vec2(INSET, 0.));
++    let label_width = LABEL_WIDTH.min((row.width() - COLUMN_GAP - 64.).max(1.));
++    let label_rect = Rect::from_min_size(row.min, vec2(label_width, ROW_HEIGHT));
++    let sense = if overridden { Sense::click() } else { Sense::hover() };
++    let response = ui.interact(label_rect, ui.next_auto_id().with("prop-label"), sense);
++    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, response.enabled(), label));
++    let color = if overridden { t.accent } else { t.text_dim };
++    let mut job = egui::text::LayoutJob::simple(label.into(), regular(), color, label_width);
++    job.wrap.max_rows = 2;
++    let text = ui.painter().layout_job(job);
++    if text.elided {
++        response.clone().on_hover_text(label);
++    }
++    ui.painter().with_clip_rect(label_rect).galley(label_rect.left_center() - vec2(0., text.size().y / 2.), text, color);
++    let left = label_rect.right() + COLUMN_GAP;
++    let rect = Rect::from_min_size(pos2(left, row.center().y - CONTROL_HEIGHT / 2.), vec2((row.right() - left).max(1.), CONTROL_HEIGHT));
++    let mut cell = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
++    cell.label_inputs_by(response.id, add);
++    response
++}
++
++/// Split the value column before the selector consumes available_width.
++/// Reserve the same space whether the auxiliary action is enabled or not.
++pub(crate) fn with_action<T>(ui: &mut Ui, label: &str, enabled: bool, add: impl FnOnce(&mut Ui) -> T) -> (T, Response) {
++    let gap = 2.;
++    let width = (text_width(ui, label, regular()).ceil() + 12.).min((ui.available_width() - gap).max(1.));
++    let value = ui.allocate_ui(vec2((ui.available_width() - width - gap).max(1.), CONTROL_HEIGHT), add).inner;
++    ui.add_space(gap);
++    let button = egui::Button::new(egui::RichText::new(label).font(regular())).small().corner_radius(8.).min_size(vec2(width, CONTROL_HEIGHT));
++    (value, ui.add_enabled(enabled, button))
 +}
 +
 +#[derive(Clone, Default)]
