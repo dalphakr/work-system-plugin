@@ -8,7 +8,6 @@ import nanumGothic from "./fonts/NanumGothic-Regular.ttf?inline";
 import { watchEngine } from "./outputs.ts";
 import { installStorage } from "./preferences.ts";
 import { installPicker } from "./project-files.ts";
-import { screen } from "./screen.ts";
 import { wordcraft } from "./wordcraft.ts";
 
 // Before the kit starts: the engine reads its storage as it starts, and these
@@ -23,18 +22,9 @@ watchEngine(
     restoreAccess();
   },
 );
-// A host popup takes focus out of the frame. Reserve the same selection
-// slot until focus returns so the page and its hit targets do not jump.
-function hostFocus(away: boolean) {
-  const { page, id, preview } = screen;
-  if (!preview && page && id !== undefined)
-    void page
-      .execute("ui.workSystem", { action: "hostFocus", doc: id, away })
-      .catch(() => {});
-}
-window.addEventListener("blur", () => hostFocus(true));
-window.addEventListener("focus", () => hostFocus(false));
-
+// The host keeps keyboard focus on its menu trigger after Escape. A frame
+// blur therefore cannot tell us whether a menu is open. The document
+// selection controls the formatting bar across focus and theme changes.
 startCraftFile(
   withDocumentFonts(wordcraft, { "NanumGothic-Regular.ttf": nanumGothic }),
 );

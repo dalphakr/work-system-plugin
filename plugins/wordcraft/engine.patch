@@ -61,6 +61,113 @@ index 1aec916..336f337 100644
      /// The folder user fonts are stored in, if any ([`FontDb::load_user_fonts`]).
      pub fn user_font_dir(&self) -> Option<PathBuf> {
          self.read_user().dir.clone()
+diff --git a/crates/layout/src/display/lines.rs b/crates/layout/src/display/lines.rs
+index 4e6539f..4ccaf05 100644
+--- a/crates/layout/src/display/lines.rs
++++ b/crates/layout/src/display/lines.rs
+@@ -431,6 +431,37 @@ fn word_spans(pl: &ParaLayout, line: &crate::para::Line, (k0, k1): (usize, usize
+ 
+ fn comment_backgrounds(ctx: &LineContext<'_, '_, '_>, out: &mut Vec<Draw>) {
+     let Some(para) = ctx.para.filter(|_| ctx.opts.markup && ctx.opts.revisions.comments) else { return };
++    if ctx.opts.workspace_review {
++        // Track each ID independently so an overlapping range never steals
++        // the active thread's highlight. The same spans handle bidi text.
++        let mut open = std::collections::BTreeMap::new();
++        let mut ranges = Vec::new();
++        for off in para.object_offsets() {
++            match para.object_at(off) {
++                Some(InlineObject::CommentStart { id }) => {
++                    open.insert(*id, off);
++                }
++                Some(InlineObject::CommentEnd { id }) => ranges.push((*id, open.remove(id).unwrap_or(0), off)),
++                _ => {}
++            }
++        }
++        ranges.extend(open.into_iter().map(|(id, start)| (id, start, para.len())));
++        ranges.sort_by_key(|(id, _, _)| Some(*id) == ctx.opts.active_comment);
++        for (id, start, end) in ranges {
++            let a = start.max(ctx.line.start);
++            let b = end.min(ctx.line.stop);
++            if b <= a {
++                continue;
++            }
++            let color = if ctx.opts.active_comment == Some(id) { Rgb(246, 197, 107) } else { Rgb(251, 227, 182) };
++            for (x0, x1) in ctx.pl.x_spans(ctx.li, a, b) {
++                if x1 > x0 {
++                    out.push(Draw::Fill { rect: Rect::new(ctx.x + x0, ctx.top, x1 - x0, ctx.line.height), color, alpha: ctx.alpha, text_bg: false });
++                }
++            }
++        }
++        return;
++    }
+     let mut open: Option<usize> = None;
+     let mut ranges = Vec::new();
+     for off in para.object_offsets() {
+diff --git a/crates/layout/src/display/options.rs b/crates/layout/src/display/options.rs
+index ced8387..aa9b5b2 100644
+--- a/crates/layout/src/display/options.rs
++++ b/crates/layout/src/display/options.rs
+@@ -46,6 +46,9 @@ pub struct DisplayOptions {
+     pub hide_ink: bool,
+     /// How tracked changes and comments are marked when `markup` is on (Track Changes Options).
+     pub revisions: MarkupOptions,
++    /// Editor chrome only. Print and file renderers leave these unset.
++    pub workspace_review: bool,
++    pub active_comment: Option<u32>,
+     /// Leave this object out of the page: while it is dragged, the preview under the pointer
+     /// stands in for it, so the page must not also show it where it was.
+     pub hide_object: Option<wordcraft_doc::Pos>,
+@@ -62,6 +65,8 @@ impl Default for DisplayOptions {
+             placeholders: false,
+             hide_ink: false,
+             revisions: MarkupOptions::default(),
++            workspace_review: false,
++            active_comment: None,
+             hide_object: None,
+         }
+     }
+diff --git a/crates/layout/src/display/page.rs b/crates/layout/src/display/page.rs
+index 7e7e254..c1b63e6 100644
+--- a/crates/layout/src/display/page.rs
++++ b/crates/layout/src/display/page.rs
+@@ -99,7 +99,7 @@ fn dimming(opts: &DisplayOptions) -> (f32, f32) {
+ 
+ fn body_change_bars(doc: &Document, page: &Page, items: &[Placed], opts: &DisplayOptions, alpha: f32, out: &mut Vec<Draw>) {
+     if opts.markup && (opts.revisions.insertions_deletions || opts.revisions.formatting) && opts.revisions.changed_lines != ChangeBar::None {
+-        change_bars(doc, page, items, &opts.revisions, alpha, out);
++        change_bars(doc, page, items, &opts.revisions, opts.workspace_review, alpha, out);
+     }
+ }
+ 
+@@ -365,15 +365,16 @@ pub const CHANGE_BAR: Rgb = Rgb(0x50, 0x50, 0x50);
+ 
+ /// Bars in the margin beside body lines with tracked insertions or deletions, or (when shown)
+ /// tracked formatting changes of their text, paragraph or paragraph mark.
+-fn change_bars(doc: &Document, page: &Page, items: &[Placed], m: &MarkupOptions, alpha: f32, out: &mut Vec<Draw>) {
++fn change_bars(doc: &Document, page: &Page, items: &[Placed], m: &MarkupOptions, workspace: bool, alpha: f32, out: &mut Vec<Draw>) {
+     // Outside: the left margin, or the outer one of a right-hand page with mirrored margins.
+     let right = match m.changed_lines {
+         ChangeBar::Right => true,
+         ChangeBar::Outside => doc.settings.mirror_margins && page.number % 2 == 1,
+         _ => false,
+     };
+-    let bx = if right { page.body.right() + 9.0 } else { page.body.x - 9.0 };
+-    let color = m.changed_lines_color.unwrap_or(CHANGE_BAR);
++    let gap = if workspace { 18.0 } else { 9.0 };
++    let bx = if right { page.body.right() + gap } else { page.body.x - gap };
++    let color = m.changed_lines_color.unwrap_or(if workspace { Rgb(115, 115, 115) } else { CHANGE_BAR });
+     for it in items {
+         let Placed::Lines { story, path, para: pl, l0, l1, y, turn, .. } = it else { continue };
+         if turn.is_turned() {
+@@ -399,7 +400,7 @@ fn change_bars(doc: &Document, page: &Page, items: &[Placed], m: &MarkupOptions,
+                     y0: top,
+                     x1: bx,
+                     y1: top + line.height,
+-                    width: 0.75,
++                    width: if workspace { 1.5 } else { 0.75 },
+                     color,
+                     stroke: Stroke::Solid,
+                     alpha,
 diff --git a/crates/ui-egui/assets/Geist-Regular.ttf b/crates/ui-egui/assets/Geist-Regular.ttf
 new file mode 100644
 index 0000000000000000000000000000000000000000..b0cc40e4f0c876045b4dbb2767565a50b8ce052f
@@ -602,10 +709,10 @@ index 0242d08..0964058 100644
          out.regions
 diff --git a/crates/ui-egui/src/app/workspace.rs b/crates/ui-egui/src/app/workspace.rs
 new file mode 100644
-index 0000000..cea6418
+index 0000000..4a96a70
 --- /dev/null
 +++ b/crates/ui-egui/src/app/workspace.rs
-@@ -0,0 +1,295 @@
+@@ -0,0 +1,293 @@
 +//! One embedded editor, one project document. Only the fixed actions below enter the
 +//! interactive command path. The page cannot supply a command id, path or arguments.
 +use super::command_board::command_enabled;
@@ -617,7 +724,6 @@ index 0000000..cea6418
 +    pub(crate) read_only: bool,
 +    pub(crate) expanded: bool,
 +    pub(crate) auto_fit: bool,
-+    pub(crate) host_menu: bool,
 +}
 +
 +const SPACING: [(&str, f32); 6] =
@@ -642,6 +748,7 @@ index 0000000..cea6418
 +        for (id, active) in [
 +            ("track", s.doc.settings.track_changes),
 +            ("ruler", s.view.ruler),
++            ("comments", s.view.comments_pane),
 +            ("bullets", lists.bullets),
 +            ("numbering", lists.numbering),
 +            ("draw-table", self.canvas.table_tool == Some(crate::table_pen::TableTool::Draw)),
@@ -735,7 +842,7 @@ index 0000000..cea6418
 +        let doc = self.session.document_id();
 +        let action = p.get("action").and_then(Value::as_str).unwrap_or("");
 +        if action == "mount" && p.get("doc").and_then(Value::as_u64) == Some(doc) {
-+            self.chrome.workspace = Workspace { linked: Some(doc), read_only: true, expanded: false, auto_fit: true, host_menu: false };
++            self.chrome.workspace = Workspace { linked: Some(doc), read_only: true, expanded: false, auto_fit: true };
 +            self.ui.backstage = false;
 +            self.chrome.search = false;
 +            self.ui.tab = "Home".into();
@@ -751,13 +858,6 @@ index 0000000..cea6418
 +        }
 +        if !self.embedded() || self.chrome.workspace.linked != p.get("doc").and_then(Value::as_u64) {
 +            return Err("The project document changed.".into());
-+        }
-+        if action == "hostFocus" {
-+            self.chrome.workspace.host_menu = p.get("away").and_then(Value::as_bool).unwrap_or(false);
-+            if let Some(ctx) = &self.ctx {
-+                ctx.request_repaint();
-+            }
-+            return Ok(json!({}));
 +        }
 +        if action == "access" {
 +            let read_only = p.get("readOnly").and_then(Value::as_bool).unwrap_or(true);
@@ -882,7 +982,12 @@ index 0000000..cea6418
 +        let view = &mut self.session.view;
 +        // The reference uses stepped zoom for a Letter page. Preserve the
 +        // actual page size and also fit wider paper, including landscape.
-+        let target = if width <= 400.0 {
++        // The document comments pane leaves exactly a full page on
++        // desktop. Keep the authored paper size when it fits next to it.
++        let alongside = view.comments_pane && width >= paper + 2.0;
++        let target = if alongside {
++            1.0_f32
++        } else if width <= 400.0 {
 +            0.4_f32
 +        } else if width <= 472.0 {
 +            0.46
@@ -898,7 +1003,7 @@ index 0000000..cea6418
 +            1.0
 +        };
 +        view.fit.clear();
-+        view.zoom = target.min((width - 32.0) / paper.max(1.0)).max(0.1);
++        view.zoom = target.min((width - if alongside { 2.0 } else { 32.0 }) / paper.max(1.0)).max(0.1);
 +    }
 +}
 diff --git a/crates/ui-egui/src/backstage.rs b/crates/ui-egui/src/backstage.rs
@@ -1014,6 +1119,25 @@ index 35d3e1b..34ce621 100644
      let caret = caret_after.or(caret);
      app.canvas.page_keys = source.into_keys();
      let side = out.spacing.side as f32;
+diff --git a/crates/ui-egui/src/canvas/balloons.rs b/crates/ui-egui/src/canvas/balloons.rs
+index 69f0359..afd0008 100644
+--- a/crates/ui-egui/src/canvas/balloons.rs
++++ b/crates/ui-egui/src/canvas/balloons.rs
+@@ -34,6 +34,14 @@ struct BalloonItems {
+ /// Delete (the same commands as the Comments pane).
+ pub(crate) fn balloons(app: &mut WordApp, ui: &mut Ui, out: &craft::pages::ui::PageViewOutput, layout: &DocLayout) {
+     app.canvas.balloon_rects.clear();
++    // The docked list takes ownership of selection and drafts while the
++    // margin balloons are hidden. Do not commit on every paint pass.
++    if app.embedded() && app.session.view.comments_pane {
++        if app.canvas.selected_balloon().is_some_and(|id| !app.session.doc.comments.contains_key(&id)) {
++            deselect_balloon(app);
++        }
++        return;
++    }
+     let mw = markup_width(app);
+     let float = floating_comments(app);
+     if app.canvas.selected_balloon().is_some_and(|id| (mw <= 0.0 && !float) || !app.session.doc.comments.contains_key(&id)) {
 diff --git a/crates/ui-egui/src/canvas/context_menu.rs b/crates/ui-egui/src/canvas/context_menu.rs
 index 76fb4be..1670c67 100644
 --- a/crates/ui-egui/src/canvas/context_menu.rs
@@ -1199,8 +1323,29 @@ index 76fb4be..1670c67 100644
 +fn docs_slot(ui: &Ui, app: &WordApp) -> Option<craft::ui::primitives::PaintSlot> {
 +    app.embedded().then(|| craft::ui::primitives::PaintSlot::reserve(ui.painter()))
 +}
+diff --git a/crates/ui-egui/src/canvas/pages.rs b/crates/ui-egui/src/canvas/pages.rs
+index 7d270b1..4d0b02d 100644
+--- a/crates/ui-egui/src/canvas/pages.rs
++++ b/crates/ui-egui/src/canvas/pages.rs
+@@ -29,6 +29,7 @@ pub(super) fn view_key(app: &WordApp, dim_body: bool, hidden: Option<&Pos>) -> u
+     (v.marks, app.session.prefs.marks, v.show_markup, v.dark_mode, wordcraft_render::DARK_PAPER, v.hide_ink, v.draw.replay).hash(&mut h);
+     (v.read_mode, v.read_page_color, app.session.prefs.paper_color).hash(&mut h);
+     app.session.prefs.markup.hash(&mut h);
++    (app.embedded(), crate::panes::active_comment(app)).hash(&mut h);
+     dim_body.hash(&mut h);
+     app.session.doc.settings.page_color.map(|c| (c.0, c.1, c.2)).hash(&mut h);
+     let _ = write!(HashFmt(&mut h), "{:?}|{:?}", app.session.doc.settings.page_picture, app.session.doc.settings.watermark);
+@@ -195,6 +196,8 @@ pub(super) fn page_render_options(app: &WordApp, dim_body: bool) -> wordcraft_re
+     // Ink Replay draws the ink itself, stroke by stroke, over pages without it.
+     opts.display.hide_ink = app.session.view.hide_ink || app.session.view.draw.replay;
+     opts.display.revisions = app.session.prefs.markup.clone();
++    opts.display.workspace_review = app.embedded();
++    opts.display.active_comment = crate::panes::active_comment(app);
+     opts.dark = dark_page(app);
+     opts.dark_paper = wordcraft_render::DARK_PAPER;
+     // A screen tint (View › Paper color) paints the page, unless the page is drawn dark.
 diff --git a/crates/ui-egui/src/chrome.rs b/crates/ui-egui/src/chrome.rs
-index 262eb37..5e080a6 100644
+index 262eb37..fef2f02 100644
 --- a/crates/ui-egui/src/chrome.rs
 +++ b/crates/ui-egui/src/chrome.rs
 @@ -14,6 +14,7 @@ pub(crate) mod title_bar;
@@ -1211,7 +1356,21 @@ index 262eb37..5e080a6 100644
      /// The Undo drop-down.
      pub(crate) undo: bool,
      /// The actions marked in the open Undo drop-down; back to none whenever the drop-down is closed.
-@@ -573,6 +574,9 @@ impl WordApp {
+@@ -353,7 +354,12 @@ impl WordApp {
+     /// Version stamp for `AppShell`'s `ribbon` / `ribbonDrop` slots (`None` when dropped down, Backstage, or Keytips are active).
+     pub(crate) fn ribbon_slot_version(&self) -> Option<u64> {
+         use std::hash::{Hash as _, Hasher as _};
+-        if self.ribbon_dropped || self.ui.backstage || self.keytips_active || !self.dialog_host.is_empty() {
++        if (self.embedded() && self.ui.tab == "Table Layout")
++            || self.ribbon_dropped
++            || self.ui.backstage
++            || self.keytips_active
++            || !self.dialog_host.is_empty()
++        {
+             return None;
+         }
+         let mut h = std::collections::hash_map::DefaultHasher::new();
+@@ -573,6 +579,9 @@ impl WordApp {
          self.session.view.read_height.to_bits().hash(&mut h);
          self.session.view.read_line_spacing.map(f32::to_bits).hash(&mut h);
          self.session.view.read_column_width.map(f32::to_bits).hash(&mut h);
@@ -2162,11 +2321,503 @@ index c10bfc4..93ae6c3 100644
                  ),
                  GroupSpec::new(
                      Some(tl!("Personalize")),
+diff --git a/crates/ui-egui/src/panes.rs b/crates/ui-egui/src/panes.rs
+index d259b4f..7d8febe 100644
+--- a/crates/ui-egui/src/panes.rs
++++ b/crates/ui-egui/src/panes.rs
+@@ -21,7 +21,7 @@ mod state;
+ 
+ use comments::comments;
+ pub(crate) use comments::{
+-    after_comment_command, bind_balloon_comment_draft, commit_comment, commit_open_comment_edit, commit_reply, flush_comment_drafts,
++    active_comment, after_comment_command, bind_balloon_comment_draft, commit_comment, commit_open_comment_edit, commit_reply, flush_comment_drafts,
+     flush_parked_comment_drafts, flush_resolved_reply_draft, has_comment_drafts, reconcile_active_comment_draft, reconcile_comment_draft,
+     resolved_comment_draft, set_comment_draft, state_has_drafts,
+ };
+@@ -180,7 +180,13 @@ fn pane_body(app: &mut WordApp, ui: &mut Ui, pane: Pane) {
+ 
+ impl PaneContent<Pane> for Content<'_, '_> {
+     fn spec(&self, pane: &Pane) -> PaneSpec {
+-        pane.spec(&self.size)
++        let mut spec = pane.spec(&self.size);
++        if *pane == Pane::Comments && self.app.borrow().embedded() {
++            spec.title = tl!("Document comments").to_owned().into();
++            spec.title_bar = false;
++            spec.collection_body = true;
++        }
++        spec
+     }
+ 
+     fn state(&self, pane: &Pane) -> Option<PaneState> {
+diff --git a/crates/ui-egui/src/panes/comments.rs b/crates/ui-egui/src/panes/comments.rs
+index 7019463..b58e882 100644
+--- a/crates/ui-egui/src/panes/comments.rs
++++ b/crates/ui-egui/src/panes/comments.rs
+@@ -15,10 +15,15 @@ use wordcraft_doc::{Document, StoryRef};
+ use wordcraft_engine::Session;
+ 
+ use super::WordApp;
++mod workspace;
++pub(crate) use workspace::active_comment;
+ 
+ /// Draws the Comments pane: New Comment and comment and reply cards with edit, go-to, reply, resolve or
+ /// reopen, and delete actions.
+ pub(super) fn comments(app: &mut WordApp, ui: &mut Ui) {
++    if app.embedded() {
++        return workspace::panel(app, ui);
++    }
+     let ctx = ui.ctx().clone();
+     if Button::new(tl!("New Comment").to_owned()).icon(IconSpec::svg(IconId::new("newComment"))).show(ui).clicked() {
+         let _ = app.run("review.newComment", json!({"text": ""}));
+@@ -210,20 +215,27 @@ fn comment_field(app: &mut WordApp, ui: &mut Ui, document: u64, id: u32, resolve
+     let shown = draft.unwrap_or_else(|| app.session.doc.plain_text(StoryRef::Part(part)));
+     // Resolved text stays visible, but the card cannot start or commit an edit until reopened.
+     // There is room for one edit draft. A new field must not replace one waiting for Reopen.
+-    let editable = !resolved && !draft_blocked && crate::app::command_board::command_enabled(app, "review.editComment");
++    let editable = !resolved
++        && !draft_blocked
++        && (!app.embedded() || !app.chrome.workspace.read_only)
++        && crate::app::command_board::command_enabled(app, "review.editComment");
+     let field = ui.make_persistent_id(("comment_edit", document, id));
+     if app.canvas.pending_comment_focus == Some((document, id)) && editable && focus::request(ui.ctx(), FocusTarget::Id(field)) {
+         app.canvas.pending_comment_focus = None;
+         app.canvas.focus_pending = false;
+     }
+-    let out = TextField::new(tl!("Comment").to_owned(), Bind::given(shown))
+-        .id(field)
+-        .lines(FIELD_LINES)
+-        .max_lines(COMMENT_ROWS)
+-        .sizing(Sizing::FillWidth)
+-        .placeholder(tl!("Add a comment").to_owned())
+-        .enabled(editable)
+-        .show(ui);
++    let out = if app.embedded() {
++        workspace::editor(ui, app, field, shown, editable, false)
++    } else {
++        TextField::new(tl!("Comment").to_owned(), Bind::given(shown))
++            .id(field)
++            .lines(FIELD_LINES)
++            .max_lines(COMMENT_ROWS)
++            .sizing(Sizing::FillWidth)
++            .placeholder(tl!("Add a comment").to_owned())
++            .enabled(editable)
++            .show(ui)
++    };
+     if resolved || draft_blocked {
+         return;
+     }
+@@ -310,16 +322,20 @@ fn reply_field(app: &mut WordApp, ui: &mut Ui, document: u64, id: u32) -> bool {
+     let thread = thread_of(app, id);
+     let selected = app.canvas.comments.selected.lead.as_ref().is_some_and(|t| t.0 == thread.0);
+     let shown = if selected { app.canvas.comments.reply.clone() } else { String::new() };
+-    let editable = crate::app::command_board::command_enabled(app, "review.reply");
++    let editable = (!app.embedded() || !app.chrome.workspace.read_only) && crate::app::command_board::command_enabled(app, "review.reply");
+     let field = reply_id(document, id);
+-    let out = TextField::new(tl!("Reply").to_owned(), Bind::given(shown))
+-        .id(field)
+-        .lines(FIELD_LINES)
+-        .max_lines(COMMENT_ROWS)
+-        .sizing(Sizing::FillWidth)
+-        .placeholder(tl!("Write a reply").to_owned())
+-        .enabled(editable)
+-        .show(ui);
++    let out = if app.embedded() {
++        workspace::editor(ui, app, field, shown, editable, true)
++    } else {
++        TextField::new(tl!("Reply").to_owned(), Bind::given(shown))
++            .id(field)
++            .lines(FIELD_LINES)
++            .max_lines(COMMENT_ROWS)
++            .sizing(Sizing::FillWidth)
++            .placeholder(tl!("Write a reply").to_owned())
++            .enabled(editable)
++            .show(ui)
++    };
+     let mut done = false;
+     for event in out.events.iter() {
+         match event {
+diff --git a/crates/ui-egui/src/panes/comments/workspace.rs b/crates/ui-egui/src/panes/comments/workspace.rs
+new file mode 100644
+index 0000000..94a674b
+--- /dev/null
++++ b/crates/ui-egui/src/panes/comments/workspace.rs
+@@ -0,0 +1,349 @@
++//! Embedded document comments. Thread IDs, drafts and commits are shared
++//! with the page balloons. Work System's own threads live in the host.
++use super::*;
++use crate::workspace_ui::{Icon, Palette, face, font, icon};
++use craft::ui::contract::EditResponse;
++use craft::ui::primitives::PaintSlot;
++use craft::ui::runtime::env::Env;
++use egui::{Align2, Color32, Rect, Response, Sense, StrokeKind, UiBuilder, pos2, vec2};
++use wordcraft_doc::{InlineObject, Pos};
++
++pub(crate) fn active_comment(app: &WordApp) -> Option<u32> {
++    if !app.embedded() || !app.session.view.comments_pane {
++        return None;
++    }
++    let s = &app.session;
++    app.canvas
++        .pending_comment_focus
++        .filter(|(doc, _)| *doc == s.document_id())
++        .map(|(_, id)| id)
++        .or_else(|| app.canvas.selected_balloon())
++        .or_else(|| wordcraft_engine::cmd::review::comment_range_at_caret(s))
++        .or_else(|| s.doc.comments.iter().find(|(_, c)| !c.resolved && c.parent.is_none()).map(|(i, _)| *i))
++        .filter(|id| s.doc.comments.contains_key(id))
++        .map(|id| thread_root(&s.doc, id))
++}
++
++fn excerpt(doc: &Document, pos: &Pos, id: u32) -> String {
++    let Some(para) = doc.para_at(pos) else {
++        return String::new();
++    };
++    let mut text = String::new();
++    // An anchor is an inline marker in a UTF-8 story. Quote only the
++    // opening paragraph, without exposing field codes or object markers.
++    for (at, ch) in para.text.char_indices().skip_while(|(i, _)| *i <= pos.off).take(256) {
++        if ch == '\u{fffc}' {
++            if let Some(obj) = para.object_at(at) {
++                if matches!(obj,InlineObject::CommentEnd{id:other} if *other==id) {
++                    break;
++                }
++                text.extend(obj.plain_text().chars().take(120));
++            }
++        } else {
++            text.push(ch);
++        }
++        if text.len() > 480 {
++            break;
++        }
++    }
++    text.split_whitespace().collect::<Vec<_>>().join(" ")
++}
++fn caption(ui: &Ui, r: Rect, value: &str, size: f32, color: Color32) {
++    if !r.is_positive() {
++        return;
++    }
++    let font = font(ui, size, value);
++    let galley = ui.painter().layout_no_wrap(value.to_string(), font, color);
++    ui.painter_at(r).galley(r.left_center() - vec2(0., galley.size().y / 2.), galley, color);
++}
++fn line(ui: &mut Ui, h: f32) -> Rect {
++    ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover()).0
++}
++fn button(ui: &mut Ui, p: Palette, r: Rect, name: &str, glyph: Icon, enabled: bool) -> Response {
++    let response = ui.interact(r, ui.scope_id().with(name), if enabled { Sense::click() } else { Sense::hover() });
++    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name));
++    if enabled && (response.hovered() || response.has_focus()) {
++        ui.painter().rect_filled(r, 8, p.muted);
++    }
++    icon(ui, r.center(), glyph, if enabled { p.foreground } else { p.foreground.gamma_multiply(0.5) });
++    response.on_hover_text(name)
++}
++
++fn date(c: &wordcraft_doc::Comment) -> String {
++    let time = crate::local_time::comment_time(c);
++    let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
++    let month = time.get(5..7).and_then(|v| v.parse::<usize>().ok()).and_then(|m| months.get(m.checked_sub(1)?));
++    let day = time.get(8..10).and_then(|v| v.parse::<u8>().ok());
++    if let (Some(m), Some(d)) = (month, day) { format!("{m} {d}") } else { time }
++}
++
++fn author(ui: &mut Ui, p: Palette, c: &wordcraft_doc::Comment, muted: bool) -> Response {
++    let area = line(ui, 24.);
++    let name = if c.author.trim().is_empty() { tl!("Author").to_string() } else { c.author.clone() };
++    let initials = if c.initials.is_empty() {
++        name.split_whitespace().filter_map(|s| s.chars().next()).take(2).collect::<String>().to_uppercase()
++    } else {
++        c.initials.chars().take(2).collect()
++    };
++    let ink = if muted { p.secondary } else { p.foreground };
++    let center = area.left_center() + vec2(12., 0.);
++    ui.painter().circle_filled(center, 12., p.muted);
++    ui.painter().text(center, Align2::CENTER_CENTER, &initials, font(ui, 11., &initials), ink);
++    let start = area.left() + 32.;
++    let stamp = date(c);
++    let name_w = ui.painter().layout_no_wrap(name.clone(), font(ui, 14., &name), ink).size().x.ceil();
++    let stamp_w = ui.painter().layout_no_wrap(stamp.clone(), font(ui, 12., &stamp), ink).size().x.ceil();
++    let width = (area.right() - start - stamp_w - 8.).max(0.).min(name_w);
++    caption(ui, Rect::from_min_size(pos2(start, area.top()), vec2(width, 24.)), &name, 14., ink);
++    caption(ui, Rect::from_min_size(pos2(start + width + 8., area.top()), vec2(stamp_w, 24.)), &stamp, 12., p.secondary);
++    ui.interact(area, ui.scope_id().with("author"), Sense::click()).on_hover_text(format!("{} {}", name, crate::local_time::comment_time(c)))
++}
++
++// The real TextField owns caret, IME and commit/cancel. A compact face on
++// unfocused fields keeps the thread readable without duplicating hit targets.
++pub(super) fn editor(ui: &mut Ui, app: &WordApp, id: egui::Id, shown: String, editable: bool, reply: bool) -> EditResponse<String> {
++    let p = Palette::new(app.ui_is_dark());
++    let ink = if editable { p.foreground } else { p.secondary };
++    let width = ui.available_width().max(20.);
++    let hint = if reply { "Reply" } else { "Add a comment" };
++    let value = if shown.is_empty() && editable { hint } else { &shown };
++    let inset = if reply { 8.0 } else { 0.0 };
++    let galley = ui.painter().layout(value.to_string(), font(ui, 14., value), ink, (width - 2. * inset).max(1.));
++    let h = if reply { 28.0 } else { galley.size().y.clamp(20., 200.).ceil() };
++    let rect = line(ui, h);
++    let slot = PaintSlot::reserve(ui.painter());
++    let field = TextField::new(if reply { "Reply" } else { "Comment" }, Bind::given(shown.clone()))
++        .id(id)
++        .placeholder(hint)
++        .sizing(Sizing::FillWidth)
++        .enabled(editable);
++    let field = if reply { field } else { field.lines(FIELD_LINES).max_lines(COMMENT_ROWS) };
++    let edit = field.show_at(ui, rect);
++    if face(ui, slot, &edit.response, true) {
++        if reply {
++            ui.painter().rect_filled(rect, 8, if p.background == Color32::WHITE { p.background } else { p.muted });
++            ui.painter().rect_stroke(rect, 8, (1., p.border), StrokeKind::Inside);
++        }
++        let y = if galley.size().y < h { (h - galley.size().y) / 2. } else { 0. };
++        ui.painter_at(rect).galley_with_override_text_color(rect.min + vec2(inset, y), galley, if shown.is_empty() { p.secondary } else { ink });
++    }
++    edit
++}
++
++fn can(app: &WordApp, cmd: &str) -> bool {
++    !app.chrome.workspace.read_only && !app.session.view.read_mode && crate::app::command_board::command_enabled(app, cmd)
++}
++fn activate(app: &mut WordApp, id: u32) -> bool {
++    if app.canvas.selected_balloon() == Some(id) {
++        return true;
++    }
++    if flush_comment_drafts(app).is_err() {
++        return false;
++    }
++    crate::canvas::select_balloon(app, id);
++    true
++}
++
++fn footer(ui: &mut Ui, app: &mut WordApp, p: Palette, doc: u64, id: u32, anchor: Option<&Pos>, resolved: bool) {
++    let rect = line(ui, 28.);
++    let more = Rect::from_min_size(rect.right_top() - vec2(28., 0.), vec2(28., 28.));
++    let resolve = more.translate(vec2(-30., 0.));
++    if !resolved {
++        let input = Rect::from_min_max(rect.min, resolve.left_bottom() - vec2(6., 0.));
++        let mut child = ui.new_child(UiBuilder::new().max_rect(input));
++        reply_field(app, &mut child, doc, id);
++    } else {
++        caption(ui, Rect::from_min_max(rect.min, resolve.left_bottom()), "Resolved", 14., p.secondary);
++    }
++    let cmd = "review.resolveComment";
++    if button(ui, p, resolve, if resolved { "Reopen" } else { "Resolve" }, if resolved { Icon::Undo2 } else { Icon::Check }, can(app, cmd)).clicked()
++    {
++        let _ = app.run(cmd, json!({"id":id,"value":!resolved}));
++    }
++    let actions = button(ui, p, more, "More actions", Icon::Ellipsis, true);
++    crate::workspace_ui::choices::popup(&actions, p, 224., 360., |ui| {
++        use crate::workspace_ui::choices::row;
++        ui.add_enabled_ui(anchor.is_some(), |ui| {
++            if row(ui, p, "Go to", Some(Icon::MousePointer2), false).clicked()
++                && let Some(a) = anchor
++            {
++                if activate(app, id) {
++                    let _ = app.run("caret.set", json!({"pos":wordcraft_engine::cmd::pos_json(a)}));
++                    app.canvas.focus_page(ui.ctx());
++                }
++                ui.close();
++            }
++        });
++        ui.add_enabled_ui(can(app, "review.deleteComment"), |ui| {
++            if row(ui, p, "Delete", Some(Icon::Trash2), false).clicked() {
++                if flush_comment_drafts(app).is_ok() {
++                    let _ = app.run("review.deleteComment", json!({"id":id}));
++                }
++                ui.close();
++            }
++        });
++    });
++}
++
++fn card(ui: &mut Ui, app: &mut WordApp, p: Palette, id: u32, anchor: Option<&Pos>, color: Color32, active: bool) {
++    let Some(root) = app.session.doc.comments.get(&id) else {
++        return;
++    };
++    let resolved = root.resolved;
++    let document = app.session.document_id();
++    let pending = app.canvas.pending_comment_focus.is_some_and(|(doc, n)| doc == document && thread_root(&app.session.doc, n) == id);
++    let blocked = resolved_comment_draft(app);
++    let text_color = if resolved { p.secondary } else { p.foreground };
++    let area = egui::Frame::NONE
++        .inner_margin(11)
++        .stroke((1., if active { p.foreground } else { p.border }))
++        .corner_radius(10)
++        .fill(if resolved { p.muted } else { p.background })
++        .show(ui, |ui| {
++            ui.set_width(ui.available_width());
++            ui.spacing_mut().item_spacing = vec2(0., 0.);
++            let mut ids = vec![id];
++            ids.extend(replies(&app.session.doc, id));
++            for cid in ids {
++                ui.push_id(("message", cid), |ui| {
++                    let Some(comment) = app.session.doc.comments.get(&cid) else {
++                        return;
++                    };
++                    if cid != id {
++                        ui.add_space(8.);
++                        let sep = line(ui, 1.);
++                        ui.painter().rect_filled(sep, 0, p.border);
++                        ui.add_space(8.);
++                    }
++                    let by = author(ui, p, comment, resolved);
++                    if by.clicked() {
++                        activate(app, id);
++                    }
++                    if cid == id
++                        && let Some(pos) = anchor
++                    {
++                        let sample = excerpt(&app.session.doc, pos, id);
++                        if !sample.is_empty() {
++                            ui.add_space(8.);
++                            let r = line(ui, 16.);
++                            ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(2., 16.)), 0, color);
++                            caption(ui, Rect::from_min_max(r.min + vec2(8., 0.), r.max), &sample, 12., p.secondary);
++                            let quote = ui.interact(r, ui.scope_id().with("quote"), Sense::click()).on_hover_text(&sample);
++                            if quote.clicked() && activate(app, id) {
++                                let _ = app.run("caret.set", json!({"pos":wordcraft_engine::cmd::pos_json(pos)}));
++                            }
++                        }
++                    }
++                    ui.add_space(8.);
++                    if blocked == Some(cid) {
++                        ui.label("Reopen this comment to recover its draft.");
++                    }
++                    comment_field(app, ui, document, cid, resolved, blocked.is_some());
++                    let field = ui.make_persistent_id(("comment_edit", document, cid));
++                    if focus::has(ui.ctx(), field) && app.canvas.selected_balloon() != Some(id) {
++                        if flush_reply_draft(app).is_ok() {
++                            app.canvas.comments.selected = Selection::single(ThreadId(u64::from(id)));
++                        }
++                    }
++                });
++            }
++            if active {
++                ui.add_space(8.);
++                footer(ui, app, p, document, id, anchor, resolved);
++            } else if resolved {
++                ui.add_space(8.);
++                let r = line(ui, 20.);
++                caption(ui, r, "Resolved", 14., text_color);
++            }
++        })
++        .response;
++    if pending {
++        area.scroll_to_me(Some(egui::Align::Center));
++    }
++    if area.contains_pointer() && ui.input(|i| i.pointer.primary_clicked()) && !active {
++        activate(app, id);
++    }
++}
++
++fn heading(ui: &mut Ui, app: &mut WordApp, p: Palette, r: Rect) {
++    let close = Rect::from_center_size(r.right_center() - vec2(22., 0.), vec2(28., 28.));
++    let new = close.translate(vec2(-30., 0.));
++    let title = Rect::from_min_max(r.min + vec2(16., 0.), new.left_bottom() - vec2(4., 0.));
++    caption(ui, title, "Document comments", 14., p.foreground);
++    let drag = ui.interact(title, ui.scope_id().with("comments-title"), Sense::click_and_drag());
++    if drag.drag_stopped()
++        && let Some(pos) = drag.interact_pointer_pos()
++    {
++        let screen = ui.ctx().content_rect();
++        let dock = if pos.x < screen.left() + 48. {
++            "left"
++        } else if pos.x > screen.right() - 48. {
++            "right"
++        } else {
++            "float"
++        };
++        let _ = app.run("ui.paneDock", json!({"pane":"comments","dock":dock}));
++    }
++    egui::Popup::context_menu(&drag).frame(crate::workspace_ui::choices::surface(p)).show(|ui| {
++        crate::workspace_ui::choices::setup(ui, 224.);
++        for (name, dock, glyph) in
++            [("Dock left", "left", Icon::ChevronLeft), ("Dock right", "right", Icon::ChevronRight), ("Float", "float", Icon::MoveHorizontal)]
++        {
++            if crate::workspace_ui::choices::row(ui, p, name, Some(glyph), false).clicked() {
++                let _ = app.run("ui.paneDock", json!({"pane":"comments","dock":dock}));
++                ui.close();
++            }
++        }
++    });
++    if button(ui, p, new, "New document comment", Icon::MessageSquarePlus, can(app, "review.newComment")).clicked()
++        && flush_comment_drafts(app).is_ok()
++    {
++        let _ = app.run("review.newComment", json!({"text":""}));
++    }
++    if button(ui, p, close, "Close document comments", Icon::X, true).clicked() && flush_comment_drafts(app).is_ok() {
++        let _ = app.run("view.commentsPane", json!({"value":false}));
++    }
++    ui.painter().rect_filled(Rect::from_min_size(r.left_bottom() - vec2(0., 1.), vec2(r.width(), 1.)), 0, p.border);
++}
++
++pub(super) fn panel(app: &mut WordApp, ui: &mut Ui) {
++    let p = Palette::new(app.ui_is_dark());
++    let env = Env::of(ui);
++    let colors: Vec<_> = env.tokens.color.data.series.iter().map(|c| Color32::from_rgb(c.0[0], c.0[1], c.0[2])).collect();
++    let area = ui.max_rect().expand(env.tokens.space.pad.regular).intersect(ui.ctx().content_rect());
++    if !area.is_positive() {
++        return;
++    }
++    let mut body = ui.new_child(UiBuilder::new().id_salt(("docs-comments", app.session.document_id())).max_rect(area));
++    body.set_clip_rect(area);
++    let ui = &mut body;
++    ui.painter().rect_filled(area, 0, p.background);
++    ui.painter().rect_filled(Rect::from_min_size(area.min, vec2(1., area.height())), 0, p.border);
++    heading(ui, app, p, Rect::from_min_size(area.min, vec2(area.width(), 44.)));
++    let list = Rect::from_min_max(area.min + vec2(1., 44.), area.max);
++    let mut child = ui.new_child(UiBuilder::new().max_rect(list));
++    child.shrink_clip_rect(list);
++    let active = active_comment(app);
++    let mut authors = Vec::<String>::new();
++    let entries = wordcraft_engine::cmd::review::comment_list(&app.session);
++    egui::ScrollArea::vertical().max_height(list.height()).auto_shrink([false, false]).show(&mut child, |ui| {
++        ui.spacing_mut().item_spacing = vec2(0., 8.);
++        egui::Frame::NONE.inner_margin(8).show(ui, |ui| {
++            let mut seen = std::collections::BTreeSet::new();
++            for (id, pos) in entries {
++                if !seen.insert(id) || thread_root(&app.session.doc, id) != id {
++                    continue;
++                }
++                let Some(c) = app.session.doc.comments.get(&id) else {
++                    continue;
++                };
++                let index = authors.iter().position(|a| a == &c.author).unwrap_or_else(|| {
++                    authors.push(c.author.clone());
++                    authors.len() - 1
++                });
++                let color = colors.get(index % colors.len().max(1)).copied().unwrap_or(p.secondary);
++                ui.push_id(("thread", id), |ui| card(ui, app, p, id, pos.as_ref(), color, active == Some(id)));
++            }
++        });
++    });
++}
+diff --git a/crates/ui-egui/src/panes/state.rs b/crates/ui-egui/src/panes/state.rs
+index 82cbddc..bdac092 100644
+--- a/crates/ui-egui/src/panes/state.rs
++++ b/crates/ui-egui/src/panes/state.rs
+@@ -181,6 +181,9 @@ pub(super) fn pane_state(app: &WordApp, pane: Pane, rtl: bool) -> PaneState {
+         return styles_state(app, rtl);
+     }
+     let mut state = pane.default_state();
++    if pane == Pane::Comments && app.embedded() {
++        state.size = Some(300.0);
++    }
+     let Some(saved) = app.ui.pane_places.get(pane.key()) else { return state };
+     if let Some(dock) = saved.dock {
+         state.place = dock_place(dock, rtl);
 diff --git a/crates/ui-egui/src/ribbon.rs b/crates/ui-egui/src/ribbon.rs
-index 6bbbf26..bc29a8e 100644
+index 6bbbf26..3685d72 100644
 --- a/crates/ui-egui/src/ribbon.rs
 +++ b/crates/ui-egui/src/ribbon.rs
-@@ -42,6 +42,18 @@ pub(crate) use context_menu::command_menu;
+@@ -33,6 +33,7 @@ mod table;
+ mod tabs;
+ mod underline;
+ mod view;
++mod workspace;
+ 
+ pub(crate) use arrange::wrap_text_items;
+ use charts::{chart_design, smart_art_design};
+@@ -42,6 +43,18 @@ pub(crate) use context_menu::command_menu;
  use design::design;
  use draw::draw;
  use home::home;
@@ -2185,7 +2836,7 @@ index 6bbbf26..bc29a8e 100644
  use insert::insert;
  #[cfg(test)]
  pub(crate) use language::PROOFING_LANGUAGES;
-@@ -119,11 +131,12 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) -> RibbonOutput<String> {
+@@ -119,11 +132,12 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) -> RibbonOutput<String> {
      // contextual ones (the Outlining tab right after File). A contextual tab (Table, Picture
      // Format) may be stored while the selection moved away, and a tab may have been hidden.
      let user_tabs = app.session.ribbon.tabs().into_owned();
@@ -2200,7 +2851,17 @@ index 6bbbf26..bc29a8e 100644
          } else if !names.iter().any(|(n, _)| n == ct) {
              names.push((ct.to_string(), false));
          }
-@@ -171,10 +184,11 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) -> RibbonOutput<String> {
+@@ -136,6 +150,9 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) -> RibbonOutput<String> {
+             app.ui.tab = next.to_string();
+         }
+     }
++    if embedded && app.ui.tab == "Table Layout" && in_table_public(app) {
++        return workspace::show(app, ui, &names, table::embedded_layout);
++    }
+     let tabs: Vec<RibbonTab<String>> = names
+         .iter()
+         .map(|(name, custom)| {
+@@ -171,10 +188,11 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) -> RibbonOutput<String> {
      let qat: Vec<String> = app.session.ribbon.qat().into_iter().map(str::to_string).collect();
      let qat_shown = app.ui.quick_access_toolbar;
      // The collapse state is written through `ui.collapseRibbon`, the one write path, when the strip toggles it.
@@ -2214,7 +2875,7 @@ index 6bbbf26..bc29a8e 100644
          .minimised(Bind::bound(&mut collapsed))
          .context_menu(&mut |ui, request, _| {
              context_open.set(true);
-@@ -200,7 +214,7 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) -> RibbonOutput<String> {
+@@ -200,7 +218,7 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) -> RibbonOutput<String> {
      if !ui.is_sizing_pass() {
          app.chrome.ribbon_context_menu = context_open.get();
      }
@@ -2238,7 +2899,7 @@ index ccde799..32adc4c 100644
          let group = RibbonGroup::new(&g.name, g.name.clone(), icons::for_command(first));
          row.group(group, |ui| {
 diff --git a/crates/ui-egui/src/ribbon/home.rs b/crates/ui-egui/src/ribbon/home.rs
-index d09db46..65b7b76 100644
+index d09db46..0bf8909 100644
 --- a/crates/ui-egui/src/ribbon/home.rs
 +++ b/crates/ui-egui/src/ribbon/home.rs
 @@ -101,18 +101,25 @@ fn wheel_run_box<R>(
@@ -2326,7 +2987,7 @@ index d09db46..65b7b76 100644
      row.group(ribbon_group("voice", "Voice", "dictate", None), |ui| {
          Button::command(CommandRef::new("tools.dictate"))
              .icon(IconId::new("dictate"))
-@@ -631,6 +650,110 @@ pub(super) fn home(row: &mut RibbonRow<'_>, app: &mut WordApp) {
+@@ -631,6 +650,106 @@ pub(super) fn home(row: &mut RibbonRow<'_>, app: &mut WordApp) {
      });
  }
  
@@ -2337,10 +2998,6 @@ index d09db46..65b7b76 100644
 +    use craft::ui::primitives::PaintSlot;
 +    let area = ui.max_rect();
 +    let palette = Palette::new(app.ui_is_dark());
-+    if app.chrome.workspace.host_menu {
-+        ui.painter().rect_filled(area, 0, palette.muted);
-+        return;
-+    }
 +    palette.bar(ui, area, true);
 +    let width = area.width();
 +    let wide = width > 600.0;
@@ -2459,6 +3116,259 @@ index 7402e25..246ea5e 100644
          Button::command(CommandRef::new("ui.checkForUpdates"))
              .label(tl!("Check for\nUpdates…").to_string())
              .icon(IconId::new("update"))
+diff --git a/crates/ui-egui/src/ribbon/table.rs b/crates/ui-egui/src/ribbon/table.rs
+index 0b17a94..619267f 100644
+--- a/crates/ui-egui/src/ribbon/table.rs
++++ b/crates/ui-egui/src/ribbon/table.rs
+@@ -117,7 +117,7 @@ pub(super) fn table_design(row: &mut RibbonRow<'_>, app: &mut WordApp) {
+ 
+ /// Table Layout › Cell Size: edit the caret cell's row height and starting grid column width. An
+ /// automatic row shows the height its text gives it. A drag is one undo step.
+-fn cell_size_boxes(ui: &mut Ui, app: &mut WordApp) {
++fn cell_size_boxes(ui: &mut Ui, app: &mut WordApp, at: Option<egui::Rect>) {
+     let story = app.session.sel.focus.story;
+     let Some((tp, r, c)) = app.session.sel.focus.path.cell() else { return };
+     let Some(t) = app.session.doc.table(story, &tp) else { return };
+@@ -154,13 +154,42 @@ fn cell_size_boxes(ui: &mut Ui, app: &mut WordApp) {
+     // As the old ribbon and Layout › Paragraph: a visible label beside each field, two decimals ("0.20"). The fields are
+     // as tall as the small buttons, so their rows line up with Distribute Rows and Distribute Columns beside them.
+     let caption = |label: &'static str| Text::new(tl!(label)).role(TypeRole::Caption);
+-    let edit_field = |ui: &mut Ui, app: &WordApp, label: String, value: f32, units: LengthUnits| -> EditEvents<Option<f64>> {
+-        let out = NumberField::length(label, Bind::given(Some(f64::from(value))), units)
++    let edit_field = |ui: &mut Ui, app: &WordApp, label: String, value: f32, units: LengthUnits, height: bool| -> EditEvents<Option<f64>> {
++        let field = NumberField::length(label, Bind::given(Some(f64::from(value))), units)
+             .range(CELL_SIZE_RANGE)
+             .edit_target((&app.session.sel.anchor, &app.session.sel.focus))
+             .fixed_decimals(2)
+-            .size(ControlSize::Md)
+-            .show(ui);
++            .size(ControlSize::Md);
++        let out = if let Some(r) = at {
++            use crate::workspace_ui::{Icon, Palette, face, font, icon};
++            use egui::{Align2, StrokeKind, vec2};
++            let rect = r.translate(vec2(0.0, if height { 0.0 } else { 30.0 }));
++            let slot = craft::ui::primitives::PaintSlot::reserve(ui.painter());
++            let edit = field.show_at(ui, rect);
++            if face(ui, slot, &edit.edit.response, true) {
++                let p = Palette::new(app.ui_is_dark());
++                ui.painter().rect_filled(rect, 8, p.background);
++                ui.painter().rect_stroke(rect, 8, (1.0, p.input), StrokeKind::Inside);
++                let u = app.session.units();
++                let suffix = if u == wordcraft_geom::Unit::Inches { "in" } else { u.suffix().trim() };
++                let shown = u.number(value, '.');
++                icon(ui, rect.left_center() + vec2(15., 0.), if height { Icon::MoveVertical } else { Icon::MoveHorizontal }, p.secondary);
++                let mut clip = rect;
++                clip.max.x -= 22.0;
++                let w = ui.painter().layout_no_wrap(shown.clone(), font(ui, 14., &shown), p.foreground).size().x;
++                ui.painter_at(clip).text(
++                    rect.left_center() + vec2(27., 0.),
++                    Align2::LEFT_CENTER,
++                    &shown,
++                    font(ui, 14.0_f32.min(14. * (rect.width() - 50.) / w.max(1.)).max(10.), &shown),
++                    p.foreground,
++                );
++                ui.painter_at(rect).text(rect.right_center() - vec2(6., 0.), Align2::RIGHT_CENTER, suffix, font(ui, 12., suffix), p.secondary);
++            }
++            edit
++        } else {
++            field.show(ui)
++        };
+         // Keep typing in the field until commit, while a scrub updates the table during the drag.
+         let typing = focus::focused_rec(ui.ctx()).is_some_and(|rec| rec.stop.id == out.edit.response.id && rec.stop.text);
+         let env_units = Env::of(ui).units();
+@@ -182,22 +211,31 @@ fn cell_size_boxes(ui: &mut Ui, app: &mut WordApp) {
+             })
+             .collect()
+     };
+-    Grid::new(&[ColumnWidth::Content; 2]).gap(Gap::Tight).show(ui, |ui, _| {
+-        caption("Height:").show(ui);
+-        let events = edit_field(ui, app, tl!("Height:").to_string(), h0, units);
++    let mut fields = |ui: &mut Ui| {
++        if at.is_none() {
++            caption("Height:").show(ui);
++        }
++        let events = edit_field(ui, app, tl!("Height:").to_string(), h0, units, true);
+         apply_edits(app, events, |app, v| {
+             if let Some(h) = v {
+                 let _ = app.run("table.rowHeight", json!({"height": h, "rule": if exact { "exact" } else { "atLeast" }}));
+             }
+         });
+-        caption("Width:").show(ui);
+-        let events = edit_field(ui, app, tl!("Width:").to_string(), w0, units);
++        if at.is_none() {
++            caption("Width:").show(ui);
++        }
++        let events = edit_field(ui, app, tl!("Width:").to_string(), w0, units, false);
+         apply_edits(app, events, |app, v| {
+             if let Some(w) = v {
+                 let _ = app.run("table.columnWidth", json!({"width": w}));
+             }
+         });
+-    });
++    };
++    if at.is_some() {
++        fields(ui);
++    } else {
++        Grid::new(&[ColumnWidth::Content; 2]).gap(Gap::Tight).show(ui, |ui, _| fields(ui));
++    }
+ }
+ 
+ pub(super) fn table_layout(row: &mut RibbonRow<'_>, app: &mut WordApp) {
+@@ -281,7 +319,7 @@ pub(super) fn table_layout(row: &mut RibbonRow<'_>, app: &mut WordApp) {
+                 MenuItem::command(CommandRef::with_params("table.autofit", json!({"mode": mode}))).label(tl!(label).to_string()).show(ui);
+             }
+         });
+-        cell_size_boxes(ui, app);
++        cell_size_boxes(ui, app, None);
+         Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
+             Button::command(CommandRef::new("table.distributeRows"))
+                 .label(tl!("Distribute Rows").to_string())
+@@ -337,3 +375,145 @@ pub(super) fn table_layout(row: &mut RibbonRow<'_>, app: &mut WordApp) {
+         });
+     });
+ }
++
++/// The same commands as Table Layout in the Word ribbon. Use the native
++/// menu and command paths so dialogs, table selection and Undo stay intact.
++pub(super) fn embedded_layout(band: &mut super::workspace::Band<'_>) {
++    use super::workspace::Face::*;
++    use crate::workspace_ui::Icon::*;
++    use egui::{Rect, vec2};
++    let mut widths = [210., 62., 354., 116., 194., 94., 62.];
++    // Collapse whole groups as space runs out, keeping the live measurements
++    // and the cell editing controls available, even in a narrow drawer.
++    for (i, collapsed) in [(2, 124.), (0, 62.), (3, 68.)] {
++        if widths.iter().sum::<f32>() > band.width() {
++            widths[i] = collapsed;
++        }
++    }
++    let visible = band.visible(&widths);
++    let at = |area: Rect, x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(area.min + vec2(x, y), vec2(w, h));
++    let item = |ui: &mut Ui, id: &str, name: &str| {
++        MenuItem::command(CommandRef::new(id)).label(tl!(name).to_string()).show(ui);
++    };
++    let select = |ui: &mut Ui| {
++        for (name, id) in [
++            ("Select Cell", "table.selectCell"),
++            ("Select Column", "table.selectColumn"),
++            ("Select Row", "table.selectRow"),
++            ("Select Table", "table.selectTable"),
++        ] {
++            item(ui, id, name);
++        }
++    };
++    let delete = |ui: &mut Ui| {
++        for (name, id) in [
++            ("Delete Cells", "table.deleteCells"),
++            ("Delete Columns", "table.deleteColumn"),
++            ("Delete Rows", "table.deleteRow"),
++            ("Delete Table", "table.deleteTable"),
++        ] {
++            item(ui, id, name);
++        }
++    };
++    for i in visible {
++        let w = widths[i];
++        let grid = band.app.session.view.table_gridlines;
++        match i {
++            0 if w < 210. => {
++                let r = band.group(w, "");
++                band.menu(r, "Table", Grid3x3, Large, None, |ui, _| {
++                    craft::ui::menu::Menu::submenu_row(ui, tl!("Select").to_string(), |ui, _| select(ui));
++                    MenuItem::command(CommandRef::new("table.viewGridlines")).label(tl!("View Gridlines").to_string()).check(grid).show(ui);
++                    item(ui, "table.properties", "Properties");
++                });
++            }
++            0 => {
++                let r = band.group(w, "Table");
++                band.menu(at(r, 0., 0., 126., 28.), "Select", MousePointer2, Inline, Some("table.selectTable"), |ui, _| select(ui));
++                band.action(at(r, 0., 30., 126., 28.), "table.viewGridlines", "View Gridlines", Grid3x3, Inline, grid);
++                band.action(at(r, 130., 0., 70., 58.), "table.properties", "Properties", Settings2, Large, false);
++            }
++            1 => {
++                let r = band.group(w, "");
++                let drawing = band.app.canvas.table_tool == Some(TableTool::Draw);
++                let erasing = band.app.canvas.table_tool == Some(TableTool::Erase);
++                band.menu(r, "Draw", PenLine, Large, None, |ui, _| {
++                    MenuItem::command(CommandRef::new("table.draw")).label(tl!("Draw Table").to_string()).check(drawing).show(ui);
++                    MenuItem::command(CommandRef::new("table.eraser")).label(tl!("Eraser").to_string()).check(erasing).show(ui);
++                });
++            }
++            2 if w < 354. => {
++                let r = band.group(w, "");
++                band.menu(r, "Rows & Columns", BetweenHorizontalStart, Large, None, |ui, _| {
++                    craft::ui::menu::Menu::submenu_row(ui, tl!("Delete").to_string(), |ui, _| delete(ui));
++                    item(ui, "table.insertRowAbove", "Insert Above");
++                    item(ui, "table.insertRowBelow", "Insert Below");
++                    item(ui, "table.insertColumnLeft", "Insert Left");
++                    item(ui, "table.insertColumnRight", "Insert Right");
++                });
++            }
++            2 => {
++                let r = band.group(w, "Rows & Columns");
++                band.menu(at(r, 0., 0., 60., 58.), "Delete", Trash2, Large, Some("table.deleteTable"), |ui, _| delete(ui));
++                band.action(at(r, 64., 0., 74., 58.), "table.insertRowAbove", "Insert Above", BetweenHorizontalStart, Large, false);
++                band.action(at(r, 142., 0., 126., 28.), "table.insertRowBelow", "Insert Below", BetweenHorizontalEnd, Inline, false);
++                band.action(at(r, 142., 30., 100., 28.), "table.insertColumnLeft", "Insert Left", BetweenVerticalStart, Inline, false);
++                band.action(at(r, 244., 30., 100., 28.), "table.insertColumnRight", "Insert Right", BetweenVerticalEnd, Inline, false);
++            }
++            3 if w < 116. => {
++                let r = band.group(w, "");
++                band.menu(r, "Merge", TableCellsMerge, Large, None, |ui, _| {
++                    item(ui, "table.merge", "Merge Cells");
++                    item(ui, "table.split", "Split Cells");
++                    item(ui, "table.splitTable", "Split Table");
++                });
++            }
++            3 => {
++                let r = band.group(w, "Merge");
++                band.action(at(r, 0., 0., 28., 28.), "table.merge", "Merge Cells", TableCellsMerge, Small, false);
++                band.action(at(r, 0., 30., 28., 28.), "table.split", "Split Cells", TableCellsSplit, Small, false);
++                band.action(at(r, 32., 0., 74., 58.), "table.splitTable", "Split Table", SquareSplitVertical, Large, false);
++            }
++            4 => {
++                let r = band.group(w, "Cell Size");
++                band.menu(at(r, 0., 0., 64., 58.), "AutoFit", UnfoldHorizontal, Large, Some("table.autofit"), |ui, _| {
++                    for (name, mode) in [("AutoFit Contents", "contents"), ("AutoFit Window", "window"), ("Fixed Column Width", "fixed")] {
++                        MenuItem::command(CommandRef::with_params("table.autofit", json!({"mode":mode}))).label(tl!(name).to_string()).show(ui);
++                    }
++                });
++                cell_size_boxes(band.ui, band.app, Some(at(r, 68., 0., 84., 28.)));
++                band.action(at(r, 156., 0., 28., 28.), "table.distributeRows", "Distribute Rows", Rows3, Small, false);
++                band.action(at(r, 156., 30., 28., 28.), "table.distributeColumns", "Distribute Columns", Columns3, Small, false);
++            }
++            5 => {
++                let r = band.group(w, "");
++                band.menu(r, "Alignment", TextAlignStart, Large, None, |ui, _| {
++                    for (v, tip) in [
++                        ("topLeft", "Align Top Left"),
++                        ("topCenter", "Align Top Center"),
++                        ("topRight", "Align Top Right"),
++                        ("centerLeft", "Align Center Left"),
++                        ("center", "Align Center"),
++                        ("centerRight", "Align Center Right"),
++                        ("bottomLeft", "Align Bottom Left"),
++                        ("bottomCenter", "Align Bottom Center"),
++                        ("bottomRight", "Align Bottom Right"),
++                    ] {
++                        MenuItem::command(CommandRef::with_params("table.cellAlign", json!({"value":v}))).label(tl!(tip).to_string()).show(ui);
++                    }
++                    item(ui, "table.textDirection", "Text Direction");
++                    item(ui, "table.cellMargins", "Cell Margins");
++                });
++            }
++            _ => {
++                let r = band.group(w, "");
++                band.menu(r, "Data", Database, Large, None, |ui, _| {
++                    item(ui, "table.sort", "Sort");
++                    item(ui, "table.repeatHeader", "Repeat Header Rows");
++                    item(ui, "table.toText", "Convert to Text");
++                    item(ui, "table.formula", "Formula");
++                });
++            }
++        }
++    }
++}
 diff --git a/crates/ui-egui/src/ribbon/view.rs b/crates/ui-egui/src/ribbon/view.rs
 index 0b8808e..cc49811 100644
 --- a/crates/ui-egui/src/ribbon/view.rs
@@ -2476,6 +3386,304 @@ index 0b8808e..cc49811 100644
          Button::command(CommandRef::new("view.newWindow"))
              .label(tl!("New\nWindow").to_string())
              .icon(IconId::new("newWindow"))
+diff --git a/crates/ui-egui/src/ribbon/workspace.rs b/crates/ui-egui/src/ribbon/workspace.rs
+new file mode 100644
+index 0000000..e1feae1
+--- /dev/null
++++ b/crates/ui-egui/src/ribbon/workspace.rs
+@@ -0,0 +1,292 @@
++//! Work System ribbon. Controls retain the native command board, focus,
++//! tooltip, keyboard inspection and right-click customization paths.
++use super::{CommandRef, RibbonOutput, Ui, WordApp, json};
++use crate::workspace_ui::{Icon, Palette, face, font, icon};
++use craft::ui::{
++    buttons::{Button, ButtonOutput},
++    contract::{Props as _, Show as _, ShowContainer as _, Trigger},
++    menu::{Menu, MenuItem},
++    primitives::PaintSlot,
++    runtime::inspect,
++};
++use egui::{Align2, Color32, Rect, Response, pos2, vec2};
++
++fn measure(ui: &Ui, size: f32, text: &str) -> f32 {
++    ui.painter().layout_no_wrap(text.to_string(), font(ui, size, text), Color32::WHITE).size().x.ceil()
++}
++fn text(ui: &Ui, r: Rect, caption: &str, pt: f32, ink: Color32) {
++    ui.painter_at(r).text(r.center(), Align2::CENTER_CENTER, caption, font(ui, pt, caption), ink);
++}
++
++fn context(ui: &mut Ui, app: &mut WordApp, r: &Response, cmd: Option<CommandRef>) {
++    let req = craft::menu::RibbonMenuRequest::new(cmd, r.rect.center());
++    Menu::context(tl!("Customize the Ribbon").to_string(), r).show(ui, |ui, _| {
++        app.chrome.ribbon_context_menu = true;
++        super::command_menu(ui, app, &req);
++    });
++}
++
++fn control(ui: &mut Ui, app: &mut WordApp, r: Rect, name: &str, command: Option<CommandRef>, enabled: bool) -> ButtonOutput {
++    let slot = PaintSlot::reserve(ui.painter());
++    let button = if let Some(cmd) = command.clone() { Button::command(cmd).label(name.to_owned()) } else { Button::new(name.to_owned()) };
++    let out = button.enabled(enabled).tooltip(name.to_owned()).show_at(ui, r);
++    face(ui, slot, &out.response, false);
++    context(ui, app, &out.response, command);
++    out
++}
++
++fn tab_strip(ui: &mut Ui, app: &mut WordApp, strip: Rect, names: &[(String, bool)], p: Palette, out: &mut RibbonOutput<String>) {
++    let caption = tl!("Close tools").to_string();
++    let close_w = (measure(ui, 12.8, &caption) + 42.0).min(strip.width() * 0.45);
++    let close = Rect::from_min_size(strip.right_top() + vec2(-8.0 - close_w, 6.0), vec2(close_w, 28.0));
++    let compact = strip.width() < 420.0;
++    let close = if compact { Rect::from_min_size(close.right_top() - vec2(28., 0.), vec2(28., 28.)) } else { close };
++    let mut x = strip.left() + 16.0;
++    let end = close.left() - 16.0;
++    let labels: Vec<_> = names
++        .iter()
++        .map(|(name, custom)| {
++            let label = if *custom { name.clone() } else { tl!(name.as_str()).to_string() };
++            let context = wordcraft_engine::ribbon::CONTEXTUAL_TABS.contains(&name.as_str()) && !custom;
++            let w = measure(ui, 14.0, &label);
++            (name, label, context, w)
++        })
++        .collect();
++    // The overflow lists the real configured tabs, keeping the active tab
++    // visible even after the viewport shrinks while a contextual tab is open.
++    let widths: Vec<_> = labels
++        .iter()
++        .enumerate()
++        .map(|(i, (_, _, ctx, w))| {
++            w + if i == 0 {
++                0.0
++            } else if *ctx && !labels[i - 1].2 {
++                33.0
++            } else {
++                16.0
++            }
++        })
++        .collect();
++    let overflow = widths.iter().sum::<f32>() > end - x;
++    let room = end - if overflow { 34.0 } else { 0.0 };
++    let active = labels.iter().position(|(n, ..)| **n == app.ui.tab).unwrap_or(0);
++    let mut hidden = Vec::new();
++    let mut previous = false;
++    for (i, (name, label, ctx, w)) in labels.iter().enumerate() {
++        let split = *ctx && !previous && !out.tab_ids.is_empty();
++        let gap = if out.tab_ids.is_empty() {
++            0.0
++        } else if split {
++            33.0
++        } else {
++            16.0
++        };
++        let reserve = if i < active { widths[active] + if !*ctx && labels[active].2 { 17.0 } else { 0.0 } } else { 0.0 };
++        if i != active && x + gap + w + reserve > room {
++            hidden.push((name, label));
++            continue;
++        }
++        if split {
++            ui.painter().rect_filled(Rect::from_min_size(pos2(x + 16., strip.center().y - 8.), vec2(1., 16.)), 0, p.border);
++        }
++        x += gap;
++        previous = *ctx;
++        let w = w.min((room - x).max(1.0));
++        let rect = Rect::from_min_size(pos2(x, strip.top()), vec2(w, 39.));
++        let btn = control(ui, app, rect, label, None, true);
++        let current = i == active;
++        out.tab_ids.push(((*name).clone(), btn.response.id));
++        let ink = if current || btn.response.hovered() || btn.response.has_focus() { p.foreground } else { p.secondary };
++        text(ui, rect, label, 14.0, ink);
++        if current {
++            ui.painter().rect_filled(Rect::from_min_size(rect.left_bottom() - vec2(0., 2.), vec2(w, 2.)), 0, p.foreground);
++        }
++        if btn.clicks == 2 {
++            let _ = app.run("ui.collapseRibbon", json!({}));
++        } else if btn.clicked() {
++            out.picked = Some((*name).clone());
++        }
++        x += w;
++    }
++    if !hidden.is_empty() {
++        let r = Rect::from_min_size(pos2(end - 28., strip.top() + 6.), vec2(28., 28.));
++        let opener = control(ui, app, r, "More tabs", None, true);
++        let shown = Menu::new("More tabs").opened_by(&opener.response, Trigger::Click).show(ui, |ui, _| {
++            for (name, label) in &hidden {
++                if MenuItem::new((*label).clone()).show(ui).ran {
++                    out.picked = Some((***name).clone());
++                }
++            }
++        });
++        if opener.response.hovered() || shown.inner.is_some() {
++            ui.painter().rect_filled(r, 8, p.muted);
++        }
++        icon(ui, r.center(), Icon::Chevron, p.secondary);
++    }
++    let btn = control(ui, app, close, &caption, Some(CommandRef::new("ui.collapseRibbon")), true);
++    if btn.response.hovered() || btn.response.has_focus() {
++        ui.painter().rect_filled(close, 8, p.muted);
++    }
++    icon(ui, if compact { close.center() } else { close.left_center() + vec2(16., 0.) }, Icon::X, p.secondary);
++    if !compact {
++        text(ui, Rect::from_min_max(close.min + vec2(24., 0.), close.max - vec2(4., 0.)), &caption, 12.8, p.secondary);
++    }
++}
++
++#[derive(Clone, Copy)]
++pub(super) enum Face {
++    Large,
++    Inline,
++    Small,
++}
++
++pub(super) struct Band<'a> {
++    pub ui: &'a mut Ui,
++    pub app: &'a mut WordApp,
++    p: Palette,
++    area: Rect,
++    x: f32,
++}
++impl Band<'_> {
++    pub fn width(&self) -> f32 {
++        self.area.width()
++    }
++    /// Keep whole groups in view. Navigation snaps to the next group and
++    /// resets when the wider ribbon fits again.
++    pub fn visible(&mut self, widths: &[f32]) -> std::ops::Range<usize> {
++        let id = self.ui.scope_id().with(("docs-groups", &self.app.ui.tab));
++        if widths.iter().sum::<f32>() <= self.width() {
++            self.ui.data_mut(|d| d.remove::<usize>(id));
++            return 0..widths.len();
++        }
++        let mut first = self.ui.data(|d| d.get_temp::<usize>(id)).unwrap_or(0).min(widths.len().saturating_sub(1));
++        let space = (self.width() - 60.0).max(1.0);
++        while first > 0 && widths[first - 1..].iter().sum::<f32>() <= space {
++            first -= 1;
++        }
++        let mut end = first + 1;
++        while end < widths.len() && widths[first..=end].iter().sum::<f32>() <= space {
++            end += 1;
++        }
++        let mut next = first;
++        for (at, name, glyph, enabled, left) in [
++            (self.area.left_center() + vec2(14., 0.), "Scroll left", Icon::ChevronLeft, first > 0, true),
++            (self.area.right_center() - vec2(14., 0.), "Scroll right", Icon::ChevronRight, end < widths.len(), false),
++        ] {
++            let r = Rect::from_center_size(at, vec2(28., 76.));
++            let btn = control(self.ui, self.app, r, name, None, enabled);
++            if btn.response.hovered() {
++                self.ui.painter().rect_filled(r, 8, self.p.muted);
++            }
++            icon(self.ui, at, glyph, if enabled { self.p.foreground } else { self.p.secondary.gamma_multiply(0.5) });
++            if btn.clicked() {
++                next = if left { first.saturating_sub(1) } else { first + 1 };
++            }
++        }
++        self.x += 30.;
++        self.ui.data_mut(|d| d.insert_temp(id, next));
++        if next != first {
++            self.ui.ctx().request_repaint();
++        }
++        first..end
++    }
++    pub fn group(&mut self, width: f32, caption: &str) -> Rect {
++        let area = Rect::from_min_size(pos2(self.x, self.area.top()), vec2(width, 76.0));
++        if self.x > self.area.left() {
++            self.ui.painter().rect_filled(Rect::from_min_size(area.min, vec2(1., 76.)), 0, self.p.border);
++        }
++        self.x += width;
++        if !caption.is_empty() {
++            text(self.ui, Rect::from_min_size(area.min + vec2(0., 60.), vec2(width, 16.)), &tl!(caption).to_string(), 12., self.p.secondary);
++        }
++        area.shrink2(vec2(5., 0.))
++    }
++
++    fn paint(&self, r: &Response, name: &str, glyph: Icon, which: Face, menu: bool, on: bool) {
++        let p = self.p;
++        let ui = &*self.ui;
++        let rect = r.rect;
++        if r.hovered() || r.has_focus() || on {
++            ui.painter().rect_filled(rect, 8, p.muted);
++        }
++        let ink = if r.enabled() { p.foreground } else { p.foreground.gamma_multiply(0.5) };
++        let suffix = if menu { 14. } else { 0. };
++        match which {
++            Face::Small => icon(ui, rect.center(), glyph, ink),
++            Face::Inline => {
++                icon(ui, rect.left_center() + vec2(14., 0.), glyph, ink);
++                let clip = Rect::from_min_max(rect.min + vec2(28., 0.), rect.max - vec2(suffix, 0.));
++                ui.painter_at(clip).text(clip.left_center(), Align2::LEFT_CENTER, name, font(ui, 14., name), ink);
++                if menu {
++                    icon(ui, pos2((clip.left() + measure(ui, 14., name) + 12.).min(rect.right() - 9.), rect.center().y), Icon::Chevron, p.secondary);
++                }
++            }
++            Face::Large => {
++                let center = rect.center();
++                icon(ui, center - vec2(0., 11.), glyph, ink);
++                let width = measure(ui, 12., name).min(rect.width() - suffix);
++                let label = Rect::from_center_size(center + vec2(-suffix / 2., 11.), vec2(width, 18.));
++                text(ui, label, name, 12., ink);
++                if menu {
++                    icon(ui, label.right_center() + vec2(8., 0.), Icon::Chevron, p.secondary);
++                }
++            }
++        }
++    }
++    pub fn action(&mut self, r: Rect, cmd: &str, label: &str, glyph: Icon, which: Face, on: bool) {
++        let name = tl!(label).to_string();
++        let out = control(self.ui, self.app, r, &name, Some(CommandRef::new(cmd)), true);
++        self.paint(&out.response, &name, glyph, which, false, on);
++    }
++    pub fn menu(
++        &mut self,
++        r: Rect,
++        label: &str,
++        glyph: Icon,
++        which: Face,
++        about: Option<&str>,
++        body: impl FnMut(&mut Ui, &mut craft::ui::contract::BodyCx<'_>),
++    ) {
++        let name = tl!(label).to_string();
++        let enabled = about.is_none_or(|id| crate::app::command_board::command_enabled(self.app, id));
++        let out = control(self.ui, self.app, r, &name, None, enabled);
++        if !self.ui.is_sizing_pass() {
++            crate::keytips::note_menu_button(self.ui.ctx(), out.response.id, about);
++        }
++        let shown = Menu::new(name.clone()).opened_by(&out.response, Trigger::Click).show(self.ui, body);
++        self.paint(&out.response, &name, glyph, which, true, shown.inner.is_some());
++    }
++}
++
++pub(super) fn show(app: &mut WordApp, ui: &mut Ui, names: &[(String, bool)], body: impl FnOnce(&mut Band<'_>)) -> RibbonOutput<String> {
++    let p = Palette::new(app.ui_is_dark());
++    let mut out = super::no_ribbon();
++    out.shown = Some(app.ui.tab.clone());
++    let width = ui.available_width();
++    let (area, _) = ui.allocate_exact_size(vec2(width, 127.), egui::Sense::hover());
++    let strip = Rect::from_min_size(area.min, vec2(width, 40.));
++    p.bar(ui, area, true);
++    p.bar(ui, strip, true);
++    out.tabs = Some(strip);
++    if !ui.is_sizing_pass() {
++        app.chrome.ribbon_context_menu = false;
++    }
++    let key = ui.scope_id().with("docs-tools");
++    let (_, controls) = inspect::record(ui, key, |ui| {
++        tab_strip(ui, app, strip, names, p, &mut out);
++        let rect = Rect::from_min_size(strip.left_bottom() + vec2(8., 6.), vec2((width - 16.).max(1.), 76.));
++        let mut band = Band { ui, app, p, area: rect, x: rect.left() };
++        body(&mut band);
++    });
++    out.controls = controls;
++    if let Some(tab) = &out.picked
++        && *tab != app.ui.tab
++    {
++        let _ = app.run("ui.tab", json!({"tab":tab}));
++        if !ui.ctx().input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, .. }))) {
++            app.canvas.focus_page_after_pass();
++        }
++        ui.ctx().request_repaint();
++    }
++    out
++}
 diff --git a/crates/ui-egui/src/widgets/font_box.rs b/crates/ui-egui/src/widgets/font_box.rs
 index 73f92d4..2a1322e 100644
 --- a/crates/ui-egui/src/widgets/font_box.rs
@@ -2655,10 +3863,10 @@ index 0000000..df13740
 +}
 diff --git a/crates/ui-egui/src/workspace_ui.rs b/crates/ui-egui/src/workspace_ui.rs
 new file mode 100644
-index 0000000..ff96c05
+index 0000000..e28b302
 --- /dev/null
 +++ b/crates/ui-egui/src/workspace_ui.rs
-@@ -0,0 +1,244 @@
+@@ -0,0 +1,302 @@
 +//! Embedded editor controls. All measurements are logical UI pixels. Selection,
 +//! typography and the page transform are independent of document rendering.
 +pub(crate) mod choices;
@@ -2764,6 +3972,29 @@ index 0000000..ff96c05
 +    Link,
 +    Clear,
 +    Chevron,
++    MousePointer2,
++    Grid3x3,
++    Settings2,
++    PenLine,
++    Trash2,
++    BetweenHorizontalStart,
++    BetweenHorizontalEnd,
++    BetweenVerticalStart,
++    BetweenVerticalEnd,
++    TableCellsMerge,
++    TableCellsSplit,
++    SquareSplitVertical,
++    MoveVertical,
++    MoveHorizontal,
++    Rows3,
++    Columns3,
++    UnfoldHorizontal,
++    TextAlignStart,
++    Database,
++    Ellipsis,
++    Undo2,
++    ChevronLeft,
++
 +    Check,
 +    Search,
 +    Palette,
@@ -2786,6 +4017,41 @@ index 0000000..ff96c05
 +
 +pub(crate) fn icon(ui: &Ui, center: Pos2, glyph: Icon, ink: Color32) {
 +    let path = match glyph {
++        Icon::MousePointer2 => {
++            "M4.037 4.688a.495.495 0 0 1 .651-.651l16 6.5a.5.5 0 0 1-.063.947l-6.124 1.58a2 2 0 0 0-1.438 1.435l-1.579 6.126a.5.5 0 0 1-.947.063z"
++        }
++        Icon::Grid3x3 => "M5 3 h14 q2 0 2 2 v14 q0 2 -2 2 h-14 q-2 0 -2 -2 v-14 q0 -2 2 -2 M3 9h18 M3 15h18 M9 3v18 M15 3v18",
++        Icon::Settings2 => "M14 17H5 M19 7h-9 M14 17 a3 3 0 1 1 6 0 a3 3 0 1 1 -6 0 M4 7 a3 3 0 1 1 6 0 a3 3 0 1 1 -6 0",
++        Icon::PenLine => {
++            "M13 21h8 M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"
++        }
++        Icon::Trash2 => "M10 11v6 M14 11v6 M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6 M3 6h18 M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2",
++        Icon::BetweenHorizontalStart => {
++            "M9 3 h11 q1 0 1 1 v5 q0 1 -1 1 h-11 q-1 0 -1 -1 v-5 q0 -1 1 -1 M2 9l3 3-3 3 M9 14 h11 q1 0 1 1 v5 q0 1 -1 1 h-11 q-1 0 -1 -1 v-5 q0 -1 1 -1"
++        }
++        Icon::BetweenHorizontalEnd => {
++            "M4 3 h11 q1 0 1 1 v5 q0 1 -1 1 h-11 q-1 0 -1 -1 v-5 q0 -1 1 -1 M22 15l-3-3 3-3 M4 14 h11 q1 0 1 1 v5 q0 1 -1 1 h-11 q-1 0 -1 -1 v-5 q0 -1 1 -1"
++        }
++        Icon::BetweenVerticalStart => {
++            "M4 8 h5 q1 0 1 1 v11 q0 1 -1 1 h-5 q-1 0 -1 -1 v-11 q0 -1 1 -1 M15 2l-3 3-3-3 M15 8 h5 q1 0 1 1 v11 q0 1 -1 1 h-5 q-1 0 -1 -1 v-11 q0 -1 1 -1"
++        }
++        Icon::BetweenVerticalEnd => {
++            "M4 3 h5 q1 0 1 1 v11 q0 1 -1 1 h-5 q-1 0 -1 -1 v-11 q0 -1 1 -1 M9 22l3-3 3 3 M15 3 h5 q1 0 1 1 v11 q0 1 -1 1 h-5 q-1 0 -1 -1 v-11 q0 -1 1 -1"
++        }
++        Icon::TableCellsMerge => "M12 21v-6 M12 9V3 M3 15h18 M3 9h18 M5 3 h14 q2 0 2 2 v14 q0 2 -2 2 h-14 q-2 0 -2 -2 v-14 q0 -2 2 -2",
++        Icon::TableCellsSplit => "M12 15V9 M3 15h18 M3 9h18 M5 3 h14 q2 0 2 2 v14 q0 2 -2 2 h-14 q-2 0 -2 -2 v-14 q0 -2 2 -2",
++        Icon::SquareSplitVertical => "M2 12h20 M21 16v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-3 M3 8V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v3",
++        Icon::MoveVertical => "M12 2v20 M8 18l4 4 4-4 M8 6l4-4 4 4",
++        Icon::MoveHorizontal => "M18 8l4 4-4 4 M2 12h20 M6 8l-4 4 4 4",
++        Icon::Rows3 => "M5 3 h14 q2 0 2 2 v14 q0 2 -2 2 h-14 q-2 0 -2 -2 v-14 q0 -2 2 -2 M21 9H3 M21 15H3",
++        Icon::Columns3 => "M5 3 h14 q2 0 2 2 v14 q0 2 -2 2 h-14 q-2 0 -2 -2 v-14 q0 -2 2 -2 M9 3v18 M15 3v18",
++        Icon::UnfoldHorizontal => "M12 10V8 M12 16v-2 M12 22v-2 M12 4V2 M19 15l3-3-3-3 M22 12h-6 M5 15l-3-3 3-3 M8 12H2",
++        Icon::TextAlignStart => "M21 5H3 M15 12H3 M17 19H3",
++        Icon::Database => "M3 5 a9 3 0 1 1 18 0 a9 3 0 1 1 -18 0 M3 5V19A9 3 0 0 0 21 19V5 M3 12A9 3 0 0 0 21 12",
++        Icon::Ellipsis => "M11 12 a1 1 0 1 1 2 0 a1 1 0 1 1 -2 0 M18 12 a1 1 0 1 1 2 0 a1 1 0 1 1 -2 0 M4 12 a1 1 0 1 1 2 0 a1 1 0 1 1 -2 0",
++        Icon::Undo2 => "M9 14 4 9l5-5 M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11",
++        Icon::ChevronLeft => "M15 18l-6-6 6-6",
++
 +        Icon::Check => "M20 6 9 17l-5-5",
 +        Icon::Search => "m21 21-4.34-4.34 M3.0 11.0 a8.0 8.0 0 1 1 16.0 0 a8.0 8.0 0 1 1 -16.0 0",
 +        Icon::Palette => {
