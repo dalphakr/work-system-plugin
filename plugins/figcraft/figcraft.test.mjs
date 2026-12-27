@@ -629,6 +629,13 @@ test("the workspace keeps one design command surface and preserves board-specifi
     centered.filter((a) => a.checked).map((a) => a.id),
     ["ellipse"],
   );
+  const row = (id) => wide.find((item) => item.id === id);
+  assert.equal(row("prototype").icon, "workflow");
+  assert.equal(row("commands").icon, "command");
+  assert.equal(row("minimize").icon, "panelRight");
+  assert.equal(row("comment").icon, "messageSquareText");
+  assert.equal(row("annotation").icon, "penLine");
+  assert.equal(row("design").menuIcon, "appWindow");
   assert.deepEqual(toolbar(narrow), ["present"]);
   assert.deepEqual(toolbar(readOnly), ["present"]);
   assert.ok(board.some((item) => item.id === "timer"));

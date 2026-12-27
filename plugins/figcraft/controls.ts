@@ -405,7 +405,7 @@ export function attachTools(
         actions.push({
           id: "remove-links",
           label: "Remove links…",
-          icon: "unlink",
+          icon: "unlinkChain",
           run: () => writable && show(unlink),
         });
     }

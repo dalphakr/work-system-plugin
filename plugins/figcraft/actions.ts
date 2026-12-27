@@ -118,7 +118,7 @@ export function editorActions(
       icon: "shapes",
     });
     add("draw", "Draw mode", { menu: "Mode", icon: "pencil" }, true);
-    add("prototype", "Prototype mode", { menu: "Mode" });
+    add("prototype", "Prototype mode", { menu: "Mode", icon: "workflow" });
     add(
       "motion",
       "Toggle animation timeline",
@@ -126,18 +126,28 @@ export function editorActions(
       true,
     );
     add("dev", "Dev mode", { menu: "Mode", icon: "codeXml" });
-    add("comment", "Add canvas comment", { menu: "Design tools" }, true);
-    add("annotation", "Annotation", { menu: "Design tools" }, true);
+    add(
+      "comment",
+      "Add canvas comment",
+      { menu: "Design tools", icon: "messageSquareText" },
+      true,
+    );
+    add(
+      "annotation",
+      "Annotation",
+      { menu: "Design tools", icon: "penLine" },
+      true,
+    );
   } else {
     add("timer", "Timer", { icon: "timer" }, true);
   }
-  add("commands", "Editor commands");
+  add("commands", "Editor commands", { icon: "command" });
   add("quick", "Quick actions", { icon: "zap" });
   add("history", "Version history", { icon: "history" });
   add("variables", "Local variables", { icon: "variable" });
   add("check", "Find hard-coded values", { icon: "scanSearch" });
   add("comments", "Show or hide canvas comments", { icon: "messagesSquare" });
-  if (!compact) add("minimize", "Toggle side panels");
+  if (!compact) add("minimize", "Toggle side panels", { icon: "panelRight" });
   add("preferences", "Preferences…", { icon: "slidersHorizontal" });
   return actions;
 }

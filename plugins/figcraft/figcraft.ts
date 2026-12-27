@@ -286,7 +286,7 @@ async function bind(
         (t) => t.active && !previous.some((p) => p.id === t.id),
       );
       if (!tab)
-        throw new Error(ui.lastError || "Design could not open this design.");
+        throw new Error(ui.lastError || "Design could not open this file.");
       for (const old of list.reverse()) {
         if (old.id !== tab.id)
           await page.execute("file.close", { index: old.index, force: true });
