@@ -3,7 +3,9 @@ import test from "node:test";
 import {
   acceptsFileAction,
   describeFileAction,
+  fileActions,
   needsMenuFallback,
+  setFileActions,
 } from "./menu.ts";
 
 const run = () => {};
@@ -101,4 +103,85 @@ test("menu hints, row icons, state and zoom survive without leaking callbacks", 
     structuredClone(describeFileAction(item)),
     describeFileAction(item, true),
   );
+});
+
+test("menu paths, strips and swatches describe fixed choices without callback or parameter data", () => {
+  const parent = { label: "Tint", icon: "palette", separator: true };
+  const chip = {
+    ...item,
+    icon: undefined,
+    menuPath: [{ ...parent, run, params: { id: "private" } }],
+    swatch: "#ff00FF",
+    swatchGroup: "Theme",
+    checked: true,
+  };
+  const button = { ...item, icon: "bold", shortcut: "⌘B", menuRow: "icons" };
+  const cell = {
+    ...item,
+    icon: undefined,
+    menuCell: { column: 3, row: 2, value: 123, run },
+  };
+  assert.deepEqual(structuredClone(describeFileAction(cell)).menuCell, {
+    column: 3,
+    row: 2,
+  });
+  assert.deepEqual(wire(chip).menuPath, [parent]);
+  assert.equal(wire(chip).swatch, "#ff00FF");
+  assert.equal(wire(chip).swatchGroup, "Theme");
+  assert.equal(wire(button).menuRow, "icons");
+  for (const row of [button, chip, cell]) {
+    assert.equal(needsMenuFallback(row), true);
+    assert.equal(acceptsFileAction(row, 1), false);
+    assert.equal(acceptsFileAction(row, undefined), true);
+    for (const key of [
+      "menuPath",
+      "menuRow",
+      "menuCell",
+      "swatch",
+      "swatchGroup",
+    ])
+      assert.equal(key in describeFileAction(row, true), false);
+  }
+  for (const icon of [
+    "command",
+    "folderOpen",
+    "archiveRestore",
+    "panelBottom",
+    "workflow",
+    "layoutPanelTop",
+    "unlinkChain",
+  ]) {
+    assert.equal(wire({ ...item, icon }).icon, icon);
+    assert.notEqual(wire({ ...item, icon }, true).icon, icon);
+  }
+});
+
+test("replacing an owner keeps both callback lists live and disposal is scoped", () => {
+  const first = setFileActions("first", [item]);
+  const old = setFileActions("second", [item], []);
+  const chip = {
+    ...item,
+    id: "tint",
+    swatch: "#abcdef",
+    swatchGroup: "Colors",
+  };
+  const picker = { ...item, id: "chooser" };
+  const flat = [picker];
+  const clear = setFileActions("second", [chip], flat);
+  flat.length = 0;
+  old();
+  assert.deepEqual(fileActions(), [item, chip]);
+  assert.deepEqual(fileActions(true), [item, picker]);
+  first();
+  assert.deepEqual(fileActions(true), [picker]);
+  clear();
+  assert.deepEqual(fileActions(), []);
+  assert.deepEqual(fileActions(true), []);
+  const reset = setFileActions("picker", [
+    chip,
+    { ...item, id: "size", menuCell: { column: 1, row: 1 } },
+    picker,
+  ]);
+  assert.deepEqual(fileActions(true), [picker]);
+  reset();
 });

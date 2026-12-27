@@ -666,7 +666,7 @@ class CraftFileScreen {
       doc?.shown &&
       !doc.reopening &&
       !doc.problem;
-    const commands = available ? fileActions() : [];
+    const commands = available ? fileActions(this.legacyMenu) : [];
     const items = commands.map((item) =>
       describeFileAction(item, this.legacyMenu),
     );

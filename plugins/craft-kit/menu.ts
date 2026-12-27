@@ -9,6 +9,16 @@ export type FileAction = {
   menuIcon?: FileIcon;
   /** Noninteractive text above the first command of a dropdown. */
   menuCaption?: string;
+  /** Contiguous leaves share up to two submenu triggers under menu. */
+  menuPath?: readonly { label: string; icon: FileIcon; separator?: boolean }[];
+  /** Adjacent icon actions use their labels and shortcuts as tooltips. */
+  menuRow?: "icons";
+  /** One-based dimensions in a complete row-major block, up to 10 by 8. */
+  menuCell?: { column: number; row: number };
+  /** A resolved #RRGGBB chip, or "none" for a normal menu row. */
+  swatch?: string;
+  /** Consecutive color choices sharing a heading form a ten-column palette. */
+  swatchGroup?: string;
   checked?: boolean;
   shortcut?: string;
   counter?: { current: number; total: number };
@@ -56,6 +66,11 @@ export function describeFileAction(action: FileAction, legacy = false) {
     shortcut,
     menuIcon,
     menuCaption,
+    menuPath,
+    menuRow,
+    menuCell,
+    swatch,
+    swatchGroup,
     counter,
     menuValue,
   } = action;
@@ -74,6 +89,19 @@ export function describeFileAction(action: FileAction, legacy = false) {
       ...item,
       ...(counter && { counter }),
       ...(menuValue && { menuValue }),
+      ...(menuPath && {
+        menuPath: menuPath.map(({ label, icon, separator }) => ({
+          label,
+          icon,
+          ...(separator !== undefined && { separator }),
+        })),
+      }),
+      ...(menuRow && { menuRow }),
+      ...(menuCell && {
+        menuCell: { column: menuCell.column, row: menuCell.row },
+      }),
+      ...(swatch && { swatch }),
+      ...(swatchGroup && { swatchGroup }),
     };
   const center = { ...item, placement: "center" };
   if (typeof navigation === "string")
@@ -96,6 +124,11 @@ export function needsMenuFallback(action: FileAction) {
   return !!(
     action.menuIcon ||
     action.menuCaption ||
+    action.menuPath ||
+    action.menuRow ||
+    action.menuCell ||
+    action.swatch ||
+    action.swatchGroup ||
     action.counter ||
     action.menuValue ||
     action.navigation ||
@@ -120,13 +153,19 @@ export function acceptsFileAction(
   );
 }
 
-const entries = new Map<string, FileAction[]>();
+type Registration = { actions: FileAction[]; legacy?: FileAction[] };
+const entries = new Map<string, Registration>();
 const listeners = new Set<() => void>();
 function changed() {
   for (const notify of listeners) notify();
 }
-export function setFileActions(owner: string, actions: FileAction[]) {
-  const current = actions.slice();
+/** For dense choices supply the owner's full flat menu, including exports. */
+export function setFileActions(
+  owner: string,
+  actions: FileAction[],
+  legacyActions?: FileAction[],
+) {
+  const current = { actions: actions.slice(), legacy: legacyActions?.slice() };
   entries.set(owner, current);
   changed();
   return () => {
@@ -141,6 +180,12 @@ export function observeFileActions(listener: () => void, signal: AbortSignal) {
     once: true,
   });
 }
-export function fileActions() {
-  return Array.from(entries.values()).flat();
+export function fileActions(legacy = false) {
+  return Array.from(entries.values()).flatMap((entry) => {
+    if (!legacy) return entry.actions;
+    return (
+      entry.legacy ??
+      entry.actions.filter((item) => !item.swatchGroup && !item.menuCell)
+    );
+  });
 }

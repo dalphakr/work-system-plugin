@@ -19,7 +19,7 @@ async function controller() {
         enforce: "pre",
         async load(id) {
           if (id === entry)
-            return `${await readFile(id, "utf8")}\nexport { CraftFileScreen };`;
+            return `${await readFile(id, "utf8")}\nexport { CraftFileScreen }; export { setFileActions } from "./menu.ts";`;
           if (id.endsWith("/craft-engine.ts"))
             return "export async function startCraftEngine(id,query,events){return {events}}";
         },
@@ -30,13 +30,11 @@ async function controller() {
   const source = output.find(
     (item) => item.type === "chunk" && item.isEntry,
   ).code;
-  return (
-    await import(
-      `data:text/javascript;base64,${Buffer.from(source).toString("base64")}`
-    )
-  ).CraftFileScreen;
+  return import(
+    `data:text/javascript;base64,${Buffer.from(source).toString("base64")}`
+  );
 }
-const Screen = await controller();
+const { CraftFileScreen: Screen, setFileActions } = await controller();
 const file = (name) => ({
   name,
   resourceUri: `ws-file://p/${name}`,
@@ -44,7 +42,7 @@ const file = (name) => ({
 });
 const first = file("first.test");
 const second = file("second.test");
-async function frame(t) {
+async function frame(t, menuError) {
   const calls = [],
     opens = [],
     replies = new Map();
@@ -66,9 +64,26 @@ async function frame(t) {
       if (method === "ui/initialize")
         result = {
           hostContext: {
-            "work-system/context": { file: first, writable: true },
+            "work-system/context": {
+              file: first,
+              writable: true,
+              fileMenu: !!menuError,
+            },
           },
         };
+      if (
+        method === "work-system/files/menu" &&
+        params.items.some((item) => item.menuPath)
+      ) {
+        const code = menuError();
+        if (code) {
+          send({
+            id,
+            error: { code: -32602, message: "Rejected", data: { code } },
+          });
+          return;
+        }
+      }
       if (method === "work-system/resources/readDraft")
         result = { draft: null };
       if (method === "resources/read")
@@ -256,3 +271,65 @@ test("refusal Undo carries the captured token into adapter dispatch and never re
   assert.equal(f.screen.snapshot().doc.refusal, refusal);
   assert.ok(!f.calls.some(([method]) => method === "openai/resources/write"));
 });
+
+for (const legacy of [false, true]) {
+  test(`file actions use only the current ${legacy ? "legacy" : "nested"} callback list and revision`, {
+    timeout: 5000,
+  }, async (t) => {
+    const f = await frame(t, () => (legacy ? "invalid_input" : undefined));
+    const calls = [];
+    const item = {
+      id: "red",
+      menu: "Colors",
+      label: "Red",
+      menuPath: [{ label: "Background", icon: "paintBucket" }],
+      swatch: "#ff0000",
+      swatchGroup: "Theme",
+      run: (...args) => calls.push(["red", ...args]),
+    };
+    const chooser = {
+      id: "chooser",
+      label: "Colors…",
+      run: (...args) => calls.push(["chooser", ...args]),
+    };
+    const menus = () =>
+      f.calls
+        .filter(
+          ([method, data]) =>
+            method === "work-system/files/menu" && data.items.length,
+        )
+        .map(([, data]) => data);
+    const action = async (id, revision, value) =>
+      (await f.request("work-system/files/action", { id, revision, value }))
+        .result.accepted;
+    const clear = setFileActions("palette", [item], [chooser]);
+    t.after(clear);
+    await new Promise((resolve) => setImmediate(resolve));
+    const sent = menus();
+    assert.equal(sent.length, legacy ? 2 : 1);
+    const { revision, items } = sent.at(-1);
+    const { id } = legacy ? chooser : item;
+    assert.equal(items.length, 1);
+    assert.equal(items[0].id, id);
+    if (legacy) {
+      assert.ok(revision > sent[0].revision);
+      assert.equal(await action(item.id, sent[0].revision), false);
+    }
+    assert.equal(await action(legacy ? item.id : chooser.id, revision), false);
+    assert.equal(await action(id, revision, 1), false);
+    assert.equal(await action(id, revision), true);
+    const dispose = setFileActions(
+      "palette",
+      [{ ...item, disabled: true }],
+      [{ ...chooser, disabled: true }],
+    );
+    t.after(dispose);
+    const disabled = menus().at(-1);
+    assert.ok(disabled.revision > revision);
+    assert.equal(await action(id, revision), false);
+    assert.equal(await action(id, disabled.revision), false);
+    dispose();
+    assert.equal(await action(id, disabled.revision), false);
+    assert.deepEqual(calls, [[id]]);
+  });
+}
