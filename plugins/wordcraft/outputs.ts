@@ -1,6 +1,6 @@
 import type { CraftPage } from "@work-system/craft-plugin-kit/types";
 import { z } from "zod";
-import { syncEditingTools } from "./actions.ts";
+import { syncEditingTools, workspaceMenu } from "./actions.ts";
 import { capturePrint } from "./print.ts";
 import { forgetRemovedFonts } from "./project-files.ts";
 import { notice, screen } from "./screen.ts";
@@ -26,6 +26,7 @@ const posted = z
   .passthrough();
 const dirtyMessage = z.object({ dirty: z.boolean() });
 const inspected = z.object({
+  workspaceMenu: workspaceMenu.optional().catch(undefined),
   dialogs: z.array(z.unknown()).catch([]),
   documents: z
     .array(
@@ -204,10 +205,10 @@ let onBackstage: (page: CraftPage, backstagePage: string | null) => void =
 async function check(canvas: EventTarget) {
   const { page, id, name } = screen;
   if (screen.preview || !page || id === undefined || !name) return;
-  const { documents: docs, ui } = await inspectFile(page);
+  const { documents: docs, ui, workspaceMenu: menu } = await inspectFile(page);
   if (screen.preview || screen.page !== page || id !== screen.id) return;
   screen.active = docs.find((doc) => doc.active)?.id;
-  if (screen.active === id) syncEditingTools(page, id, ui.ribbonCollapsed);
+  syncEditingTools(page, id, ui.ribbonCollapsed, menu);
   onBackstage(page, ui.backstage ? (ui.backstagePage ?? null) : null);
   const own = docs.find((doc) => doc.id === id);
   if (!own) {

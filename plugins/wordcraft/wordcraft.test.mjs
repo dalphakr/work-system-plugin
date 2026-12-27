@@ -626,7 +626,7 @@ test("the host dispatches each document action only to its linked editor", async
     ["plus", "letterText", "bookCheck"],
   );
   assert.deepEqual(
-    primary
+    fileActions(true)
       .filter((i) => i.menu === "Insert")
       .map((i) => [i.icon, !!i.separator, i.shortcut ?? ""]),
     [
@@ -670,6 +670,136 @@ test("the host dispatches each document action only to its linked editor", async
   await wordcraft.open(fakePage("Report.docx"), "Report.docx", "");
   await previous.run();
   assert.equal(requests(page).length, before);
+});
+
+test("Docs publishes a complete table picker and keeps a working flat menu", async () => {
+  const page = fakePage("Report.docx");
+  await wordcraft.open(page, "Report.docx", "");
+  wordcraft.readOnly(false);
+  await settle();
+  const cells = fileActions().filter((i) => i.menuCell);
+  assert.equal(cells.length, 80);
+  cells.forEach((i, n) => {
+    const column = 1 + (n % 10),
+      row = 1 + Math.floor(n / 10);
+    assert.deepEqual(i.menuCell, { column, row });
+    assert.equal(i.label, `${column}x${row} table`);
+    assert.equal(i.id, `table-${column}x${row}`);
+    assert.equal(i.menu, "Insert");
+    assert.equal(i.icon, undefined);
+    assert.deepEqual(i.menuPath, [{ label: "Table", icon: "table" }]);
+  });
+  assert.equal(cells[0].separator, true);
+  assert.equal(action("table").separator, true);
+  assert.deepEqual(
+    fileActions()
+      .filter((i) => i.menuPath?.length === 2)
+      .map((i) => i.id),
+    ["quick-tabular", "quick-matrix", "quick-calendar"],
+  );
+  assert.ok(
+    fileActions()
+      .filter((i) => i.menu === "Format" || i.menu === "Review" || !i.placement)
+      .every((i) => i.icon),
+  );
+  assert.ok(fileActions(true).every((i) => !i.menuPath && !i.menuCell));
+  assert.equal(
+    fileActions(true).filter((i) => i.group === "export").length,
+    14,
+  );
+  await fileActions(true)
+    .find((i) => i.id === "table")
+    .run();
+  assert.equal(requests(page).at(-1).action, "table");
+  const pending = cells[12].run();
+  wordcraft.readOnly(true);
+  await pending;
+  assert.equal(
+    requests(page).some((i) => i.action === "table-3x2"),
+    false,
+  );
+});
+
+test("style IDs stay private and the current document controls checks, availability and stale choices", async () => {
+  const page = fakePage("Report.docx");
+  await wordcraft.open(page, "Report.docx", "");
+  wordcraft.readOnly(false);
+  await settle();
+  const snapshot = {
+    styles: Array.from({ length: 100 }, (_, i) => [
+      `private${i}`,
+      `Style ${i}`,
+    ]),
+    style: "private1",
+    checked: ["track", "align-left", "spacing-1-5"],
+    disabled: ["undo", "from-text"],
+    busy: false,
+    reading: false,
+  };
+  syncEditingTools(page, 7, true, snapshot);
+  assert.ok(fileActions().length <= 256);
+  assert.equal(JSON.stringify(fileActions()).includes("private"), false);
+  const prior = action("style-1");
+  assert.equal(prior.checked, true);
+  assert.equal(action("undo").disabled, true);
+  assert.equal(action("from-text").disabled, true);
+  assert.equal(action("track").checked, true);
+  assert.equal(action("spacing-1-5").checked, true);
+  await prior.run();
+  assert.deepEqual(requests(page).at(-1), {
+    doc: 7,
+    action: "style-pick",
+    style: "private1",
+  });
+  const n = requests(page).length;
+  syncEditingTools(page, 7, true, {
+    ...snapshot,
+    styles: [["other", "Other"]],
+  });
+  await prior.run();
+  syncEditingTools(page, 7, true, { ...snapshot, busy: true });
+  await action("table-3x2").run();
+  assert.equal(requests(page).length, n);
+});
+
+test("live command availability and reserved style names cannot corrupt the menu", async () => {
+  const page = fakePage("Report.docx");
+  await wordcraft.open(page, "Report.docx", "");
+  wordcraft.readOnly(false);
+  await settle();
+  const shown = page.uiInspect;
+  const workspaceMenu = {
+    styles: [
+      ["reserved", "Print…"],
+      ["normal", "Normal"],
+    ],
+    style: "normal",
+    busy: false,
+    reading: false,
+    checked: [],
+    disabled: [],
+  };
+  syncEditingTools(page, 7, true, workspaceMenu);
+  assert.equal(action("style-0").label, "Normal");
+  page.uiInspect = async () => ({
+    ...(await shown()),
+    workspaceMenu: { ...workspaceMenu, disabled: ["table-cell"] },
+  });
+  const count = requests(page).length;
+  await action("table-3x2").run();
+  assert.equal(requests(page).length, count);
+  assert.equal(action("table-10x8").disabled, true);
+  let inspect = 0;
+  page.uiInspect = async () => ({
+    ...(await shown()),
+    workspaceMenu: {
+      ...workspaceMenu,
+      checked: inspect++ === 0 ? [] : ["ruler"],
+    },
+  });
+  await action("ruler").run();
+  assert.equal(action("ruler").checked, true);
+  assert.equal(action("table-10x8").disabled, false);
 });
 
 test("revoking access while checking the active document cancels queued edits", async () => {

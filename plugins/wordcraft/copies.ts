@@ -207,9 +207,13 @@ export async function registerCopies(page: CraftPage, opened: string) {
         run: () => make(format),
       }),
     );
-  await attachActions(page, doc, (commands) => {
+  await attachActions(page, doc, (commands, legacy) => {
     if (current())
-      unregister = setFileActions("wordcraft", [...commands, ...exports]);
+      unregister = setFileActions(
+        "wordcraft",
+        [...commands, ...exports],
+        [...legacy, ...exports],
+      );
   });
 }
 
