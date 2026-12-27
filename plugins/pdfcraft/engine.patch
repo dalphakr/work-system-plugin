@@ -389,6 +389,56 @@ index 2814d29..239aaa3 100644
              ),
              &[("n", &n.to_string()), ("page", &page)],
          )
+diff --git a/crates/ui-egui/src/canvas/cache.rs b/crates/ui-egui/src/canvas/cache.rs
+index af69f17..829c1c0 100644
+--- a/crates/ui-egui/src/canvas/cache.rs
++++ b/crates/ui-egui/src/canvas/cache.rs
+@@ -109,12 +109,7 @@ impl DocView {
+         self.session.texts.contains_key(&page)
+     }
+ 
+-    /// The text-layer step of a pass: takes the layers the jobs have finished (every result is for the current
+-    /// content: a change drops the jobs it outdates, so their results are never delivered), then asks for the ones the
+-    /// pass needs: the `visible` pages first, then `rest` in the order given (the selection's pages, and while a search
+-    /// runs every page from the current one on). Pages whose layer is held, failed or already on its way are not asked
+-    /// again, so calling it every pass submits nothing new. The queue's own wake asks for the pass a result needs.
+-    pub(crate) fn want_text(&mut self, session: &pdfcraft_engine::Session, visible: &[usize], rest: &[usize]) {
++    fn collect_text_layers(&mut self) {
+         while let Some(done) = self.session.text_queue.as_ref().and_then(|queue| queue.try_recv()) {
+             let page = done.key;
+             let outcome = done.result;
+@@ -136,6 +131,15 @@ impl DocView {
+                 }
+             }
+         }
++    }
++
++    /// The text-layer step of a pass: takes the layers the jobs have finished (every result is for the current
++    /// content: a change drops the jobs it outdates, so their results are never delivered), then asks for the ones the
++    /// pass needs: the `visible` pages first, then `rest` in the order given (the selection's pages, and while a search
++    /// runs every page from the current one on). Pages whose layer is held, failed or already on its way are not asked
++    /// again, so calling it every pass submits nothing new. The queue's own wake asks for the pass a result needs.
++    pub(crate) fn want_text(&mut self, session: &pdfcraft_engine::Session, visible: &[usize], rest: &[usize]) {
++        self.collect_text_layers();
+         self.retain_text_layers(visible);
+         let Some(doc) = session.get(self.id) else { return };
+         let Some(queue) = self.session.text_queue.as_ref() else { return };
+@@ -155,6 +159,15 @@ impl DocView {
+                 let out = renderer.render(RenderRequest { page, kind: RequestKind::Text, scale: 1.0, ..Default::default() });
+                 TextOutcome { cut: out.warnings.contains(&pdfcraft_render::RenderWarning::ContentTruncated), text: out.text, error: out.error }
+             });
++            // Web queues have no worker lanes. Run just the first missing page
++            // in demand order, then collect it before an edit can invalidate it.
++            // The queue wake schedules the next pass, which rechecks demand.
++            #[cfg(target_arch = "wasm32")]
++            {
++                queue.run_inline(1);
++                self.collect_text_layers();
++                break;
++            }
+         }
+     }
+ 
 diff --git a/crates/ui-egui/src/canvas/find.rs b/crates/ui-egui/src/canvas/find.rs
 index bd537be..fb99503 100644
 --- a/crates/ui-egui/src/canvas/find.rs
