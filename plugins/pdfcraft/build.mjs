@@ -1,4 +1,11 @@
+import { fileURLToPath } from "node:url";
 import { buildCraftPlugin, entryOf } from "@work-system/craft-plugin-kit/build";
+
+// Static Latin instances of @fontsource-variable/geist 5.3.0, UI only.
+// Do not register them as PDF document fonts.
+process.env.WS_PDF_FONT_DIR = fileURLToPath(
+  new URL("./fonts/", import.meta.url),
+);
 
 const version = "0.23.2";
 const id = "pdfcraft";

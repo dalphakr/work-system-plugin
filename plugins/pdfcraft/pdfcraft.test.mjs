@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { inflateSync } from "node:zlib";
-import { fileActions } from "../craft-kit/menu.ts";
+import { describeFileAction, fileActions } from "../craft-kit/menu.ts";
 import { pdfActions } from "./actions.ts";
 import { OutputQueue } from "./output.ts";
 import {
@@ -670,6 +670,8 @@ test("the typed PDF menu preserves page actions, has no placement commands and k
     page: 1,
     pages: 3,
     zoom: 88.2,
+    tool: "highlight",
+    mode: "AllTools",
     writable: true,
     disabled: new Set(["edit.undo", "export.image"]),
     invoke: async (command) => {
@@ -690,10 +692,44 @@ test("the typed PDF menu preserves page actions, has no placement commands and k
       ),
     );
     const header = actions.filter((a) => a.placement === "toolbar");
-    assert.equal(
-      header.some((a) => a.label === "1 / 3 · 88%"),
-      width > 600,
+    const middle = actions.filter((a) => a.placement === "center");
+    const counter = middle.find((a) => a.counter);
+    assert.deepEqual(
+      counter?.counter,
+      width > 600 ? { current: 1, total: 3 } : undefined,
     );
+    assert.equal(
+      middle.find((a) => a.menu === "Zoom options")?.menuValue,
+      width > 600 ? "88%" : undefined,
+    );
+    assert.deepEqual(
+      middle.filter((a) => !a.menu && !a.counter).map((a) => a.icon),
+      width > 1000 ? ["zoomOut", "zoomIn"] : [],
+    );
+    if (width > 600) assert.equal(middle[1].separator, true);
+    assert.equal(
+      header.some((a) => a.icon === "undo"),
+      width >= 900,
+    );
+    assert.equal(header.find((a) => a.icon === "find").separator, true);
+    assert.equal(
+      header.find((a) => a.menu === "Annotate").menuIcon,
+      "highlighter",
+    );
+    assert.equal(
+      header.find((a) => a.menu === "Fill & Sign").menuIcon,
+      "signature",
+    );
+    assert.deepEqual(
+      header.filter((a) => a.menuCaption).map((a) => a.menu),
+      ["Annotate", "Fill & Sign"],
+    );
+    assert.deepEqual(
+      header.filter((a) => a.checked).map((a) => a.label),
+      ["Highlight"],
+    );
+    assert.equal(actions.find((a) => a.label === "Draw").icon, "pen");
+    assert.equal(actions.find((a) => a.label === "Rotate page").icon, "rotate");
     assert.ok(header.some((a) => a.label === "Find in PDF"));
     assert.ok(header.some((a) => a.menu === "Annotate"));
     assert.ok(header.some((a) => a.menu === "Fill & Sign"));
@@ -723,6 +759,94 @@ test("the typed PDF menu preserves page actions, has no placement commands and k
   ]) {
     assert.ok(invoked.includes(id), id);
   }
+});
+
+test("page values, selected annotations and fill tools follow the current native document", async () => {
+  const calls = [];
+  const options = {
+    width: 1118,
+    page: 4,
+    pages: 7,
+    zoom: 90,
+    tool: "select",
+    mode: "Read",
+    writable: true,
+    disabled: new Set(),
+    invoke: async (...args) => {
+      calls.push(args);
+    },
+  };
+  const actions = pdfActions({ ...options, selectedAnnotation: "StrikeOut" });
+  const counter = actions.find((a) => a.counter);
+  for (const n of [0, -1, 1.5, 8, Infinity, NaN, "4"]) await counter.run(n);
+  await actions.find((a) => a.label === "Rotate page").run(3);
+  assert.deepEqual(calls, []);
+  await counter.run(7);
+  await counter.run();
+  assert.deepEqual(calls, [
+    ["page-and-zoom", 7],
+    ["page-and-zoom", undefined],
+  ]);
+  assert.deepEqual(
+    actions.filter((a) => a.checked).map((a) => a.label),
+    ["Strikethrough"],
+  );
+  const filling = pdfActions({
+    ...options,
+    mode: "Sign",
+    tool: "fill-signature",
+  });
+  assert.deepEqual(
+    filling.filter((a) => a.checked).map((a) => a.label),
+    ["Add signature"],
+  );
+  const protectedActions = pdfActions({ ...options, writable: false });
+  assert.ok(protectedActions.some((a) => a.counter));
+  assert.ok(
+    protectedActions.every(
+      (a) =>
+        a.group !== "export" &&
+        a.menu !== "Fill & Sign" &&
+        a.menu !== "Annotate" &&
+        a.menu !== "Protect",
+    ),
+  );
+});
+
+test("the host counter reaches the bound document once and ignores a stale registration", async (t) => {
+  const { doc, commands, load, writes } = await session(t);
+  const counter = () => fileActions().find((a) => a.counter);
+  const action = counter();
+  const target = () =>
+    commands
+      .filter(
+        ([name, p]) => name === "ui.workspace" && p.id === "page-and-zoom",
+      )
+      .map(([, p]) => p);
+  assert.deepEqual(describeFileAction(action).counter, {
+    current: 2,
+    total: 3,
+  });
+  assert.equal(describeFileAction(action, true).counter, undefined);
+  const first = fileActions().find((a) => a.menu === "Annotate");
+  assert.equal(describeFileAction(first).menuCaption, "Saved in this PDF");
+  assert.equal(describeFileAction(first, true).menuCaption, undefined);
+  await action.run(3);
+  assert.deepEqual(target(), [{ id: "page-and-zoom", doc: 7, page: 3 }]);
+  doc.active.page = 3;
+  doc.active.zoom_percent = 177;
+  doc.quick_tool = "ink";
+  await action.run(1);
+  assert.equal(counter().counter.current, 3);
+  assert.equal(
+    fileActions().find((a) => a.menu === "Zoom options").menuValue,
+    "177%",
+  );
+  assert.equal(fileActions().find((a) => a.checked).label, "Draw");
+  await load();
+  await action.run(2);
+  assert.equal(target().length, 1);
+  assert.equal(writes.length, 0);
 });
 
 test("a bound command rechecks its document, modal state, permission and native enablement", async (t) => {

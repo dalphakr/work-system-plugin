@@ -6,18 +6,18 @@ type Entry = readonly [command: string, label: string, icon?: Icon];
 // Only these local ids are published. The parent never supplies an engine
 // command, path, selected page, URL or document id.
 const annotate: Entry[] = [
-  ["comment.highlight", "Highlight", "pencil"],
-  ["comment.underline", "Underline", "text"],
-  ["comment.strikeout", "Strikethrough", "text"],
-  ["comment.note", "Note", "file"],
+  ["comment.highlight", "Highlight", "highlighter"],
+  ["comment.underline", "Underline", "underline"],
+  ["comment.strikeout", "Strikethrough", "strikethrough"],
+  ["comment.note", "Note", "stickyNote"],
   ["comment.ink", "Draw", "pen"],
-  ["color", "Color…", "format"],
-  ["comment.list", "PDF annotations", "file"],
+  ["color", "Color", "palette"],
+  ["comment.list", "PDF annotations", "messagesSquare"],
 ];
 const fill: Entry[] = [
-  ["sign.fill.text", "Add text", "pen"],
-  ["sign.fill.signature", "Add signature", "pen"],
-  ["sign.fill.initials", "Add initials", "text"],
+  ["sign.fill.text", "Add text", "type"],
+  ["sign.fill.signature", "Add signature", "signature"],
+  ["sign.fill.initials", "Add initials", "caseUpper"],
   ["sign.fill.check", "Checkmark"],
   ["sign.fill.cross", "Cross"],
   ["sign.fill.dot", "Dot"],
@@ -26,42 +26,45 @@ const fill: Entry[] = [
   ["sign", "Manage signatures…", "settings"],
 ];
 const insert: Entry[] = [
-  ["page.insert_blank", "Blank page", "plus"],
-  ["page.insert", "Pages from a PDF…", "plus"],
-  ["comment.stamp", "Stamp…", "pencil"],
+  ["page.insert_blank", "Blank page", "filePlus2"],
+  ["page.insert", "Pages from a PDF…", "files"],
+  ["comment.stamp", "Stamp…", "stamp"],
 ];
-const pages: Entry[] = [
-  ["page.rotate", "Rotate page", "refresh"],
-  ["page.crop", "Crop pages…"],
-  ["page.delete", "Delete page…", "cancel"],
-  ["page.extract", "Extract pages…"],
-  ["page.organize", "Organize pages"],
-  ["pages-panel", "Toggle thumbnails"],
+const pagesActions: Entry[] = [
+  ["page.rotate", "Rotate page", "rotate"],
+  ["page.crop", "Crop pages…", "crop"],
+  ["page.delete", "Delete page…", "fileX2"],
+  ["page.extract", "Extract pages…", "fileOutput"],
+  ["page.organize", "Organize pages", "layoutGrid"],
+  ["pages-panel", "Toggle thumbnails", "panelRight"],
 ];
 const protect: Entry[] = [
-  ["redact.mark", "Redact", "pencil"],
+  ["redact.mark", "Redact", "eraser"],
   ["redact.apply", "Apply redactions…"],
   ["redact.clear", "Clear redaction marks"],
-  ["protect.password", "Protect with password…"],
+  ["protect.password", "Protect with password…", "lockKeyhole"],
   ["protect.remove_hidden", "Remove hidden information…"],
-  ["form.prepare", "Prepare form"],
-  ["protect.properties", "Security properties…"],
+  ["form.prepare", "Prepare form", "textCursorInput"],
+  ["protect.properties", "Security properties…", "shield"],
 ];
 const view: Entry[] = [
   ["view.first_page", "First page"],
   ["view.previous_page", "Previous page"],
   ["view.next_page", "Next page"],
   ["view.last_page", "Last page"],
-  ["view.zoom.out", "Zoom out", "zoomOut"],
-  ["view.zoom.in", "Zoom in", "zoomIn"],
-  ["view.zoom.actual_size", "Actual size"],
-  ["view.zoom.page_level", "Fit page"],
-  ["view.zoom.fit_width", "Fit width"],
   ["view.layout.single", "Single page"],
   ["view.layout.two_up", "Two-page view"],
   ["view.continuous", "Continuous scrolling"],
   ["view.hand_tool", "Hand tool"],
-  ["view.select_tool", "Select"],
+  ["view.select_tool", "Select", "cursor"],
+];
+const zoomOut: Entry = ["view.zoom.out", "Zoom out", "zoomOut"];
+const zoomIn: Entry = ["view.zoom.in", "Zoom in", "zoomIn"];
+const zoomOptions: Entry[] = [
+  ["view.zoom.actual_size", "Actual size", "scan"],
+  ["view.zoom.page_level", "Fit page", "maximize"],
+  ["view.zoom.fit_width", "Fit width", "expand"],
+  ["custom-zoom", "Custom zoom…", "zoomIn"],
 ];
 const create: Entry[] = [
   ["create.blank", "New blank PDF", "plus"],
@@ -87,78 +90,157 @@ export interface ActionContext {
   zoom: number;
   width: number;
   writable: boolean;
+  tool: string;
+  mode: string;
+  selectedAnnotation?: string;
   disabled: ReadonlySet<string>;
-  invoke(command: string): Promise<void>;
+  invoke(command: string, page?: number): Promise<void>;
 }
 
+const history: Entry[] = [
+  ["edit.undo", "Undo", "undo"],
+  ["edit.redo", "Redo", "redo"],
+];
+const annotationTools: Record<string, string> = {
+  Highlight: "highlight",
+  Underline: "underline",
+  StrikeOut: "strikeout",
+  Text: "note",
+  Ink: "ink",
+};
+type Group = Pick<
+  FileAction,
+  | "placement"
+  | "menu"
+  | "menuIcon"
+  | "menuValue"
+  | "separator"
+  | "presentation"
+  | "group"
+>;
 export function pdfActions(context: ActionContext): FileAction[] {
   const actions: FileAction[] = [];
-  function add(
-    entries: Entry[],
-    menu?: string,
-    toolbar = false,
-    exporting = false,
-  ) {
-    for (const [command, label, icon] of entries) {
+  const { page, pages, width, tool, mode, selectedAnnotation } = context;
+  const active =
+    tool === "select" && selectedAnnotation
+      ? annotationTools[selectedAnnotation]
+      : tool;
+  const add = (entries: Entry[], options: Group = {}) => {
+    for (const [index, [command, label, icon]] of entries.entries()) {
       const gate = ["png", "jpeg", "tiff"].includes(command)
         ? "export.image"
         : command === "color"
           ? "comment.highlight"
           : command;
+      const counter = command === "page-and-zoom";
+      const checked =
+        options.menu === "Annotate"
+          ? command === `comment.${active}`
+          : options.menu === "Fill & Sign"
+            ? (tool.startsWith("fill-") &&
+                command === `sign.fill.${tool.slice(5)}`) ||
+              (mode === "Sign" &&
+                command === "sign" &&
+                !tool.startsWith("fill-"))
+            : false;
+      const shortcut =
+        command === "edit.undo"
+          ? "⌘Z"
+          : command === "edit.redo"
+            ? "⇧⌘Z"
+            : command === "edit.find"
+              ? "⌘F"
+              : undefined;
       actions.push({
         id: `pdf-${command.replaceAll(".", "-").replaceAll("_", "-")}`,
         label,
         icon,
-        menu,
-        placement: toolbar ? "toolbar" : undefined,
-        presentation: command === "page-and-zoom" ? "label" : undefined,
-        group: exporting ? "export" : "tools",
+        group: "tools",
+        ...options,
+        ...(counter && { counter: { current: page, total: pages } }),
+        ...(index === 0 &&
+          (options.menu === "Annotate" || options.menu === "Fill & Sign") && {
+            menuCaption: "Saved in this PDF",
+          }),
+        menuIcon: index === 0 ? options.menuIcon : undefined,
+        separator:
+          (index === 0 && options.separator) ||
+          command === "comment.note" ||
+          command === "color" ||
+          undefined,
+        ...(checked && { checked }),
+        ...(shortcut && { shortcut }),
         disabled: context.disabled.has(gate),
-        run: () => context.invoke(command),
+        run: (value) => {
+          if (
+            value !== undefined &&
+            (!counter ||
+              !Number.isSafeInteger(value) ||
+              value < 1 ||
+              value > pages)
+          )
+            return;
+          return context.invoke(command, value);
+        },
       });
     }
+  };
+  const center = width > 600;
+  const buttons = width > 1000;
+  if (center) {
+    add([["page-and-zoom", "Page number"]], { placement: "center" });
+    if (buttons)
+      add([zoomOut], {
+        placement: "center",
+        presentation: "icon",
+        separator: true,
+      });
+    add(buttons ? zoomOptions : [zoomOut, zoomIn, ...zoomOptions], {
+      placement: "center",
+      menu: "Zoom options",
+      menuValue: `${Math.round(context.zoom)}%`,
+      separator: buttons ? undefined : true,
+    });
+    if (buttons) add([zoomIn], { placement: "center", presentation: "icon" });
   }
-  const wide = context.width >= 900;
-  if (context.width > 600) {
-    const count = `${context.page} / ${context.pages}`;
+  if (context.writable)
     add(
-      [["page-and-zoom", `${count} · ${Math.round(context.zoom)}%`, "zoomIn"]],
-      undefined,
-      true,
+      history,
+      width >= 900 ? { placement: "toolbar", presentation: "icon" } : {},
     );
-  }
-  if (context.writable && wide)
-    add(
-      [
-        ["edit.undo", "Undo", "undo"],
-        ["edit.redo", "Redo", "redo"],
-      ],
-      undefined,
-      true,
-    );
-  add([["edit.find", "Find in PDF", "find"]], undefined, true);
+  add([["edit.find", "Find in PDF", "find"]], {
+    placement: "toolbar",
+    presentation: "icon",
+    separator: true,
+  });
   if (context.writable) {
-    add(annotate, "Annotate", true);
-    add(fill, "Fill & Sign", true);
-    if (!wide)
-      add([
-        ["edit.undo", "Undo", "undo"],
-        ["edit.redo", "Redo", "redo"],
-      ]);
-    add(insert, "Insert");
-    add(pages, "Pages");
-    add(protect, "Protect");
-    add([["ocr.recognize", "Recognize text…", "text"]]);
+    add(annotate, {
+      menu: "Annotate",
+      menuIcon: "highlighter",
+      placement: "toolbar",
+      separator: true,
+    });
+    add(fill, {
+      menu: "Fill & Sign",
+      menuIcon: "signature",
+      placement: "toolbar",
+    });
+    add(insert, { menu: "Insert", menuIcon: "plus" });
+    add(pagesActions, { menu: "Pages", menuIcon: "layoutGrid" });
+    add(protect, { menu: "Protect", menuIcon: "shield" });
+    add([["ocr.recognize", "Recognize text", "scanText"]]);
   } else {
     add([
-      ["pages-panel", "Toggle thumbnails"],
-      ["comment.list", "PDF annotations"],
+      ["pages-panel", "Toggle thumbnails", "panelRight"],
+      ["comment.list", "PDF annotations", "messagesSquare"],
     ]);
   }
-  add([["file.properties", "Document properties…"]]);
-  add(view, "View");
+  add([["file.properties", "Document properties", "info"]]);
+  add(center ? view : [...view, zoomOut, zoomIn, ...zoomOptions], {
+    menu: "View",
+  });
   if (context.writable) {
-    add(create, "Create PDF");
+    add(create, { menu: "Create PDF", menuIcon: "filePlus2" });
     add([
       ["edit", "Edit PDF", "pencil"],
       ["convert", "Convert", "file"],
@@ -166,9 +248,9 @@ export function pdfActions(context: ActionContext): FileAction[] {
       ["quick-tools", "Toggle quick tools", "settings"],
       ["view.palette", "Find tools and commands…", "find"],
       ["app.preferences", "Preferences…", "settings"],
-      ["help.shortcuts", "Keyboard shortcuts…"],
+      ["help.shortcuts", "Keyboard shortcuts…", "keyboard"],
     ]);
-    add(output, undefined, false, true);
+    add(output, { group: "export" });
   }
   return actions;
 }

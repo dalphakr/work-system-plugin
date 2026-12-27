@@ -12,6 +12,13 @@
   box-shadow: 0 0 0 1px var(--border);
 }
 
+@font-face {
+  font-family: "Geist";
+  src: url("./fonts/Geist-Medium.ttf") format("truetype");
+  font-weight: 500;
+  font-display: swap;
+}
+
 /* A sibling of the editor canvas, never a PDF annotation or a print layer. */
 #craft-stage > .pdf-threads {
   position: absolute;
@@ -45,9 +52,11 @@
   place-items: center;
   width: 20px;
   height: 20px;
-  font-size: 10px;
-  line-height: 1;
-  font-weight: 500;
+  font:
+    500 10px / 1 "Geist",
+    "Geist Variable",
+    "Pretendard Variable",
+    sans-serif;
   background: var(--secondary);
   color: var(--secondary-foreground);
   border-radius: 999px;

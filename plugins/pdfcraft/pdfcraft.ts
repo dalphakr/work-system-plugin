@@ -39,6 +39,7 @@ const stateSchema = z.object({
       organize: z.boolean(),
       find_open: z.boolean(),
       selected_pages: z.array(positive),
+      selected_annotation: z.string().nullish(),
       selected_comment: z.object({ page: positive, index: positive }).nullish(),
       comment_composer_open: z.boolean(),
       pages_on_screen: z.array(z.object({ page: positive })),
@@ -509,6 +510,10 @@ class Bridge {
       view.selected_pages,
       view.selected_comment,
       view.zoom_percent,
+      state.quick_tool,
+      state.mode,
+      view.selected_annotation,
+      width > 1000,
       width > 600,
       width >= 900,
       writable,
@@ -523,7 +528,7 @@ class Bridge {
       !this.preview &&
       revision === this.revision &&
       writable === !this.protectedView;
-    const invoke = async (command: string) => {
+    const invoke = async (command: string, pageNumber?: number) => {
       if (
         !current() ||
         this.invoking ||
@@ -560,6 +565,7 @@ class Bridge {
         await this.page.request("ui.workspace", {
           id: command,
           doc: target.doc,
+          ...(pageNumber !== undefined && { page: pageNumber }),
         });
       } catch {
         if (current())
@@ -575,6 +581,9 @@ class Bridge {
         page: view.page,
         pages: target.pages,
         zoom: view.zoom_percent,
+        tool: state.quick_tool,
+        mode: state.mode,
+        selectedAnnotation: view.selected_annotation ?? undefined,
         width,
         writable,
         disabled: new Set(state.disabled_commands),

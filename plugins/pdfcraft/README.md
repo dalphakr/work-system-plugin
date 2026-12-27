@@ -22,7 +22,7 @@ Choose **PDF document** in the Project Files creation menu and enter the file na
 
 The file header contains **Find in PDF**, **Annotate**, and **Fill & Sign**. When space runs out, open **⋮ → Tools**. Use **Find tools and commands…** there for the full native command search. **Edit PDF**, **All PDF tools** and **Toggle quick tools** open contextual controls.
 
-Choose the page and zoom control to enter a page or change magnification. In a small pane these controls sit below the document. In a wide pane use **Pages** to navigate, reorder pages or switch to the outline, embedded annotations, attachments or layers. **Pages → Toggle thumbnails** reopens the list. For scanned pages use **Recognize text…**.
+Enter a page number in the header. Open the percentage menu to fit a page, fit its width or enter a custom zoom. In a narrow pane the controls sit at the bottom of the document. In a wide pane use **Pages** to navigate, reorder pages or switch to the outline, embedded annotations, attachments or layers. **Pages → Toggle thumbnails** reopens the list. For scanned pages use **Recognize text**.
 
 **Annotate** and **Fill & Sign** change the PDF itself. Use the Work System **Comments** button or **⇧⌘M** to talk to teammates. Initials next to a visible PDF page or annotation open the corresponding Work System threads. They are separate from the PDF and its exports. A message preview renders the PDF pages directly without opening the editor.
 
