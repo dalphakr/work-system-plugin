@@ -374,7 +374,6 @@ function installActions(
           {
             id: "mp4",
             group: "export",
-            icon: "video",
             label: "MP4 video (.mp4)",
             run: async () => {
               if (current() !== source) return;
@@ -397,7 +396,6 @@ function installActions(
             (format): FileAction => ({
               id: format,
               group: "export",
-              icon: format === "mov" ? "video" : "download",
               label: {
                 mov: "MOV video (.mov)",
                 wav: "Audio mix (.wav)",

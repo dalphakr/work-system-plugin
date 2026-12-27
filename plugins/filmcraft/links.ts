@@ -318,6 +318,10 @@ const item = z.object({
   name: z.string(),
   item: z.number().int().nonnegative(),
   type: z.string(),
+  frameSize: z
+    .tuple([z.number().int().positive(), z.number().int().positive()])
+    .nullish()
+    .catch(undefined),
 });
 export const bin = z.object({ children: z.array(z.unknown()) });
 export function projectItems(root: unknown) {

@@ -12,7 +12,7 @@ import { jobRows, watchQueue } from "./job-rows.ts";
 import { digest, MediaLinks, mapPaths, relativePath } from "./links.ts";
 import { movie } from "./mp4.ts";
 import { savedProject } from "./project.ts";
-import { jobName, outputName, prepareJob } from "./queue.ts";
+import { jobName, outputName, prepareJob, sizeLabel } from "./queue.ts";
 import { matchesFrameTime, outputDimension } from "./render.ts";
 import { sourceBytes } from "./source.ts";
 
@@ -454,6 +454,10 @@ test("background settings keep the extension, reject paths and require smaller p
     "한".repeat(101),
   ])
     assert.throws(() => jobName(stem, "mp4"));
+  assert.equal(sizeLabel("Full", [1920, 1080], 1, "mov"), "Full · 1920×1080");
+  assert.equal(sizeLabel("Half", [480, 270], 0.5, "mp4"), "Half · 240×136");
+  assert.equal(sizeLabel("Half", [480, 270], 0.5, "mov"), "Half · 240×134");
+  assert.equal(sizeLabel("Quarter", undefined, 0.25, "mov"), "Quarter");
   assert.equal(outputDimension(1920, 1), 1920);
   assert.equal(outputDimension(480, 0.5), 240);
   assert.equal(outputDimension(480, 0.25), 120);
@@ -648,7 +652,7 @@ test("header maps the four editing groups to menu dispatch, including the one-wa
         const action = describeFileAction(row);
         return [action.menuIcon, action.icon, action.placement];
       }),
-    ["next", "previous", "pen", "cancel"].map((icon) => [
+    ["chevronRight", "chevronLeft", "pencil", "cancel"].map((icon) => [
       "bookmark",
       icon,
       undefined,

@@ -15,14 +15,14 @@ const quick = [
     "link",
   ],
   ["Clip", "Nest…", "clip.nest", "layers"],
-  ["Clip", "Unlink audio", "embedded.unlink", "unlink"],
+  ["Clip", "Unlink audio", "embedded.unlink", "unlinkChain"],
   ["Sequence", "Sequence settings…", "sequence.settings", "settings2"],
   ["Sequence", "Add edit", "sequence.addEdit", "scissors"],
   ["Sequence", "Ripple delete", "edit.rippleDelete", "trash2"],
   ["Sequence", "Match frame", "sequence.matchFrame", "frame"],
-  ["Markers", "Next marker", "markers.goNext", "next"],
-  ["Markers", "Previous marker", "markers.goPrev", "previous"],
-  ["Markers", "Edit marker…", "embedded.marker", "pen"],
+  ["Markers", "Next marker", "markers.goNext", "chevronRight"],
+  ["Markers", "Previous marker", "markers.goPrev", "chevronLeft"],
+  ["Markers", "Edit marker…", "embedded.marker", "pencil"],
   ["Markers", "Clear all markers", "markers.clearAll", "cancel"],
   ["Graphics", "New text", "graphics.newText", "type"],
   ["Graphics", "New shape", "graphics.newRectangle", "square"],
@@ -194,13 +194,8 @@ export function editingActions(
     { ...command("Import", "file.import", "import"), placement: "toolbar" },
     ...jobs,
     ...quick.map(([menu, label, id, icon]) => {
-      // The shared navigation override moves actions to the center. These
-      // chevrons belong to ordinary marker rows in the More menu.
-      const glyph:
-        | FileAction["icon"]
-        | Extract<FileAction["navigation"], string> = icon;
       return {
-        ...command(label, id, glyph as FileAction["icon"]),
+        ...command(label, id, icon),
         menu,
         menuIcon: (
           {
@@ -217,6 +212,7 @@ export function editingActions(
     command("Settings…", "app.settings.general", "settings"),
     {
       id: "commands",
+      icon: "command",
       label: "All commands…",
       run: async () => {
         if (!valid()) return;
@@ -226,14 +222,18 @@ export function editingActions(
     },
     ...(
       [
-        ["Full panel layout", "embedded.panels"],
-        ["Toggle Program only", "view.fullScreenProgram"],
-        ["Back to editing", "embedded.edit"],
-        ["Toggle detailed monitor", "embedded.controls"],
-        ["Import options", "mode.import"],
-        ["Export settings", "mode.export"],
-        ["Quick export…", "embedded.quickExport"],
+        ["Full panel layout", "embedded.panels", "layoutPanelTop"],
+        ["Toggle Program only", "view.fullScreenProgram", "expand"],
+        ["Back to editing", "embedded.edit", "film"],
+        ["Toggle detailed monitor", "embedded.controls", "slidersHorizontal"],
+        ["Import options", "mode.import", "import"],
+        ["Export settings", "mode.export", "fileOutput"],
+        ["Quick export…", "embedded.quickExport", "filePlay"],
       ] as const
-    ).map(([name, id]) => ({ ...command(name, id), menu: "Workspace" })),
+    ).map(([name, id, icon]) => ({
+      ...command(name, id, icon),
+      menu: "Workspace",
+      menuIcon: "layoutPanelTop" as const,
+    })),
   ];
 }

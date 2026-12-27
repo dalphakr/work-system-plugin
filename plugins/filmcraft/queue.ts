@@ -14,7 +14,7 @@ import {
   references,
 } from "./links.ts";
 import { importingMedia } from "./media.ts";
-import { orderedAvc } from "./render.ts";
+import { orderedAvc, outputDimension } from "./render.ts";
 
 export type BoundCut = {
   name: string;
@@ -34,7 +34,13 @@ const project = z.object({
   activeSequence: id.nullable(),
   root: z.unknown(),
 });
-type Choice = { item: number; label: string; name: string; path: string };
+type Choice = {
+  frameSize?: [number, number] | null;
+  item: number;
+  label: string;
+  name: string;
+  path: string;
+};
 type Setup = {
   task: BackgroundKind;
   format: z.infer<typeof jobFormat>;
@@ -102,7 +108,8 @@ async function choices(
         {
           item: sequence.item,
           label: sequence.name,
-          name: source.name,
+          name: sequence.name,
+          frameSize: sequence.frameSize,
           path: "",
         },
       ],
@@ -119,7 +126,14 @@ async function choices(
     if (path)
       movies.push({
         item: entry.item,
-        label: `${entry.name} · ${path}`,
+        label:
+          entry.frameSize &&
+          !items.some(
+            (other) => other.item !== entry.item && other.name === entry.name,
+          )
+            ? `${entry.name} · ${entry.frameSize.join("×")}`
+            : `${entry.name} · ${path}`,
+        frameSize: entry.frameSize,
         name: path,
         path,
       });
@@ -242,6 +256,37 @@ export async function prepareJob(
   });
 }
 
+// ExportSettings::resolve rounds each MJPEG dimension before making
+// it even. The WebCodecs path rounds to the nearest even dimension.
+export function sizeLabel(
+  label: string,
+  frame: Choice["frameSize"],
+  scale: number,
+  format: Setup["format"],
+) {
+  if (!frame) return label;
+  try {
+    const sizes = frame.map((size) =>
+      format === "mp4"
+        ? outputDimension(size, scale)
+        : 2 * Math.floor(Math.max(2, Math.round(size * scale)) / 2),
+    );
+    return `${label} · ${sizes.join("×")}`;
+  } catch {
+    return label;
+  }
+}
+
+function glyph(close = false) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS(ns, "path");
+  path.setAttribute("d", close ? "M18 6 6 18M6 6l12 12" : "m6 9 6 6 6-6");
+  svg.append(path);
+  return svg;
+}
 function button(label: string) {
   const el = document.createElement("button");
   el.type = "button";
@@ -259,7 +304,9 @@ function select(
   const el = document.createElement("select");
   for (const [value, text] of entries) el.add(new Option(text, value));
   if (initial && entries.some(([v]) => v === initial)) el.value = initial;
-  field.append(el);
+  const box = document.createElement("span");
+  box.append(el, glyph());
+  field.append(box);
   panel.append(field);
   return el;
 }
@@ -300,21 +347,31 @@ export function queueActions(page: CraftPage, current: Current): FileAction[] {
           title.id = "filmcraft-job-title";
           title.textContent =
             task === "proxy" ? "Create proxy" : "Background render";
-          panel.append(title);
+          const close = button("");
+          close.className = "filmcraft-job-close";
+          close.setAttribute("aria-label", "Close");
+          close.append(glyph(true));
+          const body = document.createElement("section");
+          const form = document.createElement("fieldset");
+          body.append(form);
+          panel.append(title, close, body);
           const target = select(
-            panel,
-            task === "proxy" ? "Original video" : "Active sequence",
+            form,
+            task === "proxy" ? "Original" : "Active sequence",
             list.items.map((c) => [String(c.item), c.label]),
             String(list.selected),
           );
           target.disabled = task === "render";
           const pref = `filmcraft-${task}`;
           const format = select(
-            panel,
+            form,
             "Format",
             canEncode
               ? [
-                  ["mp4", "MP4 · H.264 and AAC"],
+                  [
+                    "mp4",
+                    task === "proxy" ? "MP4 · H.264" : "MP4 · H.264 and AAC",
+                  ],
                   ["mov", "MOV · Motion JPEG and PCM"],
                 ]
               : [["mov", "MOV · Motion JPEG and PCM"]],
@@ -328,8 +385,8 @@ export function queueActions(page: CraftPage, current: Current): FileAction[] {
           ];
           if (task === "render") sizes.unshift(["1", "Full"]);
           const scale = select(
-            panel,
-            "Frame size",
+            form,
+            task === "proxy" ? "Size" : "Frame size",
             sizes,
             host.preferences.getItem(`${pref}-scale`) ?? undefined,
           );
@@ -347,7 +404,7 @@ export function queueActions(page: CraftPage, current: Current): FileAction[] {
           const detail = document.createElement("p");
           detail.textContent =
             task === "proxy"
-              ? "The proxy uses the whole original. Once queued, you can close this tab. Attach the result with Clip → Proxy → Attach Proxies."
+              ? "The proxy plays in place of the original while you edit. Renders still use the original."
               : "Work System renders the saved sequence from original media. You can close the tab once the job is queued.";
           if (!canEncode)
             detail.textContent +=
@@ -356,12 +413,27 @@ export function queueActions(page: CraftPage, current: Current): FileAction[] {
           const actions = document.createElement("div");
           const cancel = button("Cancel");
           const start = button(
-            task === "proxy" ? "Queue proxy" : "Queue render",
+            task === "proxy" ? "Create proxy" : "Queue render",
           );
           actions.append(cancel, start);
-          panel.append(output, detail, status, actions);
+          form.append(output);
+          body.append(detail, status);
+          panel.append(actions);
           const selected = () => list.items[target.selectedIndex];
+          const syncSize = () => {
+            sizes.forEach(([factor, label], index) => {
+              const option = scale.options[index];
+              if (option)
+                option.text = sizeLabel(
+                  label,
+                  selected()?.frameSize,
+                  Number(factor),
+                  jobFormat.parse(format.value),
+                );
+            });
+          };
           const suggest = () => {
+            syncSize();
             const value = outputName(
               selected()?.name ?? source.name,
               jobFormat.parse(format.value),
@@ -371,17 +443,29 @@ export function queueActions(page: CraftPage, current: Current): FileAction[] {
           };
           target.onchange = suggest;
           format.onchange = () => {
+            syncSize();
             suffix.textContent = `.${format.value}`;
           };
           suggest();
           suffix.textContent = `.${format.value}`;
-          cancel.onclick = () => panel.close();
+          close.onclick = cancel.onclick = () => {
+            if (!submitting) panel.close();
+          };
+          cancel.autofocus = true;
           start.onclick = async () => {
             const choice = selected();
             if (!choice || submitting) return;
             submitting = true;
             delete status.dataset.error;
-            for (const el of [start, cancel, format, scale, target, input])
+            for (const el of [
+              start,
+              close,
+              cancel,
+              format,
+              scale,
+              target,
+              input,
+            ])
               el.disabled = true;
             const valid = () =>
               panel.open && current() === source && ready(source);
@@ -429,7 +513,7 @@ export function queueActions(page: CraftPage, current: Current): FileAction[] {
               status.scrollIntoView({ block: "nearest" });
             } finally {
               submitting = false;
-              for (const el of [start, cancel, format, scale, input])
+              for (const el of [start, close, cancel, format, scale, input])
                 el.disabled = false;
               target.disabled = task === "render";
             }
