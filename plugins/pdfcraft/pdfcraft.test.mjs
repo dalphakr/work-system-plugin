@@ -849,6 +849,121 @@ test("the host counter reaches the bound document once and ignores a stale regis
   assert.equal(writes.length, 0);
 });
 
+test("annotation presets use the real menu path and keep a guarded custom picker fallback", async (t) => {
+  const { doc, commands, writes } = await session(t);
+  const colorRows = () =>
+    fileActions().filter((a) => a.menuPath?.[0]?.label === "Color");
+  const legacy = () => fileActions(true);
+  assert.deepEqual(
+    colorRows().map((a) => [a.label, describeFileAction(a).swatch]),
+    [
+      ["Yellow", "#fde047"],
+      ["Green", "#86efac"],
+      ["Blue", "#93c5fd"],
+      ["Pink", "#f9a8d4"],
+      ["Red", "#fca5a5"],
+    ],
+  );
+  assert.ok(
+    colorRows().every(
+      (a) =>
+        !a.icon &&
+        a.menu === "Annotate" &&
+        a.menuPath[0].icon === "palette" &&
+        a.menuPath[0].separator,
+    ),
+  );
+  assert.ok(legacy().some((a) => a.label === "Color" && a.menu === "Annotate"));
+  assert.ok(!legacy().some((a) => a.menuPath));
+  assert.deepEqual(
+    legacy()
+      .filter((a) => a.group === "export")
+      .map((a) => a.id),
+    fileActions()
+      .filter((a) => a.group === "export")
+      .map((a) => a.id),
+  );
+  const sent = () =>
+    commands
+      .filter(
+        ([name, p]) => name === "ui.workspace" && p.id?.startsWith("color"),
+      )
+      .map(([, p]) => p.id);
+  await colorRows()[2].run(1);
+  assert.deepEqual(sent(), []);
+  doc.annotation_color = "blue";
+  await fileActions()
+    .find((a) => a.label === "Find in PDF")
+    .run();
+  assert.deepEqual(
+    colorRows().map((a) => a.checked),
+    [false, false, true, false, false],
+  );
+  await colorRows()[3].run();
+  assert.deepEqual(sent(), ["color-pink"]);
+  doc.active.selected_comments = [{ page: 1, index: 1 }];
+  await colorRows()[0].run();
+  doc.disabled_commands = ["comment.highlight"];
+  await colorRows()[0].run();
+  assert.ok(colorRows().every((a) => a.disabled));
+  pdfcraft.readOnly(true);
+  await settle();
+  assert.equal(colorRows().length, 0);
+  assert.ok(!legacy().some((a) => a.label === "Color"));
+  assert.deepEqual(sent(), ["color-pink"]);
+  assert.equal(writes.length, 0);
+});
+
+test("Fill & Sign keeps the nine original commands and groups them with the two approved separators", async (t) => {
+  const { doc } = await session(t);
+  const rows = fileActions().filter((a) => a.menu === "Fill & Sign");
+  assert.deepEqual(
+    rows.map((a) => a.label),
+    [
+      "Add text",
+      "Add signature",
+      "Add initials",
+      "Checkmark",
+      "Cross",
+      "Dot",
+      "Line",
+      "Date",
+      "Manage signatures…",
+    ],
+  );
+  assert.deepEqual(
+    rows.filter((a) => a.separator).map((a) => a.label),
+    ["Checkmark", "Manage signatures…"],
+  );
+  assert.deepEqual(
+    rows.map((row) => describeFileAction(row).icon),
+    [
+      "type",
+      "signature",
+      "caseUpper",
+      "check",
+      "cancel",
+      "dot",
+      "minus",
+      "calendarDays",
+      "squarePen",
+    ],
+  );
+  assert.deepEqual(
+    rows.map((row) => describeFileAction(row, true).icon),
+    ["type", "pencil", "file", "pen", "cancel", "pen", "pen", "file", "pencil"],
+  );
+  assert.equal(
+    fileActions().find((a) => a.label === "PDF annotations").icon,
+    "messageSquareText",
+  );
+  doc.active.find_open = true;
+  await fileActions()
+    .find((a) => a.label === "Find in PDF")
+    .run();
+  assert.ok(fileActions().find((a) => a.label === "Find in PDF").checked);
+});
+
 test("a bound command rechecks its document, modal state, permission and native enablement", async (t) => {
   const { doc, commands, load } = await session(t);
   const action = (label) => fileActions().find((a) => a.label === label);

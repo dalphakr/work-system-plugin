@@ -22,9 +22,13 @@ Choose **PDF document** in the Project Files creation menu and enter the file na
 
 The file header contains **Find in PDF**, **Annotate**, and **Fill & Sign**. When space runs out, open **⋮ → Tools**. Use **Find tools and commands…** there for the full native command search. **Edit PDF**, **All PDF tools** and **Toggle quick tools** open contextual controls.
 
-Enter a page number in the header. Open the percentage menu to fit a page, fit its width or enter a custom zoom. In a narrow pane the controls sit at the bottom of the document. In a wide pane use **Pages** to navigate, reorder pages or switch to the outline, embedded annotations, attachments or layers. **Pages → Toggle thumbnails** reopens the list. For scanned pages use **Recognize text**.
+Enter a page number in the header. Open the percentage menu to fit a page, fit its width or enter a custom zoom. In a narrow pane the controls sit at the bottom of the document. In a wide pane use **Pages** to navigate, reorder pages or switch to the outline, embedded annotations, attachments or layers. **Pages → Toggle thumbnails** reopens the list. Adjust the thumbnails at the bottom of the list. Use **View** for additional panels. For scanned pages use **Recognize text**.
 
-**Annotate** and **Fill & Sign** change the PDF itself. Use the Work System **Comments** button or **⇧⌘M** to talk to teammates. Initials next to a visible PDF page or annotation open the corresponding Work System threads. They are separate from the PDF and its exports. A message preview renders the PDF pages directly without opening the editor.
+**Annotate** and **Fill & Sign** change the PDF itself. **Annotate → Color** offers five presets. **More annotation colors…** keeps the full palette available. Select text to copy it, mark it or add a note. **Find in PDF** supports case-sensitive and whole-word matches.
+
+**Add signature** and **Add initials** place visible marks. Draw, type, or choose an image. Use **Image → Scan** for the photo controls. In Draw, use **⌘Z** or right-click for Undo. **Save for later use** retains the mark within this editor session. Clear the checkbox to place the new mark once. These tools do not provide certificate-based signing.
+
+Use the Work System **Comments** button or **⇧⌘M** to talk to teammates. Initials next to a visible PDF page or annotation open the corresponding Work System threads. They are separate from the PDF and its exports. A message preview renders the PDF pages directly without opening the editor.
 
 Layer visibility is a viewing preference for the current document. Changing it alone does not rewrite the PDF's initial layer settings.
 

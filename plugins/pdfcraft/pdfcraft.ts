@@ -8,7 +8,7 @@ import { z } from "zod";
 import { toBase64 } from "../craft-kit/bytes.ts";
 import { errorCode } from "../craft-kit/host.ts";
 import { setFileActions } from "../craft-kit/menu.ts";
-import { pdfActions } from "./actions.ts";
+import { type ActionContext, availabilityKey, pdfActions } from "./actions.ts";
 import { OutputQueue, workspace } from "./output.ts";
 import { PdfPreferences } from "./preferences.ts";
 import { printPdf } from "./print.ts";
@@ -27,6 +27,7 @@ const documentInfo = z.object({
 });
 const stateSchema = z.object({
   documents: z.array(documentInfo),
+  annotation_color: z.string().nullish(),
   disabled_commands: z.array(z.string()).optional(),
   active: z
     .object({
@@ -39,6 +40,9 @@ const stateSchema = z.object({
       organize: z.boolean(),
       find_open: z.boolean(),
       selected_pages: z.array(positive),
+      selected_comments: z
+        .array(z.object({ page: positive, index: positive }))
+        .optional(),
       selected_annotation: z.string().nullish(),
       selected_comment: z.object({ page: positive, index: positive }).nullish(),
       comment_composer_open: z.boolean(),
@@ -513,6 +517,9 @@ class Bridge {
       state.quick_tool,
       state.mode,
       view.selected_annotation,
+      view.selected_comments,
+      state.annotation_color,
+      view.find_open,
       width > 1000,
       width > 600,
       width >= 900,
@@ -551,7 +558,12 @@ class Bridge {
             JSON.stringify(view.selected_pages) ||
           JSON.stringify(latest.active.selected_comment) !==
             JSON.stringify(view.selected_comment) ||
-          latest.disabled_commands?.includes(command) ||
+          JSON.stringify(latest.active.selected_comments) !==
+            JSON.stringify(view.selected_comments) ||
+          (command.startsWith("color") &&
+            (latest.quick_tool !== state.quick_tool ||
+              latest.annotation_color !== state.annotation_color)) ||
+          latest.disabled_commands?.includes(availabilityKey(command)) ||
           !latest.documents.some(
             (d) => d.doc === source.doc && d.name === source.name,
           )
@@ -575,20 +587,24 @@ class Bridge {
         await this.refresh();
       }
     };
+    const context: ActionContext = {
+      findOpen: view.find_open,
+      activeColor: state.annotation_color ?? undefined,
+      page: view.page,
+      pages: target.pages,
+      zoom: view.zoom_percent,
+      tool: state.quick_tool,
+      mode: state.mode,
+      selectedAnnotation: view.selected_annotation ?? undefined,
+      width,
+      writable,
+      disabled: new Set(state.disabled_commands),
+      invoke,
+    };
     this.unregister = setFileActions(
       "pdfcraft",
-      pdfActions({
-        page: view.page,
-        pages: target.pages,
-        zoom: view.zoom_percent,
-        tool: state.quick_tool,
-        mode: state.mode,
-        selectedAnnotation: view.selected_annotation ?? undefined,
-        width,
-        writable,
-        disabled: new Set(state.disabled_commands),
-        invoke,
-      }),
+      pdfActions(context),
+      pdfActions(context, true),
     );
   }
 

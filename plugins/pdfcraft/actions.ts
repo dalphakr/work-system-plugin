@@ -5,6 +5,20 @@ type Entry = readonly [command: string, label: string, icon?: Icon];
 
 // Only these local ids are published. The parent never supplies an engine
 // command, path, selected page, URL or document id.
+const colors = [
+  ["yellow", "Yellow", "#fde047"],
+  ["green", "Green", "#86efac"],
+  ["blue", "Blue", "#93c5fd"],
+  ["pink", "Pink", "#f9a8d4"],
+  ["red", "Red", "#fca5a5"],
+] as const;
+export function availabilityKey(command: string) {
+  if (["png", "jpeg", "tiff"].includes(command)) return "export.image";
+  if (command === "color" || command.startsWith("color-"))
+    return "comment.highlight";
+  return command;
+}
+
 const annotate: Entry[] = [
   ["comment.highlight", "Highlight", "highlighter"],
   ["comment.underline", "Underline", "underline"],
@@ -12,18 +26,18 @@ const annotate: Entry[] = [
   ["comment.note", "Note", "stickyNote"],
   ["comment.ink", "Draw", "pen"],
   ["color", "Color", "palette"],
-  ["comment.list", "PDF annotations", "messagesSquare"],
+  ["comment.list", "PDF annotations", "messageSquareText"],
 ];
 const fill: Entry[] = [
   ["sign.fill.text", "Add text", "type"],
   ["sign.fill.signature", "Add signature", "signature"],
   ["sign.fill.initials", "Add initials", "caseUpper"],
-  ["sign.fill.check", "Checkmark"],
-  ["sign.fill.cross", "Cross"],
-  ["sign.fill.dot", "Dot"],
-  ["sign.fill.line", "Line"],
-  ["sign.fill.date", "Date"],
-  ["sign", "Manage signatures…", "settings"],
+  ["sign.fill.check", "Checkmark", "check"],
+  ["sign.fill.cross", "Cross", "cancel"],
+  ["sign.fill.dot", "Dot", "dot"],
+  ["sign.fill.line", "Line", "minus"],
+  ["sign.fill.date", "Date", "calendarDays"],
+  ["sign", "Manage signatures…", "squarePen"],
 ];
 const insert: Entry[] = [
   ["page.insert_blank", "Blank page", "filePlus2"],
@@ -93,6 +107,8 @@ export interface ActionContext {
   tool: string;
   mode: string;
   selectedAnnotation?: string;
+  activeColor?: string;
+  findOpen?: boolean;
   disabled: ReadonlySet<string>;
   invoke(command: string, page?: number): Promise<void>;
 }
@@ -118,7 +134,7 @@ type Group = Pick<
   | "presentation"
   | "group"
 >;
-export function pdfActions(context: ActionContext): FileAction[] {
+export function pdfActions(context: ActionContext, flat = false): FileAction[] {
   const actions: FileAction[] = [];
   const { page, pages, width, tool, mode, selectedAnnotation } = context;
   const active =
@@ -127,22 +143,41 @@ export function pdfActions(context: ActionContext): FileAction[] {
       : tool;
   const add = (entries: Entry[], options: Group = {}) => {
     for (const [index, [command, label, icon]] of entries.entries()) {
-      const gate = ["png", "jpeg", "tiff"].includes(command)
-        ? "export.image"
-        : command === "color"
-          ? "comment.highlight"
-          : command;
+      const gate = availabilityKey(command);
+      if (command === "color" && options.menu === "Annotate" && !flat) {
+        for (const [key, name, swatch] of colors) {
+          actions.push({
+            ...options,
+            id: `pdf-color-${key}`,
+            label: name,
+            swatch,
+            group: "tools",
+            menuIcon: undefined,
+            separator: undefined,
+            menuPath: [{ label: "Color", icon: "palette", separator: true }],
+            checked: context.activeColor === key,
+            disabled: context.disabled.has(gate),
+            run: (value) => {
+              if (value === undefined && !context.disabled.has(gate))
+                return context.invoke(`color-${key}`);
+            },
+          });
+        }
+        continue;
+      }
       const counter = command === "page-and-zoom";
       const checked =
-        options.menu === "Annotate"
-          ? command === `comment.${active}`
-          : options.menu === "Fill & Sign"
-            ? (tool.startsWith("fill-") &&
-                command === `sign.fill.${tool.slice(5)}`) ||
-              (mode === "Sign" &&
-                command === "sign" &&
-                !tool.startsWith("fill-"))
-            : false;
+        command === "edit.find"
+          ? context.findOpen
+          : options.menu === "Annotate"
+            ? command === `comment.${active}`
+            : options.menu === "Fill & Sign"
+              ? (tool.startsWith("fill-") &&
+                  command === `sign.fill.${tool.slice(5)}`) ||
+                (mode === "Sign" &&
+                  command === "sign" &&
+                  !tool.startsWith("fill-"))
+              : false;
       const shortcut =
         command === "edit.undo"
           ? "⌘Z"
@@ -165,8 +200,10 @@ export function pdfActions(context: ActionContext): FileAction[] {
         menuIcon: index === 0 ? options.menuIcon : undefined,
         separator:
           (index === 0 && options.separator) ||
+          command === "sign.fill.check" ||
+          command === "sign" ||
           command === "comment.note" ||
-          command === "color" ||
+          (command === "color" && flat) ||
           undefined,
         ...(checked && { checked }),
         ...(shortcut && { shortcut }),
@@ -225,6 +262,11 @@ export function pdfActions(context: ActionContext): FileAction[] {
       menuIcon: "signature",
       placement: "toolbar",
     });
+    if (!flat) add([["color", "More annotation colors…", "palette"]]);
+    add([
+      ["comment.replace", "Replace text annotation", "replace"],
+      ["edit.replace", "Replace…", "replace"],
+    ]);
     add(insert, { menu: "Insert", menuIcon: "plus" });
     add(pagesActions, { menu: "Pages", menuIcon: "layoutGrid" });
     add(protect, { menu: "Protect", menuIcon: "shield" });
@@ -232,13 +274,28 @@ export function pdfActions(context: ActionContext): FileAction[] {
   } else {
     add([
       ["pages-panel", "Toggle thumbnails", "panelRight"],
-      ["comment.list", "PDF annotations", "messagesSquare"],
+      ["comment.list", "PDF annotations", "messageSquareText"],
     ]);
   }
   add([["file.properties", "Document properties", "info"]]);
-  add(center ? view : [...view, zoomOut, zoomIn, ...zoomOptions], {
-    menu: "View",
-  });
+  // Less common side panels remain accessible when the Pages list is hidden.
+  const panels: Entry[] = [
+    ["panel-fields", "Fields"],
+    ["panel-signatures", "Signatures"],
+    ["panel-accessibility", "Accessibility Checker"],
+    ["panel-tags", "Tags"],
+    ["panel-search", "Search"],
+    ["panel-compare", "Compare"],
+  ];
+  add(
+    [
+      ...(center ? view : [...view, zoomOut, zoomIn, ...zoomOptions]),
+      ...panels,
+    ],
+    {
+      menu: "View",
+    },
+  );
   if (context.writable) {
     add(create, { menu: "Create PDF", menuIcon: "filePlus2" });
     add([
