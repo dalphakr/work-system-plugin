@@ -12,7 +12,7 @@ for (const [file, digest] of Object.entries({
   "fonts/GeistMono-Regular.ttf":
     "b9b2e2ec9cd7d141bbb05ff2925259f9bf6527e637e84d0985096b66e5d670dc",
   "fonts/lucide.alpha":
-    "3544f2f148c3a47a3eae2343ea11c55f8fc4555cc69c6218bad3797f0b789272",
+    "062f5f43326c16a186cda89e26d33d0bd9d228794a200071758061435335eeb8",
   "licenses/Geist-OFL.txt":
     "71609cbb5c78b5870d712eab73a31d76622635c6ed034ab5cee3b9ecbda8685f",
   "licenses/GeistMono-OFL.txt":

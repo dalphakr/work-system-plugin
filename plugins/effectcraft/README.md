@@ -43,7 +43,7 @@ Motion reads the original project into the editor and keeps the original bytes f
 
 Only the affected bytes or XML hex digits change. Unknown records, metadata, padding, footage paths, effects and expressions remain in place. Existing After Effects links are preserved without fetching external files. Missing media, unavailable fonts, color settings and unsupported effects can affect what you see.
 
-The writer recognizes specific 25.x and 26.x binary layouts and a 26.x XML layout. Other layouts can open read-only. Damaged or unmappable content may prevent opening. Default properties with no stored value, expression-driven transforms, key insertion, renaming and structural changes are outside the supported write set. If any change is unsupported, the whole save stops. Undo that change to continue saving the original, or use **Export → EffectCraft project** to keep an independent editor copy. For new layers, complex effects and render queue settings, start with a Motion project. Independent file readers and the bundled engine were used for verification. Reopening these changes in Adobe After Effects remains unverified.
+The writer recognizes specific 25.x and 26.x binary layouts and a 26.x XML layout. Other layouts can open read-only. Damaged or unmappable content may prevent opening. Default properties with no stored value, expression-driven transforms, key insertion, renaming and structural changes are outside the supported write set. If any change is unsupported, the whole save stops. Undo that change to continue saving the original, or use **Export → Motion project** to keep an independent editor copy. For new layers, complex effects and render queue settings, start with a Motion project. Independent file readers and the bundled engine were used for verification. Reopening these changes in Adobe After Effects remains unverified.
 
 ## Edit a composition
 
@@ -51,7 +51,11 @@ Use **Import**, **New layer** and **Render queue** in the file header. When spac
 
 Switch compositions above the viewer. Use the tool strip beside it for selection, drawing and transforms. Hold a grouped tool for its variants. **More tools** lists all tools. The composition selector also opens **Tool options…** and **Viewer controls…**. On narrow screens, use the project and properties buttons in the viewer row.
 
-Scrub the timeline or use the transport under the viewer. Search layers, toggle the graph editor, and use the keyframe controls above the layer list. **Timeline options → Edit work area and time navigator** exposes the work-area handles and editable timecode. Choose the gear again to return. Right-click the column headings to configure switches and modes. Project search also opens the detailed project columns and footer actions.
+Scrub the timeline or use the transport under the viewer. Search layers, toggle the graph editor, and use the keyframe controls above the layer list. **⋮ → Tools → Timeline options → Edit work area and time navigator** exposes the work-area handles, per-property animation switches and editable timecode. Choose the gear in that view to return. Right-click the column headings to configure switches and modes. Project search also opens the detailed project columns and footer actions.
+
+Click the current time to go to a specific frame. Drag the link beside **Parent** onto a layer or choose a parent from the list. Use **Solo** to isolate a layer. For an animated property, the arrows in **Transform** step between its keys. Click the diamond to add or remove a key at the current time.
+
+On a text layer, use **Character** and **Paragraph** to edit the selected text. Click a section title to open its full panel, including stroke width and justification. Click a color label to toggle it or type a hex value in the field. Use the plus button beside **Effects** to search the engine catalog, then choose an effect from its category. Click an applied effect's name for all its controls.
 
 ## Link footage
 
@@ -61,7 +65,7 @@ Motion projects and legacy files keep references relative to the project file. I
 
 ## Render and export
 
-- Choose **⋮ → Export → Current frame (.png)** to save the image at the playhead. **EffectCraft project** exports the current engine project separately. The host’s **Save a copy** copies the linked source. When converting a directly opened image or clip into a native project, save the copy beside that media file.
+- Choose **⋮ → Export → Current frame (.png)** to save the image at the playhead. **Motion project** exports a separate single-file editor project (`.ecproj` or `.ecprojx`). The host’s **Save a copy** copies the linked source. When converting a directly opened image or clip into a native project, save the copy beside that media file.
 - Choose a PNG sequence, GIF, MP4, MOV or WebM preset in **⋮ → Export** to queue a job. Review the checked jobs in **Render Queue**, set the output range and resolution, then choose **Render**. Each completed download goes to Work System. Multiple outputs from a single render, including image sequences, arrive in one ZIP. The presets choose distinct filenames. If you edit the queue manually, give each output a unique filename because the web engine drops duplicate names.
 - After a cancelled or unsuccessful output save, use **⋮ → Tools → Retry save** before closing the tab. Pending output bytes are held in memory for that file. A render does not replace the linked project. Queue settings are part of the project.
 

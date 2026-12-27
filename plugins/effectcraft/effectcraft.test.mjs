@@ -595,6 +595,13 @@ test("the file menu dispatches only enabled native commands on the current edita
       ["import", "squarePlus", "listVideo"],
     );
     assert.equal(item("anim-expression").icon, "braces");
+    for (const group of ["New layer", "Render queue"]) {
+      const rows = all.filter((row) => row.menu === group);
+      assert.ok(rows.every((row) => row.icon));
+      assert.equal(new Set(rows.map((row) => row.icon)).size, rows.length);
+    }
+    assert.equal(item("timeline-options").icon, "settings2");
+    assert.equal(item("effects-add").disabled, true);
     assert.equal(item("layer-parent").disabled, true);
     await item("layer-parent").run();
     assert.deepEqual(calls, []);
@@ -602,11 +609,15 @@ test("the file menu dispatches only enabled native commands on the current edita
     await item("new-text").run();
     await item("layer-parent").run();
     await item("queue-show").run();
+    await item("timeline-options").run();
+    await item("effects-add").run();
     await item("commands").run();
     assert.deepEqual(calls, [
       ["ui.workSystem", { action: "layer.newText", path: doc.path }],
       ["ui.workSystem", { surface: "Parent to", path: doc.path }],
       ["ui.workSystem", { panel: "Render Queue", path: doc.path }],
+      ["ui.workSystem", { surface: "Timeline options", path: doc.path }],
+      ["ui.workSystem", { surface: "Effects", path: doc.path }],
       ["ui.workSystem", { surface: "Commands", path: doc.path }],
     ]);
     const action = item("layer-split");
@@ -619,12 +630,14 @@ test("the file menu dispatches only enabled native commands on the current edita
     menu.refresh();
     assert.equal(item("new-text"), undefined);
     assert.equal(item("commands"), undefined);
+    assert.equal(item("timeline-options"), undefined);
+    assert.equal(item("effects-add"), undefined);
     assert.equal(item("hevc"), undefined);
     assert.equal(item("png").group, "export");
     editable = true;
     current = { ...source };
     await action.run();
-    assert.equal(calls.length, 4);
+    assert.equal(calls.length, 6);
     space.resourceUri = `${source.uri}?ref=version`;
     menu.refresh();
     assert.deepEqual(fileActions(), []);
