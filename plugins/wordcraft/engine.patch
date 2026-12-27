@@ -1345,7 +1345,7 @@ index 7d270b1..4d0b02d 100644
      opts.dark_paper = wordcraft_render::DARK_PAPER;
      // A screen tint (View › Paper color) paints the page, unless the page is drawn dark.
 diff --git a/crates/ui-egui/src/chrome.rs b/crates/ui-egui/src/chrome.rs
-index 262eb37..fef2f02 100644
+index 262eb37..01b3629 100644
 --- a/crates/ui-egui/src/chrome.rs
 +++ b/crates/ui-egui/src/chrome.rs
 @@ -14,6 +14,7 @@ pub(crate) mod title_bar;
@@ -1361,7 +1361,7 @@ index 262eb37..fef2f02 100644
      pub(crate) fn ribbon_slot_version(&self) -> Option<u64> {
          use std::hash::{Hash as _, Hasher as _};
 -        if self.ribbon_dropped || self.ui.backstage || self.keytips_active || !self.dialog_host.is_empty() {
-+        if (self.embedded() && self.ui.tab == "Table Layout")
++        if (self.embedded() && matches!(self.ui.tab.as_str(), "Table Layout" | "Home"))
 +            || self.ribbon_dropped
 +            || self.ui.backstage
 +            || self.keytips_active
@@ -1578,37 +1578,185 @@ index 0d782f8..7de732e 100644
                  .label(tl!("Get the Missing Fonts…").to_string())
                  .show(ui);
 diff --git a/crates/ui-egui/src/chrome/title_bar.rs b/crates/ui-egui/src/chrome/title_bar.rs
-index 34636ad..dcacd78 100644
+index 34636ad..f8cd205 100644
 --- a/crates/ui-egui/src/chrome/title_bar.rs
 +++ b/crates/ui-egui/src/chrome/title_bar.rs
-@@ -135,14 +135,21 @@ fn autosave(app: &mut WordApp, ui: &mut Ui) -> egui::Rect {
+@@ -135,32 +135,63 @@ fn autosave(app: &mut WordApp, ui: &mut Ui) -> egui::Rect {
  
  /// The user's Quick Access Toolbar commands, then the menu button that customizes it (#376); returns the rect they
  /// took.
 -fn quick_access(app: &mut WordApp, ui: &mut Ui) -> Option<egui::Rect> {
+-    let ids: Vec<String> = app.session.ribbon.qat().into_iter().map(str::to_string).collect();
 +pub(crate) fn quick_access(app: &mut WordApp, ui: &mut Ui) -> Option<egui::Rect> {
-     let ids: Vec<String> = app.session.ribbon.qat().into_iter().map(str::to_string).collect();
++    quick_access_at(app, ui, None)
++}
++
++pub(crate) fn quick_ids(app: &WordApp) -> Vec<String> {
++    app.session
++        .ribbon
++        .qat()
++        .into_iter()
++        .filter(|id| !app.workspace_excludes(id) && !(app.embedded() && matches!(*id, "edit.redo" | "file.save")))
++        .map(str::to_string)
++        .collect()
++}
++
++pub(crate) fn quick_access_at(app: &mut WordApp, ui: &mut Ui, area: Option<(egui::Rect, usize, usize)>) -> Option<egui::Rect> {
++    let ids = quick_ids(app);
++    let (first, len) = area.map_or((0, ids.len() + 1), |(_, first, len)| (first, len));
++    let next = |index: usize| {
++        area.map(|(r, _, _)| {
++            let columns = len.min((r.width() / 28.).floor().max(1.) as usize);
++            let x = r.center().x - 14. * columns as f32 + 28. * (index % columns) as f32;
++            egui::Rect::from_min_size(egui::pos2(x, r.top() + 30. * (index / columns) as f32), egui::vec2(28., 28.))
++        })
++    };
      let ctx = ui.ctx().clone();
      let mut rects = Vec::new();
      // The buttons are an inspected region, so the keytips badge them.
      inspect::record(ui, crate::keytips::qat_region(), |ui| {
-         for id in &ids {
-+            if app.workspace_excludes(id) || (app.embedded() && matches!(id.as_str(), "edit.redo" | "file.save")) {
-+                continue;
-+            }
+-        for id in &ids {
++        for id in ids.iter().skip(first).take(len) {
              let enabled = qat_enabled(&ctx, app, id);
 +            if app.embedded() && id == "edit.undo" {
-+                rects.push(undo_arrow(app, ui, enabled && app.session.md_source.is_none()));
++                rects.push(undo_arrow(app, ui, enabled && app.session.md_source.is_none(), next(rects.len())));
 +                continue;
 +            }
              // Tool glyphs: the old toolbar drew its icons at the standard icon side, not a small glyph.
              let mut button =
                  IconButton::command(crate::icons::for_command(id), CommandRef::new(id.as_str())).glyphs(GlyphRole::Tool).enabled(enabled);
+             if id == "edit.undo" {
+                 button = button.tooltip(TooltipSpec::new(crate::i18n::prefixed("Undo", app.session.undo_label().unwrap_or(""))));
+             }
+-            let out = button.show(ui);
++            let out = match next(rects.len()) {
++                Some(rect) => button.show_at(ui, rect),
++                None => button.show(ui),
++            };
+             rects.push(out.response.rect);
+             // The ribbon's command menu: on or off the toolbar, and the customize rows.
+             let request = RibbonMenuRequest::new(Some(CommandRef::new(id.as_str())), out.response.rect.left_bottom());
+             Menu::context(tl!("Quick Access Toolbar").to_string(), &out.response).show(ui, |ui, _| crate::ribbon::command_menu(ui, app, &request));
+             if id == "edit.undo" {
+                 // The list is the document's steps, not the Markdown Source pane's typing.
+-                rects.push(undo_arrow(app, ui, enabled && app.session.md_source.is_none()));
++                rects.push(undo_arrow(app, ui, enabled && app.session.md_source.is_none(), next(rects.len())));
+             }
+         }
+     });
+-    rects.push(qat_menu(app, ui));
++    if first + len > ids.len() {
++        rects.push(qat_menu(app, ui, next(rects.len())));
++    }
+     super::union(rects)
+ }
+ 
+@@ -169,9 +200,18 @@ const UNDO_ROWS_SHOWN: u16 = 8;
+ 
+ /// The small arrow beside Undo: a list of steps to undo several at once, with a footer that names how many a pick
+ /// undoes, or Cancel while none is marked (#1903). Returns the arrow's rect.
+-fn undo_arrow(app: &mut WordApp, ui: &mut Ui, enabled: bool) -> egui::Rect {
++fn undo_arrow(app: &mut WordApp, ui: &mut Ui, enabled: bool, at: Option<egui::Rect>) -> egui::Rect {
+     // The small filled triangle of the old toolbar.
+-    let out = IconButton::new(IconSpec::glyph(&crate::ribbon::common::MENU_ARROW)).label(tl!("Undo History").to_string()).enabled(enabled).show(ui);
++    let button = IconButton::new(IconSpec::glyph(&crate::ribbon::common::MENU_ARROW)).label(tl!("Undo History").to_string()).enabled(enabled);
++    let out = match at {
++        None => button.show(ui),
++        Some(r) => {
++            let slot = craft::ui::primitives::PaintSlot::reserve(ui.painter());
++            let out = button.tooltip(tl!("Undo History").to_string()).show_at(ui, r);
++            quick_face(ui, app, slot, &out.response, crate::workspace_ui::Icon::Undo2);
++            out
++        }
++    };
+     let mut open = app.chrome.undo;
+     if out.response.clicked() {
+         open = !open;
+@@ -230,9 +270,17 @@ fn undo_arrow(app: &mut WordApp, ui: &mut Ui, enabled: bool) -> egui::Rect {
+ }
+ 
+ /// The menu button (…): common commands to show or hide, More Commands…, and Hide. Returns the button's rect.
+-fn qat_menu(app: &mut WordApp, ui: &mut Ui) -> egui::Rect {
+-    let out =
+-        IconButton::new(IconId::new("wordcraft.more")).label(tl!("Customize Quick Access Toolbar").to_string()).glyphs(GlyphRole::Tool).show(ui);
++fn qat_menu(app: &mut WordApp, ui: &mut Ui, at: Option<egui::Rect>) -> egui::Rect {
++    let button = IconButton::new(IconId::new("wordcraft.more")).label(tl!("Customize Quick Access Toolbar").to_string()).glyphs(GlyphRole::Tool);
++    let out = match at {
++        None => button.show(ui),
++        Some(r) => {
++            let slot = craft::ui::primitives::PaintSlot::reserve(ui.painter());
++            let out = button.tooltip(tl!("Customize Quick Access Toolbar").to_string()).show_at(ui, r);
++            quick_face(ui, app, slot, &out.response, crate::workspace_ui::Icon::Chevron);
++            out
++        }
++    };
+     // No `open` binding: with one the framework leaves the opening to the app, without it the opener opens the menu.
+     Menu::new(tl!("Customize Quick Access Toolbar").to_string()).opened_by(&out.response, Trigger::Click).show(ui, |ui, _| {
+         MenuItem::heading(tl!("Customize Quick Access Toolbar").to_string()).show(ui);
+@@ -309,3 +357,11 @@ fn trailing(app: &mut WordApp, ui: &mut Ui, step: usize) -> Option<egui::Rect> {
+     rects.push(out.response.rect);
+     super::union(rects)
+ }
++
++fn quick_face(ui: &Ui, app: &WordApp, slot: craft::ui::primitives::PaintSlot, response: &egui::Response, glyph: crate::workspace_ui::Icon) {
++    use crate::workspace_ui::{Palette, face, icon};
++    let p = Palette::new(app.ui_is_dark());
++    face(ui, slot, response, false);
++    p.button(ui, response, false, 8);
++    icon(ui, response.rect.center(), glyph, if response.enabled() { p.foreground } else { p.secondary });
++}
 diff --git a/crates/ui-egui/src/colors.rs b/crates/ui-egui/src/colors.rs
-index d432841..477f6f8 100644
+index d432841..d409331 100644
 --- a/crates/ui-egui/src/colors.rs
 +++ b/crates/ui-egui/src/colors.rs
-@@ -554,6 +554,12 @@ fn color_split(ui: &mut Ui, app: &mut WordApp, label: Label, target: Target, abo
+@@ -489,12 +489,13 @@ fn split_with(
+     label: Label,
+     icon: IconSpec<'static>,
+     main: CommandRef,
++    at: Option<egui::Rect>,
+     mut body: impl FnMut(&mut Ui, &mut WordApp, &mut BodyCx<'_>) -> (ColorPick, bool),
+ ) -> ColorPick {
+     let mut inner: Option<(Option<Rgb>, craft::behavior::Preview<Option<Rgb>>, bool)> = None;
+     // The arrow is its own button, named "<label> options" so it is told from the main part (#3172).
+     let arrow_name = crate::i18n::fmt(tl!("{name} options"), &[("name", label.as_str())]);
+-    let out = SplitButton::<NoValue>::command(
++    let button = SplitButton::<NoValue>::command(
+         main,
+         SplitMenu::Body(Box::new(|ui: &mut Ui, cx: &mut BodyCx<'_>| {
+             let (pick, empty_hovered) = body(ui, app, cx);
+@@ -503,8 +504,11 @@ fn split_with(
+     )
+     .label(label)
+     .arrow_label(arrow_name)
+-    .icon(icon)
+-    .show(ui);
++    .icon(icon);
++    let out = match at {
++        Some(rect) => button.show_at(ui, rect),
++        None => button.show(ui),
++    };
+     let open = inner.is_some();
+     let (picked, swatch_preview, empty_hovered) = inner.unwrap_or((None, craft::behavior::Preview::Unchanged, false));
+     let empty_preview = item_preview(ui.ctx(), out.response.id.with("empty_hover"), empty_hovered, open);
+@@ -513,7 +517,7 @@ fn split_with(
+ 
+ /// The split button of a colour `target`: the icon of its command with a bar of the remembered
+ /// colour, and the palette under the arrow.
+-fn color_split(ui: &mut Ui, app: &mut WordApp, label: Label, target: Target, above: Above) -> ColorPick {
++fn color_split(ui: &mut Ui, app: &mut WordApp, label: Label, target: Target, above: Above, at: Option<egui::Rect>) -> ColorPick {
+     let cmd = target.cmd_id().unwrap_or_default().to_string();
+     let colour = remembered(app, &target);
+     let mut icon = crate::icons::for_command(&cmd);
+@@ -527,7 +531,7 @@ fn color_split(ui: &mut Ui, app: &mut WordApp, label: Label, target: Target, abo
+         }
+         _ => CommandRef::new(cmd.clone()),
+     };
+-    split_with(ui, app, label, icon, main, |ui, app, cx| {
++    split_with(ui, app, label, icon, main, at, |ui, app, cx| {
+         let mut empty_hovered = false;
+         match above {
+             Above::Nothing => {}
+@@ -554,19 +558,25 @@ fn color_split(ui: &mut Ui, app: &mut WordApp, label: Label, target: Target, abo
      })
  }
  
@@ -1620,7 +1768,61 @@ index d432841..477f6f8 100644
 +
  /// Font Color: Automatic, the palette and More Colors…; picks are remembered as the button's colour.
  pub fn font_color_split(ui: &mut Ui, app: &mut WordApp, label: impl Into<Label>, target: Target) -> ColorPick {
-     color_split(ui, app, label.into(), target, Above::Automatic)
+-    color_split(ui, app, label.into(), target, Above::Automatic)
++    color_split(ui, app, label.into(), target, Above::Automatic, None)
+ }
+ 
+ /// Shading: its own No Color row, then the palette.
+ pub fn shading_split(ui: &mut Ui, app: &mut WordApp, label: impl Into<Label>, target: Target) -> ColorPick {
+-    color_split(ui, app, label.into(), target, Above::NoColor)
++    color_split(ui, app, label.into(), target, Above::NoColor, None)
+ }
+ 
+ /// A fill or outline colour split button: the palette alone.
+ pub fn fill_split(ui: &mut Ui, app: &mut WordApp, label: impl Into<Label>, target: Target) -> ColorPick {
+-    color_split(ui, app, label.into(), target, Above::Nothing)
++    color_split(ui, app, label.into(), target, Above::Nothing, None)
+ }
+ 
+ /// The split-button icon and colour bar for the remembered highlight choice. A remembered name
+@@ -617,6 +627,10 @@ fn highlight_body(ui: &mut Ui, app: &mut WordApp, cx: &mut BodyCx<'_>) -> (Color
+ /// Text Highlight Color: the highlight grid under the arrow; the main part applies the remembered
+ /// highlight.
+ pub fn highlight_split(ui: &mut Ui, app: &mut WordApp, label: impl Into<Label>) -> ColorPick {
++    highlight_at(ui, app, label.into(), None)
++}
++
++fn highlight_at(ui: &mut Ui, app: &mut WordApp, label: Label, at: Option<egui::Rect>) -> ColorPick {
+     let (icon_name, bar, ooxml) = highlight_button_appearance(&app.canvas.last_highlight);
+     // PLAN: assumed `for_command("format.highlightNoColor")` names the No Color icon (ribbon-w13 icons).
+     let mut icon = crate::icons::for_command(if icon_name == "highlightNoColor" { "format.highlightNoColor" } else { "format.highlight" });
+@@ -624,7 +638,25 @@ pub fn highlight_split(ui: &mut Ui, app: &mut WordApp, label: impl Into<Label>)
+         icon = icon.with_mark(IconMark::bar(DataColor::new(c)));
+     }
+     let main = CommandRef::with_params("format.highlight", json!({"color": ooxml}));
+-    split_with(ui, app, label.into(), icon, main, highlight_body)
++    split_with(ui, app, label, icon, main, at, highlight_body)
++}
++
++/// Use the native remembered action and swatches in the embedded ribbon.
++pub(crate) enum HomeColor {
++    Highlight,
++    Text,
++    Shading,
++}
++pub(crate) fn home_split(ui: &mut Ui, app: &mut WordApp, r: egui::Rect, which: HomeColor) -> ColorPick {
++    match which {
++        HomeColor::Highlight => highlight_at(ui, app, tl!("Text Highlight Color").into(), Some(r)),
++        HomeColor::Text => {
++            color_split(ui, app, tl!("Font Color").into(), Target::cmd("format.color").remember(Remember::FontColor), Above::Automatic, Some(r))
++        }
++        HomeColor::Shading => {
++            color_split(ui, app, tl!("Shading").into(), Target::cmd("para.shading").remember(Remember::Shading), Above::NoColor, Some(r))
++        }
++    }
+ }
+ 
+ // ---------------------------------------------------------------------------------------------
 diff --git a/crates/ui-egui/src/control/handler.rs b/crates/ui-egui/src/control/handler.rs
 index 1cc1f7f..77f6fc2 100644
 --- a/crates/ui-egui/src/control/handler.rs
@@ -1668,16 +1870,246 @@ index a104ca9..49960ae 100644
      about_info_for(crate::os_window::identity(), option_env!("WORDCRAFT_BUILD_SHA"))
  }
  
+diff --git a/crates/ui-egui/src/dialogs.rs b/crates/ui-egui/src/dialogs.rs
+index f7fddb1..d4f6dc7 100644
+--- a/crates/ui-egui/src/dialogs.rs
++++ b/crates/ui-egui/src/dialogs.rs
+@@ -121,5 +121,9 @@ pub mod dialogs_smart_art;
+ pub mod dialogs_table_style;
+ pub mod dialogs_templates;
+ mod dialogs_view;
++
++pub(crate) fn zoom_open(app: &WordApp) -> bool {
++    app.dialog_host.get::<dialogs_view::ZoomDialog>().is_some()
++}
+ #[cfg(test)]
+ mod tests;
+diff --git a/crates/ui-egui/src/dialogs/dialogs_view.rs b/crates/ui-egui/src/dialogs/dialogs_view.rs
+index d17f400..55d01f6 100644
+--- a/crates/ui-egui/src/dialogs/dialogs_view.rs
++++ b/crates/ui-egui/src/dialogs/dialogs_view.rs
+@@ -1,5 +1,6 @@
+ //! Word Count and Zoom.
+ 
++mod workspace_zoom;
+ use egui::{Context, Ui};
+ use serde_json::{Value, json};
+ 
+@@ -31,7 +32,9 @@ pub(crate) fn open(app: &mut WordApp, name: &str, _params: &Value, parent: Optio
+         "zoom" => {
+             // The view keeps the zoom as a fraction (1.0 = 100%); the dialog shows and answers percent, as `view.zoom` takes it.
+             let percent = (f64::from(app.session.view.zoom) * 100.0).round();
+-            Some(open_with(app, parent, ZoomDialog { percent, fit: None }, DialogHooks { prepare: None, settle: settle_zoom }))
++            let workspace = app.embedded().then(|| workspace_zoom::State::new(app, percent));
++            let prepare = if workspace.is_some() { Some(workspace_zoom::prepare as fn(&mut WordApp, DialogId)) } else { None };
++            Some(open_with(app, parent, ZoomDialog { percent, fit: None, workspace }, DialogHooks { prepare, settle: settle_zoom }))
+         }
+         _ => None,
+     }
+@@ -168,6 +171,7 @@ pub(crate) struct ZoomDialog {
+     percent: f64,
+     /// The fit button pressed in this pass: it answers in place of the percent.
+     fit: Option<&'static str>,
++    workspace: Option<workspace_zoom::State>,
+ }
+ 
+ #[cfg(test)]
+@@ -191,10 +195,16 @@ impl StackDialog for ZoomDialog {
+ 
+     /// OK answers with the percent the dialog shows, as its OK button does; it holds nothing.
+     fn confirm(&mut self, _ctx: &egui::Context) -> Option<Value> {
++        if self.workspace.as_ref().is_some_and(|s| !s.valid()) {
++            return None;
++        }
+         Some(json!(self.percent))
+     }
+ 
+     fn show(&mut self, ui: &mut Ui, _stack: &DialogStack) -> Option<DialogResult<Value>> {
++        if let Some(state) = &mut self.workspace {
++            return state.show(ui, &mut self.percent);
++        }
+         let fit = &mut self.fit;
+         let out = FormDialog::new(tl!("Zoom").to_string(), Bind::bound(&mut self.percent)).show(ui, |ui, cx, percent| {
+             zoom_body(ui, percent);
+diff --git a/crates/ui-egui/src/dialogs/dialogs_view/workspace_zoom.rs b/crates/ui-egui/src/dialogs/dialogs_view/workspace_zoom.rs
+new file mode 100644
+index 0000000..6385462
+--- /dev/null
++++ b/crates/ui-egui/src/dialogs/dialogs_view/workspace_zoom.rs
+@@ -0,0 +1,163 @@
++//! The embedded Zoom surface is a presentation of ZoomDialog. Its response
++//! goes through settle_zoom, including the three immediate fit commands.
++use super::{DialogId, DialogResult, FITS, PRESETS, Value, WordApp, ZoomDialog, json};
++use crate::workspace_ui::{Icon, Palette, choices, dialog_button, font, icon};
++use craft::ui::primitives::PaintSlot;
++use egui::{Align2, Color32, Key, Rect, Sense, StrokeKind, Ui, UiBuilder, pos2, vec2};
++
++pub(super) struct State {
++    palette: Palette,
++    draft: String,
++}
++pub(super) fn prepare(app: &mut WordApp, id: DialogId) {
++    let palette = Palette::new(app.ui_is_dark());
++    if let Some(state) = app.dialog_host.get_mut_by_id::<ZoomDialog>(id).and_then(|d| d.workspace.as_mut()) {
++        state.palette = palette;
++    }
++}
++impl State {
++    pub fn new(app: &WordApp, percent: f64) -> Self {
++        Self { palette: Palette::new(app.ui_is_dark()), draft: percent.to_string() }
++    }
++    fn parsed(&self) -> Option<f64> {
++        self.draft.trim().trim_end_matches('%').trim().parse::<u16>().ok().filter(|n| (10..=500).contains(n)).map(f64::from)
++    }
++    pub fn valid(&self) -> bool {
++        self.parsed().is_some()
++    }
++    pub fn show(&mut self, ui: &mut Ui, percent: &mut f64) -> Option<DialogResult<Value>> {
++        let ctx = ui.ctx().clone();
++        let p = self.palette;
++        let width = (ctx.content_rect().width() - 34.).clamp(232., 430.);
++        let mut cancel = false;
++        let mut ok = false;
++        let mut fit = None;
++        let frame = choices::surface(p).inner_margin(0).corner_radius(14);
++        let modal = egui::Modal::new(ui.scope_id().with("docs-zoom")).frame(frame).backdrop_color(Color32::from_black_alpha(26)).show(&ctx, |ui| {
++            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
++            let stacked = width < 344.;
++            let footer_y = if stacked { 292. } else { 210. };
++            let (bounds, _) = ui.allocate_exact_size(vec2(width, footer_y + 65.), Sense::hover());
++            let at = |x, y, w, h| Rect::from_min_size(bounds.min + vec2(x, y), vec2(w, h));
++            let label = |r: Rect, s: &str, size: f32, ink: Color32| {
++                ui.painter_at(r).text(r.left_center(), Align2::LEFT_CENTER, s, font(ui, size, s), ink);
++            };
++            label(at(15., 15., width - 62., 18.), tl!("Zoom"), 16., p.foreground);
++            let x = at(width - 35., 7., 28., 28.);
++            let close = ui.interact(x, ui.scope_id().with("close"), Sense::click());
++            choices::label(&close, "Close");
++            if close.hovered() || close.has_focus() {
++                ui.painter().rect_filled(x, 8, p.muted);
++            }
++            icon(ui, x.center(), Icon::X, p.secondary);
++            cancel = close.clicked();
++            label(at(15., 47., width - 30., 16.), tl!("Zoom to"), 12., p.secondary);
++            for (i, preset) in PRESETS.iter().enumerate() {
++                let x = 15. + (width - 30.).min(279.) / 3. * i as f32;
++                let rect = at(x, 71., 65., 28.);
++                let name = format!("{preset}%");
++                let r = ui.interact(rect, ui.scope_id().with(("zoom-preset", i)), Sense::click());
++                let checked = self.parsed() == Some(*preset);
++                r.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, checked, &name));
++                if r.clicked() {
++                    *percent = *preset;
++                    self.draft = preset.to_string();
++                }
++                let c = rect.left_center() + vec2(8., 0.);
++                if checked {
++                    ui.painter().circle_filled(c, 8., p.primary());
++                    ui.painter().circle_filled(c, 4., p.background);
++                } else {
++                    ui.painter().circle_stroke(c, 7.5, (1., if r.hovered() || r.has_focus() { p.secondary } else { p.input }));
++                }
++                label(at(x + 24., 71., 42., 28.), &name, 14., p.foreground);
++            }
++            label(at(15., 115., 60., 32.), tl!("Percent"), 14., p.foreground);
++            let input = at(width - 103., 115., 88., 32.);
++            let rail = at(78., 123., width - 193., 16.);
++            let slot = PaintSlot::reserve(ui.painter());
++            let mut slider_ui = ui.new_child(UiBuilder::new().max_rect(rail));
++            slider_ui.spacing_mut().slider_width = rail.width();
++            slider_ui.spacing_mut().interact_size.y = 16.;
++            let slider = slider_ui.add(egui::Slider::new(percent, 10.0..=500.0).logarithmic(true).step_by(1.).smart_aim(false).show_value(false));
++            drop(slot.take_after(ui.ctx()));
++            if slider.changed() {
++                self.draft = percent.round().to_string();
++            }
++            let fraction = ((*percent / 10.).ln() / 50_f64.ln()).clamp(0., 1.) as f32;
++            let thumb = pos2(rail.left() + rail.width() * fraction, rail.center().y);
++            let track = rail.shrink2(vec2(0., 6.));
++            ui.painter().rect_filled(track, 2, p.muted);
++            ui.painter().rect_filled(Rect::from_min_max(track.min, pos2(thumb.x, track.bottom())), 2, p.primary());
++            ui.painter().circle_filled(thumb, 6., Color32::WHITE);
++            ui.painter().circle_stroke(
++                thumb,
++                5.5,
++                (
++                    1.,
++                    if slider.has_focus() {
++                        p.secondary
++                    } else if p.background == Color32::WHITE {
++                        Color32::from_gray(212)
++                    } else {
++                        p.input
++                    },
++                ),
++            );
++            let input_color = if p.background == Color32::WHITE { p.background } else { p.muted };
++            ui.painter().rect_filled(input, 10, input_color);
++            let mut field = ui.new_child(UiBuilder::new().max_rect(at(width - 93., 121., 48., 20.)).id_salt("percent"));
++            let edit = field.add(
++                egui::TextEdit::singleline(&mut self.draft)
++                    .font(font(ui, 14., "100"))
++                    .text_color(p.foreground)
++                    .frame(egui::Frame::NONE)
++                    .desired_width(48.),
++            );
++            if let Some(next) = self.parsed() {
++                *percent = next;
++            }
++            let border = if !self.valid() {
++                Color32::from_rgb(220, 38, 38)
++            } else if edit.has_focus() {
++                p.secondary
++            } else {
++                p.border
++            };
++            ui.painter().rect_stroke(input, 10, (1., border), StrokeKind::Inside);
++            let submitted = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
++            edit.on_hover_text("10–500%");
++            let u = at(width - 36., 115., 20., 32.);
++            ui.painter().text(u.left_center(), Align2::LEFT_CENTER, "%", font(ui, 14., "%"), p.secondary);
++            let fit_w = if stacked { width - 30. } else { (width - 46.) / 3. };
++            for (i, (key, name)) in FITS.iter().enumerate() {
++                let rect = if stacked { at(15., 163. + i as f32 * 40., fit_w, 32.) } else { at(15. + i as f32 * (fit_w + 8.), 163., fit_w, 32.) };
++                if dialog_button(ui, p, rect, tl!(*name), false, true) {
++                    fit = Some(*key);
++                }
++            }
++            let footer = at(0., footer_y, width, 65.);
++            ui.painter().rect_filled(footer, egui::CornerRadius { nw: 0, ne: 0, sw: 14, se: 14 }, p.muted);
++            ui.painter().line_segment([footer.left_top(), footer.right_top()], (1., p.border));
++            cancel |= dialog_button(ui, p, at(width - 127., footer_y + 17., 64., 32.), tl!("Cancel"), false, true);
++            ok = dialog_button(ui, p, at(width - 55., footer_y + 17., 40., 32.), tl!("OK"), true, self.valid());
++            if (submitted || edit_confirmed(ui, &slider)) && self.valid() {
++                ok = true;
++            }
++        });
++        if cancel || modal.should_close() {
++            Some(DialogResult::Cancel)
++        } else if let Some(mode) = fit {
++            Some(DialogResult::Ok(json!(mode)))
++        } else if ok {
++            Some(DialogResult::Ok(json!(*percent)))
++        } else {
++            None
++        }
++    }
++}
++
++// Activating a radio with the keyboard changes the draft, just like clicking it.
++fn edit_confirmed(ui: &Ui, slider: &egui::Response) -> bool {
++    ui.input(|i| i.key_pressed(Key::Enter)) && (slider.has_focus() || ui.memory(|m| m.focused().is_none()))
++}
 diff --git a/crates/ui-egui/src/dialogs/embedded_paragraph.rs b/crates/ui-egui/src/dialogs/embedded_paragraph.rs
 new file mode 100644
-index 0000000..9915948
+index 0000000..e68ab59
 --- /dev/null
 +++ b/crates/ui-egui/src/dialogs/embedded_paragraph.rs
-@@ -0,0 +1,563 @@
+@@ -0,0 +1,547 @@
 +//! Workspace presentation over the engine's paragraph model. Keep the form's
 +//! real mixed fields, validation, held OK, automation and Tabs command.
 +use super::*;
-+use crate::workspace_ui::{Icon, Palette, choices, font, icon};
++use crate::workspace_ui::{Icon, Palette, choices, dialog_button as button, font, icon};
 +use craft::text::ui::character::ParagraphAnswer;
 +use craft::ui::dialog::{DialogResult, DialogStack, HeldOk, StackDialog};
 +use egui::{Align2, Color32, Rect, Sense, StrokeKind, Ui, pos2, vec2};
@@ -1813,22 +2245,6 @@ index 0000000..9915948
 +    }
 +    ui.painter().galley(r.left_center() + vec2(24.0, -galley.size().y / 2.0), galley, p.foreground);
 +}
-+fn button(ui: &Ui, p: Palette, r: Rect, name: &str, primary: bool, enabled: bool) -> bool {
-+    let resp = ui.interact(r, ui.scope_id().with(name), if enabled { Sense::click() } else { Sense::hover() });
-+    choices::label(&resp, name);
-+    let fill = if primary {
-+        p.foreground
-+    } else if resp.hovered() {
-+        p.muted
-+    } else {
-+        p.background
-+    };
-+    ui.painter().rect_filled(r, 10, if enabled { fill } else { fill.gamma_multiply(0.5) });
-+    ui.painter().rect_stroke(r, 10, (1.0, if resp.has_focus() { p.secondary } else { p.border }), StrokeKind::Inside);
-+    ui.painter().text(r.center(), Align2::CENTER_CENTER, name, font(ui, 14.0, name), if primary { p.background } else { p.foreground });
-+    enabled && resp.clicked()
-+}
-+
 +impl Form {
 +    fn number(&mut self, ui: &mut Ui, r: Rect, title: &'static str, value: &mut Option<f32>, unit: Option<Unit>, enabled: bool, min: f32, max: f32) {
 +        let p = self.palette;
@@ -2806,7 +3222,7 @@ index 82cbddc..bdac092 100644
      if let Some(dock) = saved.dock {
          state.place = dock_place(dock, rtl);
 diff --git a/crates/ui-egui/src/ribbon.rs b/crates/ui-egui/src/ribbon.rs
-index 6bbbf26..3685d72 100644
+index 6bbbf26..b617ffd 100644
 --- a/crates/ui-egui/src/ribbon.rs
 +++ b/crates/ui-egui/src/ribbon.rs
 @@ -33,6 +33,7 @@ mod table;
@@ -2825,7 +3241,7 @@ index 6bbbf26..3685d72 100644
 +
 +pub(crate) fn selection_visible(app: &WordApp) -> bool {
 +    !app.ui.backstage
-+        && !app.modal_open()
++        && (!app.modal_open() || crate::dialogs::zoom_open(app))
 +        && !app.canvas.context_menu_open
 +        && !app.canvas.drag_selecting()
 +        && !crate::table_mouse::dragging(app)
@@ -2851,17 +3267,23 @@ index 6bbbf26..3685d72 100644
          } else if !names.iter().any(|(n, _)| n == ct) {
              names.push((ct.to_string(), false));
          }
-@@ -136,6 +150,9 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) -> RibbonOutput<String> {
+@@ -136,6 +150,15 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) -> RibbonOutput<String> {
              app.ui.tab = next.to_string();
          }
      }
++    if embedded
++        && app.ui.tab == "Home"
++        && let Some(home) = user_tabs.iter().find(|e| e.name == app.ui.tab && !e.custom && !e.hidden)
++    {
++        return workspace::show(app, ui, &names, |band| home::embedded_home(band, &home.groups));
++    }
 +    if embedded && app.ui.tab == "Table Layout" && in_table_public(app) {
 +        return workspace::show(app, ui, &names, table::embedded_layout);
 +    }
      let tabs: Vec<RibbonTab<String>> = names
          .iter()
          .map(|(name, custom)| {
-@@ -171,10 +188,11 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) -> RibbonOutput<String> {
+@@ -171,10 +194,11 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) -> RibbonOutput<String> {
      let qat: Vec<String> = app.session.ribbon.qat().into_iter().map(str::to_string).collect();
      let qat_shown = app.ui.quick_access_toolbar;
      // The collapse state is written through `ui.collapseRibbon`, the one write path, when the strip toggles it.
@@ -2875,7 +3297,7 @@ index 6bbbf26..3685d72 100644
          .minimised(Bind::bound(&mut collapsed))
          .context_menu(&mut |ui, request, _| {
              context_open.set(true);
-@@ -200,7 +218,7 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) -> RibbonOutput<String> {
+@@ -200,7 +224,7 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) -> RibbonOutput<String> {
      if !ui.is_sizing_pass() {
          app.chrome.ribbon_context_menu = context_open.get();
      }
@@ -2899,7 +3321,7 @@ index ccde799..32adc4c 100644
          let group = RibbonGroup::new(&g.name, g.name.clone(), icons::for_command(first));
          row.group(group, |ui| {
 diff --git a/crates/ui-egui/src/ribbon/home.rs b/crates/ui-egui/src/ribbon/home.rs
-index d09db46..0bf8909 100644
+index d09db46..03c65d4 100644
 --- a/crates/ui-egui/src/ribbon/home.rs
 +++ b/crates/ui-egui/src/ribbon/home.rs
 @@ -101,18 +101,25 @@ fn wheel_run_box<R>(
@@ -2962,7 +3384,189 @@ index d09db46..0bf8909 100644
      if let Some(v) = edit.events.committed()
          && let Ok(x) = v.trim().parse::<f64>()
      {
-@@ -324,10 +338,10 @@ pub(super) fn home(row: &mut RibbonRow<'_>, app: &mut WordApp) {
+@@ -281,31 +295,162 @@ fn font_size_entries() -> &'static [Entry<String>] {
+     })
+ }
+ 
++mod embedded;
++pub(super) use embedded::show as embedded_home;
++
++fn paste_menu(ui: &mut Ui, app: &mut WordApp) {
++    crate::canvas::context_menu::paste_menu_item(app, ui);
++    for (label, id) in [
++        ("Keep Text Only", "edit.pasteText"),
++        ("Merge Formatting", "edit.pasteMerge"),
++        ("Paste as Nested Table", "edit.pasteNestedTable"),
++        ("Paste Special…", "edit.pasteSpecial"),
++    ] {
++        MenuItem::command(CommandRef::new(id)).label(tl!(label).to_string()).show(ui);
++    }
++}
++
++fn case_menu(ui: &mut Ui) {
++    for (label, mode) in
++        [("Sentence case.", "sentence"), ("lowercase", "lower"), ("UPPERCASE", "upper"), ("Capitalize Each Word", "title"), ("tOGGLE cASE", "toggle")]
++    {
++        MenuItem::command(CommandRef::with_params("format.changeCase", json!({"mode": mode}))).label(tl!(label).to_string()).show(ui);
++    }
++}
++
++fn numbering_menu(ui: &mut Ui) {
++    for (l, k) in [
++        ("1. 2. 3.", "numbered"),
++        ("1) 2) 3)", "numberedParen"),
++        ("I. II. III.", "outline"),
++        ("A. B. C.", "upperLetter"),
++        ("a) b) c)", "lowerLetter"),
++        ("a. b. c.", "lowerLetterDot"),
++        ("i. ii. iii.", "lowerRoman"),
++    ] {
++        MenuItem::command(CommandRef::with_params("para.numbering", json!({"kind": k}))).label(tl!(l).to_string()).show(ui);
++    }
++    Divider::horizontal().show(ui);
++    MenuItem::command(CommandRef::new("para.restartNumbering")).label(tl!("Restart at 1").to_string()).show(ui);
++    MenuItem::command(CommandRef::with_params("para.numbering", json!({"off": true}))).label(tl!("None").to_string()).show(ui);
++}
++
++fn multilevel_menu(ui: &mut Ui) {
++    for (l, k) in [("1. 1.1. 1.1.1.", "legal"), ("I. A. 1. a.", "outline")] {
++        MenuItem::command(CommandRef::with_params("para.multilevel", json!({"kind": k}))).label(tl!(l).to_string()).show(ui);
++    }
++    Divider::horizontal().show(ui);
++    // Lists linked to the heading styles: the headings carry the numbers. Each item
++    // reads as its first three levels, number then (translated) style name.
++    for (numbers, k) in [
++        (["1", "1.1", "1.1.1"], "headings"),
++        (["Article I.", "Section 1.01", "(a)"], "article"),
++        (["I.", "A.", "1."], "outlineHeadings"),
++        (["Chapter 1", "", ""], "chapter"),
++    ] {
++        let text = numbers
++            .iter()
++            .zip(["Heading 1", "Heading 2", "Heading 3"])
++            .map(|(n, h)| if n.is_empty() { tl!(h).to_string() } else { format!("{} {}", tl!(n), tl!(h)) })
++            .collect::<Vec<_>>()
++            .join(" / ");
++        MenuItem::command(CommandRef::with_params("list.multilevelPreset", json!({"preset": k}))).label(text).show(ui);
++    }
++    Divider::horizontal().show(ui);
++    MenuItem::command(CommandRef::new("list.define")).label(tl!("Define New Multilevel List…").to_string()).show(ui);
++    Divider::horizontal().show(ui);
++    for lv in 0..9u64 {
++        MenuItem::command(CommandRef::with_params("para.listLevel", json!({"level": lv})))
++            .label(crate::i18n::fmt(tl!("Change to Level {n}"), &[("n", &(lv + 1).to_string())]))
++            .show(ui);
++    }
++}
++
++fn spacing_menu(ui: &mut Ui) {
++    for v in [1.0, 1.15, 1.5, 2.0, 2.5, 3.0] {
++        MenuItem::command(CommandRef::with_params("para.lineSpacing", json!({"value": v}))).label(format!("{v}")).show(ui);
++    }
++    Divider::horizontal().show(ui);
++    for (label, id) in [
++        ("Add Space Before Paragraph", "para.addSpaceBefore"),
++        ("Remove Space After Paragraph", "para.removeSpaceAfter"),
++        ("Line Spacing Options…", "para.dialog"),
++    ] {
++        MenuItem::command(CommandRef::new(id)).label(tl!(label).to_string()).show(ui);
++    }
++}
++
++fn borders_menu(ui: &mut Ui) {
++    for (l, k) in [
++        ("Bottom Border", "bottom"),
++        ("Top Border", "top"),
++        ("Left Border", "left"),
++        ("Right Border", "right"),
++        ("No Border", "none"),
++        ("All Borders", "all"),
++        ("Outside Borders", "outside"),
++        ("Inside Borders", "inside"),
++    ] {
++        MenuItem::command(CommandRef::with_params("para.borders", json!({"kind": k}))).label(tl!(l).to_string()).show(ui);
++    }
++    Divider::horizontal().show(ui);
++    MenuItem::command(CommandRef::new("insert.horizontalLine")).label(tl!("Horizontal Line").to_string()).show(ui);
++    MenuItem::command(CommandRef::new("para.borders")).label(tl!("Borders and Shading…").to_string()).show(ui);
++}
++
++fn paragraph_tools_menu(ui: &mut Ui) {
++    let run = |ui: &mut Ui, label: &str, id: &str, params: Value| {
++        MenuItem::command(CommandRef::with_params(id, params)).label(tl!(label).to_string()).show(ui);
++    };
++    run(ui, "Split Lines into Paragraphs", "para.convertBreaks", json!({}));
++    run(ui, "Add Blank Paragraphs Between", "para.blankBetween", json!({}));
++    run(ui, "Separate Paragraphs", "para.separateParagraphs", json!({}));
++    Divider::horizontal().show(ui);
++    run(ui, "Delete Blank Paragraphs", "para.removeBlank", json!({}));
++    run(ui, "Remove Leading Spaces", "para.trimLeadingSpaces", json!({}));
++    run(ui, "Remove Extra Spaces", "para.removeExtraSpaces", json!({}));
++    Divider::horizontal().show(ui);
++    run(ui, "Indent Leading Spaces", "para.spacesToIndent", json!({}));
++    run(ui, "Indents to Leading Spaces", "para.indentToSpaces", json!({}));
++    run(ui, "Join Lines", "para.removeLineBreaks", json!({}));
++    Divider::horizontal().show(ui);
++    // The whole document, not just the selection.
++    for (l, id) in [
++        ("Delete Blank Paragraphs in the Whole Document", "para.removeBlank"),
++        ("Remove Leading Spaces in the Whole Document", "para.trimLeadingSpaces"),
++        ("Remove Extra Spaces in the Whole Document", "para.removeExtraSpaces"),
++    ] {
++        run(ui, l, id, json!({"scope": "all"}));
++    }
++}
++
++fn find_menu(ui: &mut Ui) {
++    // As in Word: Find searches in the Navigation pane; Advanced Find is the dialog (#712).
++    for (label, id, params) in
++        [("Find", "edit.find", json!({})), ("Advanced Find…", "edit.advancedFind", json!({})), ("Go To…", "ui.dialog", json!({"name": "goto"}))]
++    {
++        MenuItem::command(CommandRef::with_params(id, params)).label(tl!(label).to_string()).show(ui);
++    }
++}
++
++fn select_menu(ui: &mut Ui) {
++    for (label, id) in [("Select All", "select.all"), ("Select Paragraph", "select.paragraph"), ("Select Sentence", "select.sentence")] {
++        MenuItem::command(CommandRef::new(id)).label(tl!(label).to_string()).show(ui);
++    }
++}
++
+ pub(super) fn home(row: &mut RibbonRow<'_>, app: &mut WordApp) {
+     // Read directly, not as a command: every command consumes the engine's pending undo joins, and
+     // the ribbon draws between an input method's deletion and the commit that replaces it.
+     let st = wordcraft_engine::cmd::format::cached_state(&app.session);
+     let flag = |k: &str| st.get(k).and_then(Value::as_bool).unwrap_or(false);
+     row.group(ribbon_group("clipboard", "Clipboard", "paste", Some("edit.clipboardPane")), |ui| {
+-        SplitButton::<u8>::command(
+-            CommandRef::new("edit.paste"),
+-            SplitMenu::Body(Box::new(|ui, _| {
+-                crate::canvas::context_menu::paste_menu_item(app, ui);
+-                for (label, id) in [
+-                    ("Keep Text Only", "edit.pasteText"),
+-                    ("Merge Formatting", "edit.pasteMerge"),
+-                    ("Paste as Nested Table", "edit.pasteNestedTable"),
+-                    ("Paste Special…", "edit.pasteSpecial"),
+-                ] {
+-                    MenuItem::command(CommandRef::new(id)).label(tl!(label).to_string()).show(ui);
+-                }
+-            })),
+-        )
+-        .label(tl!("Paste").to_string())
+-        .arrow_label(crate::i18n::fmt(tl!("{name} options"), &[("name", tl!("Paste"))]))
+-        .icon(IconId::new("paste"))
+-        .arrangement(Arrangement::Stacked)
+-        .show(ui);
++        SplitButton::<u8>::command(CommandRef::new("edit.paste"), SplitMenu::Body(Box::new(|ui, _| paste_menu(ui, app))))
++            .label(tl!("Paste").to_string())
++            .arrow_label(crate::i18n::fmt(tl!("{name} options"), &[("name", tl!("Paste"))]))
++            .icon(IconId::new("paste"))
++            .arrangement(Arrangement::Stacked)
++            .show(ui);
+         Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
+             for (icon, label, id) in [("cut", "Cut", "edit.cut"), ("copy", "Copy", "edit.copy")] {
+                 Button::command(CommandRef::new(id))
+@@ -324,10 +469,10 @@ pub(super) fn home(row: &mut RibbonRow<'_>, app: &mut WordApp) {
          icon_only(ui, |ui| {
              two_rows(ui, |ui, at| {
                  if at == 0 {
@@ -2975,8 +3579,193 @@ index d09db46..0bf8909 100644
                      for (icon, tip, id) in [("grow", "Increase Font Size", "format.growFont"), ("shrink", "Decrease Font Size", "format.shrinkFont")]
                      {
                          IconButton::command(crate::icons::spec(icon), CommandRef::new(id))
-@@ -615,6 +629,11 @@ pub(super) fn home(row: &mut RibbonRow<'_>, app: &mut WordApp) {
-             });
+@@ -336,19 +481,7 @@ pub(super) fn home(row: &mut RibbonRow<'_>, app: &mut WordApp) {
+                             .show(ui);
+                     }
+                     let face = Button::new(tl!("Change Case").to_string()).icon(crate::icons::spec("case")).tooltip(tl!("Change Case").to_string());
+-                    menu_button(ui, face, tl!("Change Case").to_string(), Some("format.changeCase"), |ui, _| {
+-                        for (label, mode) in [
+-                            ("Sentence case.", "sentence"),
+-                            ("lowercase", "lower"),
+-                            ("UPPERCASE", "upper"),
+-                            ("Capitalize Each Word", "title"),
+-                            ("tOGGLE cASE", "toggle"),
+-                        ] {
+-                            MenuItem::command(CommandRef::with_params("format.changeCase", json!({"mode": mode})))
+-                                .label(tl!(label).to_string())
+-                                .show(ui);
+-                        }
+-                    });
++                    menu_button(ui, face, tl!("Change Case").to_string(), Some("format.changeCase"), |ui, _| case_menu(ui));
+                     for (icon, tip, id) in [("clear", "Clear All Formatting", "format.clear"), ("phonetic", "Phonetic Guide", "format.phonetic")] {
+                         IconButton::command(crate::icons::spec(icon), CommandRef::new(id))
+                             .label(tl!(tip).to_string())
+@@ -419,24 +552,7 @@ pub(super) fn home(row: &mut RibbonRow<'_>, app: &mut WordApp) {
+                     .show(ui);
+                     SplitButton::<String>::command(
+                         CommandRef::with_params("para.numbering", json!({})),
+-                        SplitMenu::Body(Box::new(|ui, _| {
+-                            for (l, k) in [
+-                                ("1. 2. 3.", "numbered"),
+-                                ("1) 2) 3)", "numberedParen"),
+-                                ("I. II. III.", "outline"),
+-                                ("A. B. C.", "upperLetter"),
+-                                ("a) b) c)", "lowerLetter"),
+-                                ("a. b. c.", "lowerLetterDot"),
+-                                ("i. ii. iii.", "lowerRoman"),
+-                            ] {
+-                                MenuItem::command(CommandRef::with_params("para.numbering", json!({"kind": k}))).label(tl!(l).to_string()).show(ui);
+-                            }
+-                            Divider::horizontal().show(ui);
+-                            MenuItem::command(CommandRef::new("para.restartNumbering")).label(tl!("Restart at 1").to_string()).show(ui);
+-                            MenuItem::command(CommandRef::with_params("para.numbering", json!({"off": true})))
+-                                .label(tl!("None").to_string())
+-                                .show(ui);
+-                        })),
++                        SplitMenu::Body(Box::new(|ui, _| numbering_menu(ui))),
+                     )
+                     .icon(crate::icons::spec("numbering"))
+                     .selected(lists.numbering)
+@@ -444,36 +560,7 @@ pub(super) fn home(row: &mut RibbonRow<'_>, app: &mut WordApp) {
+                     .show(ui);
+                     SplitButton::<String>::command(
+                         CommandRef::with_params("para.multilevel", json!({})),
+-                        SplitMenu::Body(Box::new(|ui, _| {
+-                            for (l, k) in [("1. 1.1. 1.1.1.", "legal"), ("I. A. 1. a.", "outline")] {
+-                                MenuItem::command(CommandRef::with_params("para.multilevel", json!({"kind": k}))).label(tl!(l).to_string()).show(ui);
+-                            }
+-                            Divider::horizontal().show(ui);
+-                            // Lists linked to the heading styles: the headings carry the numbers. Each item
+-                            // reads as its first three levels, number then (translated) style name.
+-                            for (numbers, k) in [
+-                                (["1", "1.1", "1.1.1"], "headings"),
+-                                (["Article I.", "Section 1.01", "(a)"], "article"),
+-                                (["I.", "A.", "1."], "outlineHeadings"),
+-                                (["Chapter 1", "", ""], "chapter"),
+-                            ] {
+-                                let text = numbers
+-                                    .iter()
+-                                    .zip(["Heading 1", "Heading 2", "Heading 3"])
+-                                    .map(|(n, h)| if n.is_empty() { tl!(h).to_string() } else { format!("{} {}", tl!(n), tl!(h)) })
+-                                    .collect::<Vec<_>>()
+-                                    .join(" / ");
+-                                MenuItem::command(CommandRef::with_params("list.multilevelPreset", json!({"preset": k}))).label(text).show(ui);
+-                            }
+-                            Divider::horizontal().show(ui);
+-                            MenuItem::command(CommandRef::new("list.define")).label(tl!("Define New Multilevel List…").to_string()).show(ui);
+-                            Divider::horizontal().show(ui);
+-                            for lv in 0..9u64 {
+-                                MenuItem::command(CommandRef::with_params("para.listLevel", json!({"level": lv})))
+-                                    .label(crate::i18n::fmt(tl!("Change to Level {n}"), &[("n", &(lv + 1).to_string())]))
+-                                    .show(ui);
+-                            }
+-                        })),
++                        SplitMenu::Body(Box::new(|ui, _| multilevel_menu(ui))),
+                     )
+                     .icon(crate::icons::spec("multilevel"))
+                     .selected(lists.multilevel)
+@@ -512,39 +599,11 @@ pub(super) fn home(row: &mut RibbonRow<'_>, app: &mut WordApp) {
+                     let face = Button::new(tl!("Line and Paragraph Spacing").to_string())
+                         .icon(IconId::new("lineSpacing"))
+                         .tooltip(tl!("Line and Paragraph Spacing").to_string());
+-                    menu_button(ui, face, tl!("Line and Paragraph Spacing").to_string(), Some("para.lineSpacing"), |ui, _| {
+-                        for v in [1.0, 1.15, 1.5, 2.0, 2.5, 3.0] {
+-                            MenuItem::command(CommandRef::with_params("para.lineSpacing", json!({"value": v}))).label(format!("{v}")).show(ui);
+-                        }
+-                        Divider::horizontal().show(ui);
+-                        for (label, id) in [
+-                            ("Add Space Before Paragraph", "para.addSpaceBefore"),
+-                            ("Remove Space After Paragraph", "para.removeSpaceAfter"),
+-                            ("Line Spacing Options…", "para.dialog"),
+-                        ] {
+-                            MenuItem::command(CommandRef::new(id)).label(tl!(label).to_string()).show(ui);
+-                        }
+-                    });
++                    menu_button(ui, face, tl!("Line and Paragraph Spacing").to_string(), Some("para.lineSpacing"), |ui, _| spacing_menu(ui));
+                     crate::colors::shading_split(ui, app, tl!("Shading"), Target::cmd("para.shading").remember(Remember::Shading));
+                     SplitButton::<String>::command(
+                         CommandRef::with_params("para.borders", json!({"kind": "bottom"})),
+-                        SplitMenu::Body(Box::new(|ui, _| {
+-                            for (l, k) in [
+-                                ("Bottom Border", "bottom"),
+-                                ("Top Border", "top"),
+-                                ("Left Border", "left"),
+-                                ("Right Border", "right"),
+-                                ("No Border", "none"),
+-                                ("All Borders", "all"),
+-                                ("Outside Borders", "outside"),
+-                                ("Inside Borders", "inside"),
+-                            ] {
+-                                MenuItem::command(CommandRef::with_params("para.borders", json!({"kind": k}))).label(tl!(l).to_string()).show(ui);
+-                            }
+-                            Divider::horizontal().show(ui);
+-                            MenuItem::command(CommandRef::new("insert.horizontalLine")).label(tl!("Horizontal Line").to_string()).show(ui);
+-                            MenuItem::command(CommandRef::new("para.borders")).label(tl!("Borders and Shading…").to_string()).show(ui);
+-                        })),
++                        SplitMenu::Body(Box::new(|ui, _| borders_menu(ui))),
+                     )
+                     .icon(IconId::new("borders"))
+                     .tooltip(tl!("Borders").to_string())
+@@ -560,31 +619,7 @@ pub(super) fn home(row: &mut RibbonRow<'_>, app: &mut WordApp) {
+             .icon(crate::icons::spec("pilcrow"))
+             .tooltip(tl!("Paragraph Tools").to_string())
+             .arrangement(Arrangement::Stacked);
+-        menu_button(ui, face, tl!("Paragraph Tools").to_string(), None, |ui, _| {
+-            let run = |ui: &mut Ui, label: &str, id: &str, params: Value| {
+-                MenuItem::command(CommandRef::with_params(id, params)).label(tl!(label).to_string()).show(ui);
+-            };
+-            run(ui, "Split Lines into Paragraphs", "para.convertBreaks", json!({}));
+-            run(ui, "Add Blank Paragraphs Between", "para.blankBetween", json!({}));
+-            run(ui, "Separate Paragraphs", "para.separateParagraphs", json!({}));
+-            Divider::horizontal().show(ui);
+-            run(ui, "Delete Blank Paragraphs", "para.removeBlank", json!({}));
+-            run(ui, "Remove Leading Spaces", "para.trimLeadingSpaces", json!({}));
+-            run(ui, "Remove Extra Spaces", "para.removeExtraSpaces", json!({}));
+-            Divider::horizontal().show(ui);
+-            run(ui, "Indent Leading Spaces", "para.spacesToIndent", json!({}));
+-            run(ui, "Indents to Leading Spaces", "para.indentToSpaces", json!({}));
+-            run(ui, "Join Lines", "para.removeLineBreaks", json!({}));
+-            Divider::horizontal().show(ui);
+-            // The whole document, not just the selection.
+-            for (l, id) in [
+-                ("Delete Blank Paragraphs in the Whole Document", "para.removeBlank"),
+-                ("Remove Leading Spaces in the Whole Document", "para.trimLeadingSpaces"),
+-                ("Remove Extra Spaces in the Whole Document", "para.removeExtraSpaces"),
+-            ] {
+-                run(ui, l, id, json!({"scope": "all"}));
+-            }
+-        });
++        menu_button(ui, face, tl!("Paragraph Tools").to_string(), None, |ui, _| paragraph_tools_menu(ui));
+     });
+     row.group(ribbon_group("styles", "Styles", "styles", Some("styles.pane")), |ui| {
+         super::galleries::styles(ui, app, st.get("style").and_then(Value::as_str));
+@@ -592,29 +627,21 @@ pub(super) fn home(row: &mut RibbonRow<'_>, app: &mut WordApp) {
+     row.group(ribbon_group("editing", "Editing", "find", None), |ui| {
+         Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
+             let face = Button::new(tl!("Find").to_string()).icon(IconId::new("find")).tooltip(tl!("Find").to_string());
+-            menu_button(ui, face, tl!("Find").to_string(), Some("edit.find"), |ui, _| {
+-                // As in Word: Find searches in the Navigation pane; Advanced Find is the dialog (#712).
+-                for (label, id, params) in [
+-                    ("Find", "edit.find", json!({})),
+-                    ("Advanced Find…", "edit.advancedFind", json!({})),
+-                    ("Go To…", "ui.dialog", json!({"name": "goto"})),
+-                ] {
+-                    MenuItem::command(CommandRef::with_params(id, params)).label(tl!(label).to_string()).show(ui);
+-                }
+-            });
++            menu_button(ui, face, tl!("Find").to_string(), Some("edit.find"), |ui, _| find_menu(ui));
+             Button::command(CommandRef::with_params("ui.dialog", json!({"name": "replace"})))
+                 .icon(crate::icons::spec("replace"))
+                 .label(tl!("Replace").to_string())
+                 .tooltip(tl!("Replace").to_string())
+                 .show(ui);
+             let face = Button::new(tl!("Select").to_string()).icon(IconId::new("select")).tooltip(tl!("Select").to_string());
+-            menu_button(ui, face, tl!("Select").to_string(), Some("select.all"), |ui, _| {
+-                for (label, id) in [("Select All", "select.all"), ("Select Paragraph", "select.paragraph"), ("Select Sentence", "select.sentence")] {
+-                    MenuItem::command(CommandRef::new(id)).label(tl!(label).to_string()).show(ui);
+-                }
+-            });
++            menu_button(ui, face, tl!("Select").to_string(), Some("select.all"), |ui, _| select_menu(ui));
          });
      });
 +    if app.embedded() && app.ui.quick_access_toolbar {
@@ -2987,7 +3776,7 @@ index d09db46..0bf8909 100644
      row.group(ribbon_group("voice", "Voice", "dictate", None), |ui| {
          Button::command(CommandRef::new("tools.dictate"))
              .icon(IconId::new("dictate"))
-@@ -631,6 +650,106 @@ pub(super) fn home(row: &mut RibbonRow<'_>, app: &mut WordApp) {
+@@ -631,6 +658,106 @@ pub(super) fn home(row: &mut RibbonRow<'_>, app: &mut WordApp) {
      });
  }
  
@@ -3094,6 +3883,463 @@ index d09db46..0bf8909 100644
  #[cfg(test)]
  mod tests {
      use crate::WordApp;
+diff --git a/crates/ui-egui/src/ribbon/home/embedded.rs b/crates/ui-egui/src/ribbon/home/embedded.rs
+new file mode 100644
+index 0000000..16e3b19
+--- /dev/null
++++ b/crates/ui-egui/src/ribbon/home/embedded.rs
+@@ -0,0 +1,451 @@
++//! The embedded Home tab uses the document's live state, command board and
++//! native split menus. Keep the selection bar independent of the ribbon.
++use super::*;
++use crate::chrome::title_bar;
++use crate::colors::HomeColor;
++use crate::ribbon::workspace::{Band, context, control, measure, text};
++use crate::workspace_ui::{Icon, face, icon, icon_size};
++use craft::ui::contract::Trigger;
++use craft::ui::primitives::PaintSlot;
++use egui::{Color32, Rect, Response, StrokeKind, pos2};
++use wordcraft_engine::ribbon::CustomGroup;
++
++fn at(group: Rect, x: f32, row: f32, width: f32) -> Rect {
++    Rect::from_min_size(group.min + vec2(x, row * 30.), vec2(width, 28.))
++}
++fn body(group: Rect) -> Rect {
++    Rect::from_min_size(group.min, vec2(group.width(), 58.))
++}
++fn ink(b: &Band<'_>, r: &Response) -> Color32 {
++    if r.enabled() { b.p.foreground } else { b.p.foreground.gamma_multiply(0.5) }
++}
++fn large(b: &Band<'_>, r: &Response, glyph: Icon, name: &str, dropdown: bool) {
++    let c = r.rect.center();
++    let color = ink(b, r);
++    icon_size(b.ui, c - vec2(0., 11.), glyph, color, 20.);
++    let suffix = if dropdown { 12. } else { 0. };
++    let width = measure(b.ui, 12., name).min(r.rect.width() - suffix);
++    let label = Rect::from_center_size(c + vec2(-suffix * 0.5, 13.), vec2(width, 18.));
++    text(b.ui, label, name, 12., color);
++    if dropdown {
++        icon_size(b.ui, label.right_center() + vec2(6., 0.), Icon::Chevron, b.p.secondary, 12.);
++    }
++}
++fn compact(b: &Band<'_>, response: &Response, glyph: Icon, active: bool, arrow: bool) {
++    b.p.button(b.ui, response, active, 8);
++    let center = response.rect.center();
++    icon(b.ui, center - vec2(if arrow { 6. } else { 0. }, 0.), glyph, ink(b, response));
++    if arrow {
++        icon_size(b.ui, center + vec2(11., 0.), Icon::Chevron, b.p.secondary, 12.);
++    }
++}
++fn action(b: &mut Band<'_>, r: Rect, id: &str, name: &str, glyph: Icon) {
++    let out = control(b.ui, b.app, r, tl!(name), Some(CommandRef::new(id)), true);
++    compact(b, &out.response, glyph, false, false);
++}
++fn toggle(b: &mut Band<'_>, r: Rect, id: &str, name: &str, glyph: Icon, on: bool) {
++    let cmd = CommandRef::new(id);
++    let slot = PaintSlot::reserve(b.ui.painter());
++    let out = ToggleButton::command(cmd.clone()).selected(on).label(tl!(name).to_string()).tooltip(tl!(name).to_string()).show_at(b.ui, r);
++    let response = &out.edit.response;
++    face(b.ui, slot, response, false);
++    compact(b, response, glyph, on, false);
++    context(b.ui, b.app, response, Some(cmd));
++}
++fn split(b: &mut Band<'_>, r: Rect, cmd: CommandRef, name: &str, glyph: Icon, on: bool, body: impl FnMut(&mut Ui, &mut BodyCx<'_>, &mut WordApp)) {
++    let slot = PaintSlot::reserve(b.ui.painter());
++    let mut body = body;
++    let out = {
++        let app = &mut *b.app;
++        let button = SplitButton::<String>::command(cmd.clone(), SplitMenu::Body(Box::new(|ui, cx| body(ui, cx, app))))
++            .icon(crate::icons::for_command(&cmd.id))
++            .selected(on)
++            .label(tl!(name).to_string())
++            .tooltip(tl!(name).to_string())
++            .arrow_label(crate::i18n::fmt(tl!("{name} options"), &[("name", tl!(name))]));
++        if r.height() > 28. { button.arrangement(Arrangement::Stacked).show_at(b.ui, r) } else { button.show_at(b.ui, r) }
++    };
++    face(b.ui, slot, &out.response, false);
++    if r.height() > 28. {
++        b.p.button(b.ui, &out.response, false, 8);
++        large(b, &out.response, glyph, tl!(name), true);
++    } else {
++        compact(b, &out.response, glyph, on, true);
++    }
++    context(b.ui, b.app, &out.response, Some(cmd));
++}
++fn color(b: &mut Band<'_>, r: Rect, kind: HomeColor, glyph: Icon, cmd: &str) {
++    let slot = PaintSlot::reserve(b.ui.painter());
++    let out = crate::colors::home_split(b.ui, b.app, r, kind);
++    face(b.ui, slot, &out.response, false);
++    compact(b, &out.response, glyph, false, true);
++    context(b.ui, b.app, &out.response, Some(CommandRef::new(cmd)));
++}
++fn dropdown(b: &mut Band<'_>, r: Rect, name: &str, glyph: Icon, about: Option<&str>, mut menu: impl FnMut(&mut Ui, &mut BodyCx<'_>, &mut WordApp)) {
++    let name = tl!(name);
++    let enabled = about.is_none_or(|id| crate::app::command_board::command_enabled(b.app, id));
++    let opener = control(b.ui, b.app, r, name, None, enabled);
++    if !b.ui.is_sizing_pass() {
++        crate::keytips::note_menu_button(b.ui.ctx(), opener.response.id, about);
++    }
++    let shown = Menu::new(name.to_string()).opened_by(&opener.response, Trigger::Click).show(b.ui, |ui, cx| menu(ui, cx, b.app));
++    if r.height() <= 28. {
++        compact(b, &opener.response, glyph, shown.inner.is_some(), true);
++    } else {
++        b.p.button(b.ui, &opener.response, shown.inner.is_some(), 8);
++        let color = ink(b, &opener.response);
++        let c = r.center();
++        let (upper, lower) = name.split_once(' ').unwrap_or(("", name));
++        icon_size(b.ui, c - vec2(0., if upper.is_empty() { 11. } else { 19. }), glyph, color, 20.);
++        if !upper.is_empty() {
++            text(b.ui, Rect::from_center_size(c + vec2(0., 5.), vec2(r.width(), 16.)), upper, 12., color);
++        }
++        let w = measure(b.ui, 12., lower).min(r.width() - 12.);
++        let line = Rect::from_center_size(c + vec2(-6., if upper.is_empty() { 13. } else { 21. }), vec2(w, 16.));
++        text(b.ui, line, lower, 12., color);
++        icon_size(b.ui, line.right_center() + vec2(7., 0.), Icon::Chevron, b.p.secondary, 12.);
++    }
++}
++fn launch_group(b: &mut Band<'_>, width: f32, caption: &str, tip: &str, id: &str) -> Rect {
++    let r = b.group(width, "");
++    text(b.ui, Rect::from_min_size(r.min + vec2(-4., 60.), vec2(r.width() - 2., 16.)), tl!(caption), 12., b.p.secondary);
++    let place = Rect::from_min_size(r.right_bottom() + vec2(-17., -18.), vec2(20., 20.));
++    let out = control(b.ui, b.app, place, tl!(tip), Some(CommandRef::new(id)), true);
++    b.p.button(b.ui, &out.response, false, 6);
++    icon_size(b.ui, place.center(), Icon::ArrowDownRight, b.p.secondary, 14.);
++    r
++}
++
++fn clipboard(b: &mut Band<'_>, width: f32) {
++    let r = launch_group(b, width, "Clipboard", "Clipboard", "edit.clipboardPane");
++    let paste = Rect::from_min_size(r.min, vec2(46., 58.));
++    split(b, paste, CommandRef::new("edit.paste"), "Paste", Icon::ClipboardPaste, false, |ui, _, app| paste_menu(ui, app));
++    action(b, at(r, 48., 0., 28.), "edit.cut", "Cut", Icon::Scissors);
++    action(b, at(r, 76., 0., 28.), "edit.copy", "Copy", Icon::Copy);
++    let cmd = CommandRef::with_params("edit.formatPainter", json!({}));
++    let painter = control(b.ui, b.app, at(r, 48., 1., 28.), tl!("Format Painter"), Some(cmd), true);
++    let sticky = matches!(b.app.session.painter, Some((_, _, true)));
++    compact(b, &painter.response, Icon::Paintbrush, sticky, false);
++    if !sticky && b.app.session.painter.is_some() {
++        b.ui.painter().rect_stroke(painter.response.rect, 8, (1., b.p.input), StrokeKind::Inside);
++    }
++    if painter.clicks > 0 && b.ui.input(|i| i.pointer.any_released()) {
++        b.app.note_format_painter_release(b.ui.ctx(), painter.clicks == 2);
++    }
++}
++
++fn typography(b: &mut Band<'_>, width: f32, st: &Value) {
++    let r = launch_group(b, width, "Font", "Font…", "format.fontDialog");
++    let flag = |k: &str| {
++        st.get(k).is_some_and(|v| match v {
++            Value::Bool(v) => *v,
++            Value::String(s) => !s.is_empty() && s != "none",
++            _ => false,
++        })
++    };
++    let size = st.get("size").and_then(Value::as_f64).map(format_font_size).unwrap_or_default();
++    font_family_box(b.ui, b.app, st.get("font").and_then(Value::as_str).unwrap_or(""), Some(at(r, 0., 0., 118.)));
++    font_size_box(b.ui, b.app, &size, Some(at(r, 121., 0., 64.)));
++    action(b, at(r, 188., 0., 28.), "format.growFont", "Increase Font Size", Icon::AArrowUp);
++    action(b, at(r, 216., 0., 28.), "format.shrinkFont", "Decrease Font Size", Icon::AArrowDown);
++    dropdown(b, at(r, 244., 0., 36.), "Change Case", Icon::CaseSensitive, Some("format.changeCase"), |ui, _, _| case_menu(ui));
++    action(b, at(r, 280., 0., 28.), "format.clear", "Clear All Formatting", Icon::Clear);
++    action(b, at(r, 308., 0., 28.), "format.phonetic", "Phonetic Guide", Icon::Languages);
++    toggle(b, at(r, 0., 1., 28.), "format.bold", "Bold", Icon::Bold, flag("bold"));
++    toggle(b, at(r, 28., 1., 28.), "format.italic", "Italic", Icon::Italic, flag("italic"));
++    split(
++        b,
++        at(r, 56., 1., 36.),
++        CommandRef::with_params("format.underline", json!({})),
++        "Underline",
++        Icon::Underline,
++        flag("underline"),
++        |ui, _, app| underline_menu(ui, app),
++    );
++    for (x, id, tip, glyph, key) in [
++        (92., "format.strikethrough", "Strikethrough", Icon::Strike, "strike"),
++        (120., "format.subscript", "Subscript", Icon::Subscript, "subscript"),
++        (148., "format.superscript", "Superscript", Icon::Superscript, "superscript"),
++        (176., "format.border", "Character Border", Icon::SquareLetterA, "border"),
++    ] {
++        toggle(b, at(r, x, 1., 28.), id, tip, glyph, flag(key));
++    }
++    action(b, at(r, 204., 1., 28.), "format.enclose", "Enclose Characters", Icon::CircleLetterA);
++    dropdown(b, at(r, 232., 1., 36.), "Text Effects and Typography", Icon::Sparkles, None, text_effects_menu);
++    color(b, at(r, 268., 1., 36.), HomeColor::Highlight, Icon::Highlighter, "format.highlight");
++    color(b, at(r, 304., 1., 36.), HomeColor::Text, Icon::Baseline, "format.color");
++}
++
++fn paragraph(b: &mut Band<'_>, width: f32) {
++    let r = launch_group(b, width, "Paragraph", "Paragraph…", "para.dialog");
++    let session = &b.app.session;
++    let rp = session.doc.para_at(&session.sel.focus).map(|_| wordcraft_engine::cmd::para::selection_para(session));
++    let lists = wordcraft_engine::cmd::para::list_buttons(&session.doc, rp.as_ref().and_then(|r| r.numbering));
++    let (align, rtl) = rp.as_ref().map_or((Align::Left, false), |r| (r.align.visual(r.bidi), r.bidi));
++    let marks = session.view.marks;
++    let x = (r.width() - 242.) * 0.5;
++    split(b, at(r, x, 0., 36.), CommandRef::with_params("para.bullets", json!({})), "Bullets", Icon::List, lists.bullets, bullets_menu);
++    split(
++        b,
++        at(r, x + 36., 0., 36.),
++        CommandRef::with_params("para.numbering", json!({})),
++        "Numbering",
++        Icon::ListOrdered,
++        lists.numbering,
++        |ui, _, _| numbering_menu(ui),
++    );
++    split(
++        b,
++        at(r, x + 72., 0., 36.),
++        CommandRef::with_params("para.multilevel", json!({})),
++        "Multilevel List",
++        Icon::ListTree,
++        lists.multilevel,
++        |ui, _, _| multilevel_menu(ui),
++    );
++    for gap in [113., 180.] {
++        b.ui.painter().rect_filled(Rect::from_min_size(r.min + vec2(x + gap, 6.), vec2(1., 16.)), 0, b.p.border);
++    }
++    action(b, at(r, x + 119., 0., 28.), "para.outdent", "Decrease Indent", Icon::ListIndentDecrease);
++    action(b, at(r, x + 147., 0., 28.), "para.indent", "Increase Indent", Icon::ListIndentIncrease);
++    action(b, at(r, x + 186., 0., 28.), "para.sort", "Sort", Icon::ArrowDownAZ);
++    toggle(b, at(r, x + 214., 0., 28.), "view.marks", "Show/Hide ¶", Icon::Pilcrow, marks);
++    let x = (r.width() - 276.) * 0.5;
++    for (i, (id, tip, glyph, on)) in [
++        ("para.alignLeft", "Align Left", Icon::TextAlignStart, align == Align::Left),
++        ("para.alignCenter", "Center", Icon::TextAlignCenter, align == Align::Center),
++        ("para.alignRight", "Align Right", Icon::TextAlignEnd, align == Align::Right),
++        ("para.justify", "Justify", Icon::TextAlignJustify, align == Align::Justify),
++        ("para.ltr", "Left-to-Right Text Direction", Icon::PilcrowRight, !rtl),
++        ("para.rtl", "Right-to-Left Text Direction", Icon::PilcrowLeft, rtl),
++    ]
++    .into_iter()
++    .enumerate()
++    {
++        toggle(b, at(r, x + i as f32 * 28., 1., 28.), id, tip, glyph, on);
++    }
++    dropdown(b, at(r, x + 168., 1., 36.), "Line and Paragraph Spacing", Icon::MoveVertical, Some("para.lineSpacing"), |ui, _, _| spacing_menu(ui));
++    color(b, at(r, x + 204., 1., 36.), HomeColor::Shading, Icon::PaintBucket, "para.shading");
++    split(
++        b,
++        at(r, x + 240., 1., 36.),
++        CommandRef::with_params("para.borders", json!({"kind":"bottom"})),
++        "Borders",
++        Icon::Grid2x2,
++        false,
++        |ui, _, _| borders_menu(ui),
++    );
++}
++
++// Cache only the visible samples. Font, style, theme, and scale changes
++// invalidate them, while typing in an unrelated paragraph does not.
++fn sample(b: &mut Band<'_>, r: Rect, index: usize, style: &str, revision: craft::ui::primitives::textures::Revision) {
++    let ui = &*b.ui;
++    let scale = ui.ctx().pixels_per_point();
++    let slot = ui.scope_id().with(("home-sample", index));
++    let key = slot.with((style, revision, scale.to_bits()));
++    let cached = ui.data(|d| d.get_temp::<(egui::Id, egui::TextureHandle)>(slot));
++    let texture = if let Some((_, handle)) = cached.filter(|(k, _)| *k == key) {
++        handle
++    } else {
++        // Render with the native style resolver. Convert its paper to transparent
++        // ink so the same sample sits on hover, selection and dark backgrounds.
++        let mut img = crate::ribbon::galleries::style_tile_image(&b.app.session.doc, style, scale, false, false);
++        let dark = b.app.ui_is_dark();
++        for c in &mut img.pixels {
++            let [red, green, blue, a] = c.to_srgba_unmultiplied();
++            let coverage = 255 - red.min(green).min(blue);
++            let alpha = ((a as u16 * coverage as u16) / 255) as u8;
++            if dark {
++                *c = Color32::from_white_alpha(alpha);
++            } else if coverage == 0 {
++                *c = Color32::TRANSPARENT;
++            } else {
++                let paper = 255 - coverage;
++                let channel = |v: u8| ((v.saturating_sub(paper) as u16 * 255) / coverage as u16) as u8;
++                *c = Color32::from_rgba_unmultiplied(channel(red), channel(green), channel(blue), alpha);
++            }
++        }
++        let handle = ui.ctx().load_texture("Home style", img, egui::TextureOptions::LINEAR);
++        ui.data_mut(|d| d.insert_temp(slot, (key, handle.clone())));
++        handle
++    };
++    let dest = Rect::from_min_size(r.min + vec2(7., 9.), texture.size_vec2() / scale);
++    let clip = Rect::from_min_size(r.min + vec2(6., 4.), vec2(60., 27.));
++    ui.painter_at(clip).image(texture.id(), dest, Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)), Color32::WHITE);
++}
++fn styles(b: &mut Band<'_>, width: f32, current: Option<&str>, count: usize) {
++    let r = launch_group(b, width, "Styles", "Styles", "styles.pane");
++    let current = current.unwrap_or("Normal");
++    let entries = b.app.previews.style_gallery(&b.app.session.doc, b.app.session.rev());
++    let mode = if b.app.ui_is_dark() { craft::theme::Mode::Dark } else { craft::theme::Mode::Light };
++    let rev = crate::previews::style_revision(b.app, mode);
++    let selection = entries.iter().position(|(id, _)| id == current).unwrap_or(0);
++    let key = b.ui.scope_id().with("home-gallery-offset");
++    let last = entries.len().saturating_sub(count);
++    let mut start =
++        b.ui.data(|d| d.get_temp::<(usize, usize, usize)>(key))
++            .filter(|(selected, n, _)| *selected == selection && *n == count)
++            .map_or(selection / count * count, |(_, _, start)| start)
++            .min(last);
++    let area = Rect::from_min_size(r.min, vec2(72. * count as f32 + 20., 58.));
++    b.ui.painter().rect_stroke(area, 10, (1., b.p.input), StrokeKind::Inside);
++    for (index, (id, name)) in entries.iter().skip(start).take(count).enumerate() {
++        let rect = Rect::from_min_size(area.min + vec2(index as f32 * 72., 0.), vec2(72., 58.));
++        let cmd = CommandRef::with_params("para.style", json!({"style":id}));
++        let slot = PaintSlot::reserve(b.ui.painter());
++        let out = Button::command(cmd).label(name.clone()).tooltip(name.clone()).selected(id == current).show_at(b.ui, rect);
++        face(b.ui, slot, &out.response, false);
++        let selected = id == current;
++        let radius = if index == 0 { egui::CornerRadius { nw: 10, sw: 10, ne: 0, se: 0 } } else { egui::CornerRadius::ZERO };
++        if selected || out.response.hovered() {
++            b.ui.painter().rect_filled(rect, radius, b.p.muted);
++        }
++        if selected || out.response.has_focus() {
++            b.ui.painter().rect_stroke(rect, radius, (1., b.p.foreground), StrokeKind::Inside);
++        } else {
++            b.ui.painter().line_segment([rect.right_top(), rect.right_bottom()], (1., b.p.border));
++        }
++        sample(b, rect, index, id, rev);
++        text(b.ui, Rect::from_min_size(rect.min + vec2(2., 31.), vec2(68., 17.)), name, 12., if selected { b.p.foreground } else { b.p.secondary });
++        Menu::context(tl!("Style"), &out.response).show(b.ui, |ui, _| {
++            MenuItem::command(CommandRef::with_params("styles.updateToMatch", json!({"style":id}))).show(ui);
++            if MenuItem::new(tl!("Modify…")).show(ui).ran {
++                let _ = crate::dialogs::style_forms::modify_style(b.app, id);
++            }
++        });
++    }
++    for (i, (tip, glyph, enabled)) in
++        [("Previous styles", Icon::ChevronUp, start > 0), ("Next styles", Icon::Chevron, start < last), ("More styles", Icon::ChevronsUpDown, true)]
++            .into_iter()
++            .enumerate()
++    {
++        let rect = Rect::from_min_size(area.right_top() + vec2(-20., i as f32 * 19.), vec2(20., 19.));
++        if i > 0 {
++            b.ui.painter().line_segment([rect.left_top(), rect.right_top()], (1., b.p.border));
++        }
++        let out = control(b.ui, b.app, rect, tl!(tip), None, enabled);
++        b.p.button(b.ui, &out.response, false, 6);
++        icon_size(b.ui, rect.center(), glyph, if enabled { b.p.secondary } else { b.p.input }, 12.);
++        if i == 2 {
++            // Keep the full gallery, including its native More action.
++            Menu::new(tl!("Styles")).opened_by(&out.response, Trigger::Click).show(b.ui, |ui, _| {
++                crate::ribbon::galleries::styles(ui, b.app, Some(current));
++            });
++        } else if out.clicked() {
++            start = if i == 0 { start.saturating_sub(count) } else { (start + count).min(last) };
++            b.ui.ctx().request_repaint();
++        }
++    }
++    b.ui.data_mut(|d| d.insert_temp(key, (selection, count, start)));
++}
++
++fn editing(b: &mut Band<'_>, width: f32, expanded: bool) {
++    let replace = CommandRef::with_params("ui.dialog", json!({"name":"replace"}));
++    if expanded {
++        let r = b.group(width, "Editing");
++        dropdown(b, at(r, 0., 0., 36.), "Find", Icon::Search, Some("edit.find"), |ui, _, _| find_menu(ui));
++        let out = control(b.ui, b.app, at(r, 36., 0., 28.), tl!("Replace"), Some(replace), true);
++        compact(b, &out.response, Icon::Replace, false, false);
++        dropdown(b, at(r, 0., 1., 36.), "Select", Icon::MousePointer2, Some("select.all"), |ui, _, _| select_menu(ui));
++    } else {
++        let r = b.group(width, "");
++        dropdown(b, r, "Editing", Icon::Search, None, |ui, _, _| {
++            find_menu(ui);
++            MenuItem::command(replace.clone()).label(tl!("Replace").to_string()).show(ui);
++            Divider::horizontal().show(ui);
++            select_menu(ui);
++        });
++    }
++}
++
++enum Group<'a> {
++    Clipboard,
++    Font,
++    Paragraph,
++    Tools,
++    Styles(usize),
++    Editing(bool),
++    Quick(usize, usize),
++    Voice,
++    Editor,
++    Custom(&'a str, Vec<&'static str>),
++}
++pub(in crate::ribbon) fn show(b: &mut Band<'_>, custom: &[CustomGroup]) {
++    use Group::*;
++    let available = b.width();
++    let mut groups = vec![(Clipboard, 116.), (Font, 352.), (Paragraph, 288.), (Tools, 72.), (Styles(1), 104.), (Editing(false), 68.)];
++    // Bound a large customized toolbar to the usable space between the
++    // scroll arrows and continue it in the next group when necessary.
++    let columns = (((available - 70.) / 28.).floor().max(1.) as usize).min(10);
++    let capacity = columns * 2;
++    if b.app.ui.quick_access_toolbar {
++        let count = title_bar::quick_ids(b.app).len() + 1;
++        for first in (0..count).step_by(capacity) {
++            let len = (count - first).min(capacity);
++            let w = (len.div_ceil(2) as f32 * 28. + 10.).max(130.);
++            groups.push((Quick(first, len), w));
++        }
++    }
++    groups.extend([(Voice, 54.), (Editor, 48.)]);
++    for g in custom {
++        let ids: Vec<_> =
++            g.commands.iter().filter(|id| !b.app.workspace_excludes(id)).filter_map(|id| b.app.session.registry.get(id).map(|s| s.id)).collect();
++        for chunk in ids.chunks(capacity) {
++            let width = (chunk.len().div_ceil(2) as f32 * 28. + 10.).max(72.);
++            groups.push((Custom(&g.name, chunk.to_vec()), width));
++        }
++    }
++    let mut spare = available - groups.iter().map(|(_, w)| w).sum::<f32>();
++    if spare >= 8. {
++        groups[5] = (Editing(true), 76.);
++        spare -= 8.;
++    }
++    let extra = (spare / 72.).floor().clamp(0., 2.) as usize;
++    groups[4] = (Styles(1 + extra), 104. + extra as f32 * 72.);
++    spare -= extra as f32 * 72.;
++    let gap = (spare / (groups.len() - 1) as f32).max(0.);
++    let widths: Vec<_> = groups.iter().enumerate().map(|(i, (_, w))| w + if i + 1 == groups.len() { 0. } else { gap }).collect();
++    let visible = b.visible(&widths);
++    let st = wordcraft_engine::cmd::format::cached_state(&b.app.session);
++    for i in visible {
++        let width = widths[i];
++        match &groups[i].0 {
++            Clipboard => clipboard(b, width),
++            Font => typography(b, width, &st),
++            Paragraph => paragraph(b, width),
++            Tools => {
++                let r = b.group(width, "");
++                dropdown(b, r, "Paragraph Tools", Icon::Pilcrow, None, |ui, _, _| paragraph_tools_menu(ui));
++            }
++            Styles(n) => styles(b, width, st.get("style").and_then(Value::as_str), *n),
++            Editing(expanded) => editing(b, width, *expanded),
++            Quick(first, len) => {
++                let r = b.group(width, "Quick Access Toolbar");
++                title_bar::quick_access_at(b.app, b.ui, Some((r, *first, *len)));
++            }
++            Voice | Editor => {
++                let (caption, label, cmd, glyph) = if matches!(groups[i].0, Voice) {
++                    ("Voice", "Dictate", "tools.dictate", Icon::Mic)
++                } else {
++                    ("Editor", "Editor", "review.spelling", Icon::SpellCheck)
++                };
++                let r = body(b.group(width, caption));
++                let out = control(b.ui, b.app, r, tl!(label), Some(CommandRef::new(cmd)), true);
++                b.p.button(b.ui, &out.response, false, 8);
++                large(b, &out.response, glyph, tl!(label), false);
++            }
++            Custom(name, ids) => {
++                let r = b.group(width, "");
++                text(b.ui, at(r, 0., 1.8, r.width()), name, 12., b.p.secondary);
++                let columns = ids.len().div_ceil(2);
++                for (index, id) in ids.iter().enumerate() {
++                    let rect = at(r, 28. * (index % columns) as f32, (index / columns) as f32, 28.);
++                    let cmd = CommandRef::new(*id);
++                    let out = IconButton::command(crate::icons::for_command(id), cmd.clone()).show_at(b.ui, rect);
++                    context(b.ui, b.app, &out.response, Some(cmd));
++                }
++            }
++        }
++    }
++}
 diff --git a/crates/ui-egui/src/ribbon/review.rs b/crates/ui-egui/src/ribbon/review.rs
 index 7402e25..246ea5e 100644
 --- a/crates/ui-egui/src/ribbon/review.rs
@@ -3388,7 +4634,7 @@ index 0b8808e..cc49811 100644
              .icon(IconId::new("newWindow"))
 diff --git a/crates/ui-egui/src/ribbon/workspace.rs b/crates/ui-egui/src/ribbon/workspace.rs
 new file mode 100644
-index 0000000..e1feae1
+index 0000000..1ed74a5
 --- /dev/null
 +++ b/crates/ui-egui/src/ribbon/workspace.rs
 @@ -0,0 +1,292 @@
@@ -3405,14 +4651,14 @@ index 0000000..e1feae1
 +};
 +use egui::{Align2, Color32, Rect, Response, pos2, vec2};
 +
-+fn measure(ui: &Ui, size: f32, text: &str) -> f32 {
++pub(super) fn measure(ui: &Ui, size: f32, text: &str) -> f32 {
 +    ui.painter().layout_no_wrap(text.to_string(), font(ui, size, text), Color32::WHITE).size().x.ceil()
 +}
-+fn text(ui: &Ui, r: Rect, caption: &str, pt: f32, ink: Color32) {
++pub(super) fn text(ui: &Ui, r: Rect, caption: &str, pt: f32, ink: Color32) {
 +    ui.painter_at(r).text(r.center(), Align2::CENTER_CENTER, caption, font(ui, pt, caption), ink);
 +}
 +
-+fn context(ui: &mut Ui, app: &mut WordApp, r: &Response, cmd: Option<CommandRef>) {
++pub(super) fn context(ui: &mut Ui, app: &mut WordApp, r: &Response, cmd: Option<CommandRef>) {
 +    let req = craft::menu::RibbonMenuRequest::new(cmd, r.rect.center());
 +    Menu::context(tl!("Customize the Ribbon").to_string(), r).show(ui, |ui, _| {
 +        app.chrome.ribbon_context_menu = true;
@@ -3420,7 +4666,7 @@ index 0000000..e1feae1
 +    });
 +}
 +
-+fn control(ui: &mut Ui, app: &mut WordApp, r: Rect, name: &str, command: Option<CommandRef>, enabled: bool) -> ButtonOutput {
++pub(super) fn control(ui: &mut Ui, app: &mut WordApp, r: Rect, name: &str, command: Option<CommandRef>, enabled: bool) -> ButtonOutput {
 +    let slot = PaintSlot::reserve(ui.painter());
 +    let button = if let Some(cmd) = command.clone() { Button::command(cmd).label(name.to_owned()) } else { Button::new(name.to_owned()) };
 +    let out = button.enabled(enabled).tooltip(name.to_owned()).show_at(ui, r);
@@ -3537,7 +4783,7 @@ index 0000000..e1feae1
 +pub(super) struct Band<'a> {
 +    pub ui: &'a mut Ui,
 +    pub app: &'a mut WordApp,
-+    p: Palette,
++    pub(super) p: Palette,
 +    area: Rect,
 +    x: f32,
 +}
@@ -3863,10 +5109,10 @@ index 0000000..df13740
 +}
 diff --git a/crates/ui-egui/src/workspace_ui.rs b/crates/ui-egui/src/workspace_ui.rs
 new file mode 100644
-index 0000000..e28b302
+index 0000000..1d25751
 --- /dev/null
 +++ b/crates/ui-egui/src/workspace_ui.rs
-@@ -0,0 +1,302 @@
+@@ -0,0 +1,402 @@
 +//! Embedded editor controls. All measurements are logical UI pixels. Selection,
 +//! typography and the page transform are independent of document rendering.
 +pub(crate) mod choices;
@@ -3898,6 +5144,10 @@ index 0000000..e28b302
 +            input: tone(229, 64),
 +            selection: Color32::from_rgba_unmultiplied(blue[0], blue[1], blue[2], 61),
 +        }
++    }
++
++    pub fn primary(self) -> Color32 {
++        if self.background == Color32::WHITE { Color32::from_gray(23) } else { Color32::from_gray(229) }
 +    }
 +
 +    pub fn bar(self, ui: &Ui, rect: Rect, top: bool) {
@@ -3950,6 +5200,10 @@ index 0000000..e28b302
 +    if !face(ui, slot, response, true) {
 +        return;
 +    }
++    if palette.background != Color32::WHITE {
++        ui.painter().rect_filled(response.rect, 8, palette.muted);
++    }
++    ui.painter().rect_stroke(response.rect, 8, (1., palette.border), StrokeKind::Inside);
 +    palette.button(ui, response, false, 8);
 +    let r = response.rect;
 +    let color = if response.enabled() { palette.foreground } else { palette.secondary };
@@ -3972,6 +5226,36 @@ index 0000000..e28b302
 +    Link,
 +    Clear,
 +    Chevron,
++    Paintbrush,
++    AArrowUp,
++    AArrowDown,
++    CaseSensitive,
++    Languages,
++    Subscript,
++    Superscript,
++    SquareLetterA,
++    CircleLetterA,
++    Sparkles,
++    List,
++    ListOrdered,
++    ListTree,
++    ListIndentDecrease,
++    ListIndentIncrease,
++    ArrowDownAZ,
++    TextAlignCenter,
++    TextAlignEnd,
++    TextAlignJustify,
++    PilcrowRight,
++    PilcrowLeft,
++    PaintBucket,
++    Grid2x2,
++    ArrowDownRight,
++    Replace,
++    Mic,
++    SpellCheck,
++    ChevronUp,
++    ChevronsUpDown,
++
 +    MousePointer2,
 +    Grid3x3,
 +    Settings2,
@@ -4016,7 +5300,53 @@ index 0000000..e28b302
 +}
 +
 +pub(crate) fn icon(ui: &Ui, center: Pos2, glyph: Icon, ink: Color32) {
++    icon_size(ui, center, glyph, ink, 16.);
++}
++
++pub(crate) fn icon_size(ui: &Ui, center: Pos2, glyph: Icon, ink: Color32, side: f32) {
 +    let path = match glyph {
++        Icon::Paintbrush => {
++            "M14.622 17.897l-10.68-2.913 M18.376 2.622a1 1 0 1 1 3.002 3.002L17.36 9.643a.5.5 0 0 0 0 .707l.944.944a2.41 2.41 0 0 1 0 3.408l-.944.944a.5.5 0 0 1-.707 0L8.354 7.348a.5.5 0 0 1 0-.707l.944-.944a2.41 2.41 0 0 1 3.408 0l.944.944a.5.5 0 0 0 .707 0z M9 8c-1.804 2.71-3.97 3.46-6.583 3.948a.507.507 0 0 0-.302.819l7.32 8.883a1 1 0 0 0 1.185.204C12.735 20.405 16 16.792 16 15"
++        }
++        Icon::AArrowUp => "M14 11l4-4 4 4 M18 16V7 M2 16l4.039-9.69a.5.5 0 0 1 .923 0L11 16 M3.304 13h6.392",
++        Icon::AArrowDown => "M14 12l4 4 4-4 M18 16V7 M2 16l4.039-9.69a.5.5 0 0 1 .923 0L11 16 M3.304 13h6.392",
++        Icon::CaseSensitive => "M2 16l4.039-9.69a.5.5 0 0 1 .923 0L11 16 M22 9v7 M3.304 13h6.392 M15 12.5 a3.5 3.5 0 1 1 7 0 a3.5 3.5 0 1 1 -7 0",
++        Icon::Languages => "M5 8l6 6 M4 14l6-6 2-3 M2 5h12 M7 2h1 M22 22l-5-10-5 10 M14 18h6",
++        Icon::Subscript => {
++            "M4 5l8 8 M12 5l-8 8 M20 19h-4c0-1.5.44-2 1.5-2.5S20 15.33 20 14c0-.47-.17-.93-.48-1.29a2.11 2.11 0 0 0-2.62-.44c-.42.24-.74.62-.9 1.07"
++        }
++        Icon::Superscript => {
++            "M4 19l8-8 M12 19l-8-8 M20 12h-4c0-1.5.442-2 1.5-2.5S20 8.334 20 7.002c0-.472-.17-.93-.484-1.29a2.105 2.105 0 0 0-2.617-.436c-.42.239-.738.614-.899 1.06"
++        }
++        Icon::SquareLetterA => "M8 16l3.453-7.648a.6.6 0 0 1 1.094 0L16 16 M15 14H9 M5 3 h14 q2 0 2 2 v14 q0 2 -2 2 h-14 q-2 0 -2 -2 v-14 q0 -2 2 -2",
++        Icon::CircleLetterA => "M15 14H9 M2 12 a10 10 0 1 1 20 0 a10 10 0 1 1 -20 0 M8 16l3.453-7.648a.6.6 0 0 1 1.094 0L16 16",
++        Icon::Sparkles => {
++            "M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z M20 2v4 M22 4h-4 M2 20 a2 2 0 1 1 4 0 a2 2 0 1 1 -4 0"
++        }
++        Icon::List => "M3 5h.01 M3 12h.01 M3 19h.01 M8 5h13 M8 12h13 M8 19h13",
++        Icon::ListOrdered => "M11 5h10 M11 12h10 M11 19h10 M4 4h1v5 M4 9h2 M6.5 20H3.4c0-1 2.6-1.925 2.6-3.5a1.5 1.5 0 0 0-2.6-1.02",
++        Icon::ListTree => "M8 5h13 M13 12h8 M13 19h8 M3 10a2 2 0 0 0 2 2h3 M3 5v12a2 2 0 0 0 2 2h3",
++        Icon::ListIndentDecrease => "M21 5H11 M21 12H11 M21 19H11 M7 8l-4 4 4 4",
++        Icon::ListIndentIncrease => "M21 5H11 M21 12H11 M21 19H11 M3 8l4 4-4 4",
++        Icon::ArrowDownAZ => "M3 16l4 4 4-4 M7 20V4 M20 8h-5 M15 10V6.5a2.5 2.5 0 0 1 5 0V10 M15 14h5l-5 6h5",
++        Icon::TextAlignCenter => "M21 5H3 M17 12H7 M19 19H5",
++        Icon::TextAlignEnd => "M21 5H3 M21 12H9 M21 19H7",
++        Icon::TextAlignJustify => "M3 5h18 M3 12h18 M3 19h18",
++        Icon::PilcrowRight => "M10 3v11 M10 9H7a1 1 0 0 1 0-6h8 M14 3v11 M18 14l4 4H2 M22 18l-4 4",
++        Icon::PilcrowLeft => "M14 3v11 M14 9h-3a3 3 0 0 1 0-6h9 M18 3v11 M22 18H2l4-4 M6 22l-4-4",
++        Icon::PaintBucket => {
++            "M11 7 6 2 M18.992 12H2.041 M21.145 18.38A3.34 3.34 0 0 1 20 16.5a3.3 3.3 0 0 1-1.145 1.88c-.575.46-.855 1.02-.855 1.595A2 2 0 0 0 20 22a2 2 0 0 0 2-2.025c0-.58-.285-1.13-.855-1.595 M8.5 4.5l2.148-2.148a1.205 1.205 0 0 1 1.704 0l7.296 7.296a1.205 1.205 0 0 1 0 1.704l-7.592 7.592a3.615 3.615 0 0 1-5.112 0l-3.888-3.888a3.615 3.615 0 0 1 0-5.112L5.67 7.33"
++        }
++        Icon::Grid2x2 => "M12 3v18 M3 12h18 M5 3 h14 q2 0 2 2 v14 q0 2 -2 2 h-14 q-2 0 -2 -2 v-14 q0 -2 2 -2",
++        Icon::ArrowDownRight => "M7 7l10 10 M17 7v10H7",
++        Icon::Replace => {
++            "M14 4a1 1 0 0 1 1-1 M15 10a1 1 0 0 1-1-1 M21 4a1 1 0 0 0-1-1 M21 9a1 1 0 0 1-1 1 M3 7l3 3 3-3 M6 10V5a2 2 0 0 1 2-2h2 M4 14 h5 q1 0 1 1 v5 q0 1 -1 1 h-5 q-1 0 -1 -1 v-5 q0 -1 1 -1"
++        }
++        Icon::Mic => "M12 19v3 M19 10v2a7 7 0 0 1-14 0v-2 M12 2 h0 q3 0 3 3 v7 q0 3 -3 3 h-0 q-3 0 -3 -3 v-7 q0 -3 3 -3",
++        Icon::SpellCheck => "M20 15l-5.5 5.5L12 18 M4 16l6-12 5.115 10.23 M6 12h8",
++        Icon::ChevronUp => "M18 15l-6-6-6 6",
++        Icon::ChevronsUpDown => "M7 15l5 5 5-5 M7 9l5-5 5 5",
++
 +        Icon::MousePointer2 => {
 +            "M4.037 4.688a.495.495 0 0 1 .651-.651l16 6.5a.5.5 0 0 1-.063.947l-6.124 1.58a2 2 0 0 0-1.438 1.435l-1.579 6.126a.5.5 0 0 1-.947.063z"
 +        }
@@ -4102,7 +5432,7 @@ index 0000000..e28b302
 +        Icon::Chevron => "M6 9l6 6 6-6",
 +    };
 +    let Ok(path) = BezPath::from_svg(path) else { return };
-+    let scale = 16.0 / 24.0;
++    let scale = side / 24.0;
 +    let stroke = Stroke::new(1.75 * scale, ink);
 +    let mut points = Vec::new();
 +    let draw = |points: &mut Vec<Pos2>| {
@@ -4168,6 +5498,22 @@ index 0000000..e28b302
 +            list.mutate_shape(egui::layers::ShapeIdx(i), |s| hide(&mut s.shape, bounds, &mut track));
 +        }
 +    });
++}
++
++pub(crate) fn dialog_button(ui: &Ui, p: Palette, r: Rect, name: &str, primary: bool, enabled: bool) -> bool {
++    let resp = ui.interact(r, ui.scope_id().with(name), if enabled { egui::Sense::click() } else { egui::Sense::hover() });
++    choices::label(&resp, name);
++    let fill = if primary {
++        p.primary()
++    } else if resp.hovered() {
++        p.muted
++    } else {
++        p.background
++    };
++    ui.painter().rect_filled(r, 10, if enabled { fill } else { fill.gamma_multiply(0.5) });
++    ui.painter().rect_stroke(r, 10, (1.0, if resp.has_focus() { p.secondary } else { p.border }), StrokeKind::Inside);
++    ui.painter().text(r.center(), Align2::CENTER_CENTER, name, font(ui, 14.0, name), if primary { p.background } else { p.foreground });
++    enabled && resp.clicked()
 +}
 diff --git a/crates/ui-egui/src/workspace_ui/choices.rs b/crates/ui-egui/src/workspace_ui/choices.rs
 new file mode 100644
