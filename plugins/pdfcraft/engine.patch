@@ -440,7 +440,7 @@ index af69f17..829c1c0 100644
      }
  
 diff --git a/crates/ui-egui/src/canvas/find.rs b/crates/ui-egui/src/canvas/find.rs
-index bd537be..fb99503 100644
+index bd537be..8f9eb93 100644
 --- a/crates/ui-egui/src/canvas/find.rs
 +++ b/crates/ui-egui/src/canvas/find.rs
 @@ -173,7 +173,7 @@ impl DocView {
@@ -464,10 +464,19 @@ index bd537be..fb99503 100644
      // One id per pane, so two panes' bars do not share a field id (and so the focus).
      let shown = ui
          .push_id(("find-bar", key), |ui| {
-@@ -212,3 +217,111 @@ pub(super) fn find_bar(view: &mut DocView, pages: usize, area: Rect, editing: bo
+@@ -212,3 +217,151 @@ pub(super) fn find_bar(view: &mut DocView, pages: usize, area: Rect, editing: bo
          view.show_current_match();
      }
  }
++
++/// A Stack may measure again even after a real pass (e.g. with a hovered
++/// arrow). A disabled measurement copy of TextEdit drops keyboard focus
++/// for its live ID. Reserve the same space without registering any controls.
++#[cfg(any(target_arch = "wasm32", test))]
++fn workspace_find_row(ui: &mut egui::Ui, width: f32) -> Option<Rect> {
++    let (bar, _) = ui.allocate_exact_size(egui::vec2(width - 8.0, 28.0), egui::Sense::hover());
++    (!ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx())).then_some(bar)
++}
 +
 +/// Same search model and command scope as the replace bar. The floating field does not
 +/// reflow the page, and only explicit steps add a history entry.
@@ -477,7 +486,7 @@ index bd537be..fb99503 100644
 +    use craft::text::ui::find::FindStep;
 +    use craft::ui::contract::{BodyCx, Commands as _, ShowContainer as _};
 +    use craft::ui::layout_components::Stack;
-+    use egui::{Align2, Area, FontId, Frame, Id, Key, Order, Sense, TextEdit, pos2, vec2};
++    use egui::{Align2, Area, FontId, Frame, Id, Key, Order, TextEdit, pos2, vec2};
 +    let Some(find) = view.find.as_mut() else { return };
 +    let key = Id::unique(("pdf-search", view.pane.key));
 +    let ink = Ink::of(ui);
@@ -491,10 +500,10 @@ index bd537be..fb99503 100644
 +        |ui| {
 +            ink.frame().show(ui, |ui| {
 +                Stack::new().show(ui, |ui, cx: &mut BodyCx<'_>| {
++                    let Some(bar) = workspace_find_row(ui, width) else { return };
 +                    while let Some((command, _)) = cx.take_command::<FindStep>() {
 +                        step = Some(command == FindStep::Next);
 +                    }
-+                    let (bar, _) = ui.allocate_exact_size(vec2(width - 8.0, 28.0), Sense::hover());
 +                    let y = bar.center().y;
 +                    let input = Rect::from_min_max(bar.min, pos2(bar.right() - 169.0, bar.bottom()));
 +                    ui.painter().rect_filled(input, 6.0, ink.accent);
@@ -545,11 +554,15 @@ index bd537be..fb99503 100644
 +                        edit.response.request_focus();
 +                    }
 +                    let icon = |off: f32, name, label, on, enabled| ink.button(ui, pos2(bar.right() - off, y), name, label, on, enabled);
-+                    if icon(149.0, "chevron-up", "Previous match", false, find.matches.len() > 0) {
-+                        step = Some(false);
-+                    }
-+                    if icon(119.0, "chevron-down", "Next match", false, find.matches.len() > 0) {
-+                        step = Some(true);
++                    let prev = icon(149.0, "chevron-up", "Previous match", false, find.matches.len() > 0);
++                    let next = icon(119.0, "chevron-down", "Next match", false, find.matches.len() > 0);
++                    if prev || next {
++                        step = Some(next);
++                        // Continue typing or stepping with Enter after an arrow click.
++                        // Do not redirect Tab, a click outside Find, or a later pass.
++                        if !close && ui.input(|i| i.pointer.primary_clicked()) {
++                            crate::chrome::workspace::focus_input(&input_ui, &edit.response);
++                        }
 +                    }
 +                    ui.painter().vline(bar.right() - 96.5, (y - 10.0)..=(y + 10.0), (1.0, ink.border));
 +                    if icon(74.0, "case-sensitive", "Match case", find.options.match_case, true) {
@@ -575,6 +588,33 @@ index bd537be..fb99503 100644
 +    if close || again || step.is_some() {
 +        ui.ctx().request_repaint();
 +    }
++}
++
++#[test]
++fn remeasuring_find_preserves_the_reopened_query_focus() {
++    let ctx = egui::Context::default();
++    let id = egui::Id::unique("find-query");
++    let mut query = String::new();
++    let mut draw = |ui: &mut egui::Ui| {
++        if workspace_find_row(ui, 340.0).is_some() {
++            let _ = ui.add(egui::TextEdit::singleline(&mut query).id(id));
++        }
++    };
++    let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
++        draw(ui);
++        ui.memory_mut(|m| m.request_focus(id));
++    });
++    // Stack can measure again before the user starts typing.
++    let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
++        let mut measure = ui.new_child(egui::UiBuilder::new().sizing_pass().invisible());
++        draw(&mut measure);
++        draw(ui);
++    });
++    let mut raw = egui::RawInput::default();
++    raw.events.push(egui::Event::Text("abc".into()));
++    let _ = ctx.run_ui(raw, draw);
++    assert!(ctx.memory(|m| m.has_focus(id)));
++    assert_eq!(query, "abc");
 +}
 diff --git a/crates/ui-egui/src/canvas/organize.rs b/crates/ui-egui/src/canvas/organize.rs
 index 0a44b20..32e4e93 100644
