@@ -1,3 +1,42 @@
+diff --git a/apps/gridcraft-web/src/host.rs b/apps/gridcraft-web/src/host.rs
+index a59e39a..e0680c0 100644
+--- a/apps/gridcraft-web/src/host.rs
++++ b/apps/gridcraft-web/src/host.rs
+@@ -49,6 +49,7 @@ pub struct Bridge {
+     save_target: Rc<SaveTarget>,
+     /// Names of the files handed to the host since the last frame.
+     saved: Rc<RefCell<Vec<String>>>,
++    menu_key: RefCell<Option<(String, bool)>>,
+ }
+ 
+ impl Bridge {
+@@ -68,7 +69,7 @@ impl Bridge {
+             }
+             Mode::Page => SaveTarget::Page(canvas.clone()),
+         };
+-        Some(Self { host: Rc::new(host), save_target: Rc::new(save_target), saved: Rc::default() })
++        Some(Self { host: Rc::new(host), save_target: Rc::new(save_target), saved: Rc::default(), menu_key: RefCell::default() })
+     }
+ 
+     /// Send saved and exported files to the host instead of downloading them, and hear files
+@@ -106,6 +107,17 @@ impl Bridge {
+         let saved = std::mem::take(&mut *self.saved.borrow_mut());
+         sync_saved(&saved, app);
+         self.host.post_dirty(app.session.documents().iter().any(|d| d.is_dirty()));
++        // Commands and comment navigation can move the selection with no DOM
++        // input at all. Signal only a change, never the workbook or target.
++        if let SaveTarget::Page(canvas) = self.save_target.as_ref() {
++            let next = app.work_system_menu_key();
++            if *self.menu_key.borrow() != next {
++                self.menu_key.replace(next);
++                if let Ok(event) = web_sys::Event::new("gridcraft:menu-change") {
++                    let _ = canvas.dispatch_event(&event);
++                }
++            }
++        }
+     }
+ 
+     fn post_save(&self, path: &str, bytes: &[u8]) -> Result<(), String> {
 diff --git a/apps/gridcraft-web/src/web.rs b/apps/gridcraft-web/src/web.rs
 index 428772f..7122f7e 100644
 --- a/apps/gridcraft-web/src/web.rs
@@ -3370,10 +3409,10 @@ index 0000000..d617cb0
 +}
 diff --git a/crates/ui-egui/src/work_system/menu.rs b/crates/ui-egui/src/work_system/menu.rs
 new file mode 100644
-index 0000000..b35b8ae
+index 0000000..3f92675
 --- /dev/null
 +++ b/crates/ui-egui/src/work_system/menu.rs
-@@ -0,0 +1,148 @@
+@@ -0,0 +1,158 @@
 +//! Desktop file menu descriptions are generated locally, never from workbook text.
 +//! Revalidate a previously displayed choice against the active sheet before use.
 +use crate::SheetApp;
@@ -3407,18 +3446,28 @@ index 0000000..b35b8ae
 +    pub(super) fn menu_target(&self) -> Result<String, String> {
 +        let d = self.session.active().ok_or("Open a workbook first.")?;
 +        let sheet = d.wb.active().ok_or("Select a worksheet first.")?;
-+        Ok(json!([
++        // Serialize directly, without building a JSON tree on every displayed frame.
++        serde_json::to_string(&(
 +            d.uid,
 +            sheet.uid.get(),
-+            d.selection,
++            &d.selection,
 +            sheet.style_id(d.selection.active),
 +            d.wb.theme.colors,
 +            d.undo.len(),
 +            d.redo.len(),
 +            sheet.freeze,
-+            sheet.is_protected()
-+        ])
-+        .to_string())
++            sheet.is_protected(),
++        ))
++        .map_err(|e| e.to_string())
++    }
++
++    /// The web shell invalidates a menu when its private binding changes,
++    /// even if all the visible labels and checks stay the same.
++    pub fn work_system_menu_key(&self) -> Option<(String, bool)> {
++        if !self.work_system() || self.host_locked() {
++            return None;
++        }
++        Some((self.menu_target().ok()?, self.menu_busy()))
 +    }
 +
 +    pub(crate) fn sheet_menu(&self) -> Result<Json, String> {

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { describeFileAction } from "../craft-kit/menu.ts";
+import { describeFileAction, fileActions } from "../craft-kit/menu.ts";
 import {
   anchorPlace,
   clipRange,
@@ -15,6 +15,7 @@ import { editingActions } from "./header.ts";
 import { koreanPdf } from "./korean-pdf.ts";
 import { gridPreferences } from "./preferences.ts";
 import { exportWorkbook, insertPicture, outputType } from "./workbook-io.ts";
+import { workbookTools } from "./workbook-tools.ts";
 
 test("a comment label names the sheet as a formula would", () => {
   assert.equal(sheetReference("Data", "B2:C3"), "Data!B2:C3");
@@ -479,12 +480,9 @@ test("a delayed header action cannot edit after revocation", async () => {
   ]);
 });
 
-test("Sheet registers guarded theme choices, real menu operations and the complete flat fallback", async () => {
-  const { page } = await spreadsheet();
-  const calls = [];
-  page.request = async (method, params) => calls.push([method, params]);
-  const state = {
-    target: "frame",
+function menuState(target = "frame") {
+  return {
+    target,
     busy: false,
     undo: false,
     redo: true,
@@ -499,6 +497,13 @@ test("Sheet registers guarded theme choices, real menu operations and the comple
     text: 14,
     fill: -1,
   };
+}
+
+test("Sheet registers guarded theme choices, real menu operations and the complete flat fallback", async () => {
+  const { page } = await spreadsheet();
+  const calls = [];
+  page.request = async (method, params) => calls.push([method, params]);
+  const state = menuState();
   const actions = (legacy = false) =>
     editingActions(
       page,
@@ -572,4 +577,102 @@ test("Sheet registers guarded theme choices, real menu operations and the comple
   assert.equal(calls.shift()[1].action, "text-color");
   state.busy = true;
   assert.ok(actions().every((c) => c.disabled));
+});
+
+test("a programmatic range change rebinds an identical palette without retargeting stale callbacks", async (t) => {
+  const { page, workspace } = await spreadsheet();
+  const events = new EventTarget();
+  const calls = [];
+  const notices = [];
+  let target = "D5";
+  const nextFrame = () => new Promise((resolve) => setTimeout(resolve, 0));
+  const change = () => events.dispatchEvent(new Event("gridcraft:menu-change"));
+  const chip = () => fileActions().find((c) => c.id === "fill-color-6");
+  const flat = () => fileActions(true).find((c) => c.id === "fill-color");
+  const descriptions = () =>
+    fileActions().map((item) => describeFileAction(item));
+  page.request = async (method, params) => {
+    if (method === "ui.workSystemMenu") return menuState(target);
+    assert.equal(method, "ui.workSystem");
+    calls.push(params);
+    if (params.target !== target)
+      throw Error("The selection changed. Open the menu again.");
+  };
+  const tools = workbookTools(
+    page,
+    "Book.xlsx",
+    { ...workspace, notice: (text) => notices.push(text) },
+    undefined,
+    events,
+  );
+  t.after(() => tools.remove());
+  tools.readOnly(false);
+  assert.equal(chip(), undefined);
+  await nextFrame();
+  const previous = chip(),
+    previousFlat = flat(),
+    before = descriptions();
+  assert.ok(previous && previousFlat);
+  target = "D5:D9";
+  change();
+  await nextFrame();
+  assert.deepEqual(descriptions(), before);
+  assert.notEqual(chip(), previous);
+  assert.notEqual(flat(), previousFlat);
+  await previous.run();
+  await previousFlat.run();
+  assert.deepEqual(calls, []);
+  await chip().run();
+  assert.deepEqual(calls, [
+    { doc: 42, action: "fill-color-6", target: "D5:D9" },
+  ]);
+  assert.deepEqual(notices, []);
+  // A change racing dispatch must still fail the engine check. Never replay
+  // the rejected command on the new selection.
+  const registered = chip();
+  target = "E7";
+  await registered.run();
+  await nextFrame();
+  assert.deepEqual(notices, ["The selection changed. Open the menu again."]);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].target, "D5:D9");
+  const pending = chip().run();
+  tools.readOnly(true);
+  await pending;
+  assert.equal(calls.length, 2);
+  assert.equal(chip(), undefined);
+});
+
+test("late menu snapshots cannot supersede a newer binding or revive a closed workbook", async (t) => {
+  const { page, workspace } = await spreadsheet();
+  const events = new EventTarget();
+  const earlier = Promise.withResolvers();
+  const later = Promise.withResolvers();
+  const requests = [earlier, later];
+  const sent = [];
+  page.request = async (method, params) => {
+    if (method === "ui.workSystemMenu")
+      return requests.shift()?.promise ?? menuState("B2:B4");
+    sent.push(params);
+  };
+  const tools = workbookTools(page, "Book.xlsx", workspace, undefined, events);
+  t.after(() => tools.remove());
+  tools.readOnly(false);
+  events.dispatchEvent(new Event("gridcraft:menu-change"));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  later.resolve(menuState("B2:B4"));
+  await new Promise((resolve) => setImmediate(resolve));
+  const captured = fileActions().find((item) => item.id === "fill-color-6");
+  assert.ok(captured);
+  earlier.resolve(menuState("A1"));
+  await new Promise((resolve) => setImmediate(resolve));
+  await captured.run();
+  assert.deepEqual(sent, [
+    { doc: 42, action: "fill-color-6", target: "B2:B4" },
+  ]);
+  tools.remove();
+  events.dispatchEvent(new Event("gridcraft:menu-change"));
+  await captured.run();
+  assert.equal(sent.length, 1);
+  assert.deepEqual(fileActions(), []);
 });
