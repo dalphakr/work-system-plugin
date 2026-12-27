@@ -13,31 +13,32 @@ type Command = readonly [
 export const headerCommands: readonly Command[] = [
   ["edit.undo", "Undo", undefined, "undo"],
   ["edit.redo", "Redo", undefined, "redo"],
-  ["image.imageSize", "Image size…", "Image"],
-  ["image.canvasSize", "Canvas size…", "Image"],
-  ["image.rotation.arbitrary", "Rotate canvas…", "Image"],
+  ["image.imageSize", "Image size…", "Image", "scaling"],
+  ["image.canvasSize", "Canvas size…", "Image", "maximize"],
+  ["image.rotation.arbitrary", "Rotate canvas…", "Image", "rotateCw"],
   [
     "image.imageRotation.flipCanvasHorizontal",
     "Flip canvas horizontal",
     "Image",
+    "flipHorizontal",
   ],
-  ["select.all", "Select all", "Select"],
-  ["select.deselect", "Deselect", "Select"],
-  ["select.inverse", "Inverse", "Select"],
-  ["select.colorRange", "Color range…", "Select"],
-  ["select.selectAndMask", "Select and mask…", "Select"],
-  ["select.editInQuickMaskMode", "Quick mask", "Select"],
-  ["filter.blur.gaussianBlur", "Gaussian blur…", "Filter"],
-  ["filter.sharpen.smartSharpen", "Smart sharpen…", "Filter"],
-  ["filter.noise.addNoise", "Add noise…", "Filter"],
-  ["filter.distort.ripple", "Ripple…", "Filter"],
-  ["view.rulers", "Rulers", "View"],
-  ["view.show.guides", "Guides", "View"],
-  ["view.snap", "Snap", "View"],
-  ["view.show.pixelGrid", "Pixel grid", "View"],
-  ["layer.flattenImage", "Flatten image"],
+  ["select.all", "Select all", "Select", "squareDashed"],
+  ["select.deselect", "Deselect", "Select", "squareDashedMousePointer"],
+  ["select.inverse", "Inverse", "Select", "contrast"],
+  ["select.colorRange", "Color range…", "Select", "palette"],
+  ["select.selectAndMask", "Select and mask…", "Select", "blend"],
+  ["select.editInQuickMaskMode", "Quick mask", "Select", "scan"],
+  ["filter.blur.gaussianBlur", "Gaussian blur…", "Filter", "haze"],
+  ["filter.sharpen.smartSharpen", "Smart sharpen…", "Filter", "focus"],
+  ["filter.noise.addNoise", "Add noise…", "Filter", "grid3x3"],
+  ["filter.distort.ripple", "Ripple…", "Filter", "waves"],
+  ["view.rulers", "Rulers", "View", "ruler"],
+  ["view.show.guides", "Guides", "View", "frame"],
+  ["view.snap", "Snap", "View", "magnet"],
+  ["view.show.pixelGrid", "Pixel grid", "View", "grid2x2"],
+  ["layer.flattenImage", "Flatten image", undefined, "layers2"],
   ["window.panel.actions", "Actions", undefined, "play"],
-  ["edit.keyboardShortcuts", "Keyboard shortcuts…"],
+  ["edit.keyboardShortcuts", "Keyboard shortcuts…", undefined, "keyboard"],
   ["more", "More commands…", undefined, "settings"],
 ];
 
@@ -51,6 +52,17 @@ export function commandItems(
     menu,
     group: "tools",
     placement: id === "edit.undo" || id === "edit.redo" ? "toolbar" : undefined,
+    presentation: id === "edit.undo" || id === "edit.redo" ? "icon" : undefined,
+    menuIcon:
+      menu === "Image"
+        ? "image"
+        : menu === "Select"
+          ? "squareDashed"
+          : menu === "Filter"
+            ? "wand"
+            : menu === "View"
+              ? "grid3x3"
+              : undefined,
     icon,
     disabled: !enabled.has(id),
     run: () => {

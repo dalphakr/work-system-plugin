@@ -149,6 +149,20 @@ test("header actions honor the native enabled set and separate the command group
     [...new Set(actions.flatMap((a) => a.menu ?? []))],
     ["Image", "Select", "Filter", "View"],
   );
+  assert.deepEqual(
+    actions
+      .filter((a) => a.placement === "toolbar")
+      .map((a) => [a.icon, a.presentation]),
+    [
+      ["undo", "icon"],
+      ["redo", "icon"],
+    ],
+  );
+  assert.deepEqual(
+    [...new Set(actions.filter((a) => a.menu).map((a) => a.menuIcon))],
+    ["image", "squareDashed", "wand", "grid3x3"],
+  );
+  assert.ok(actions.every((a) => a.icon));
   assert.equal(new Set(actions.map((a) => a.id)).size, headerCommands.length);
   for (const item of actions) item.run();
   assert.deepEqual(received, ["edit.redo", "select.inverse", "more"]);

@@ -681,7 +681,7 @@ index 2ef10be..e3fff34 100644
          }
          panel.show(ui, |ui, cx| document(&mut shared.borrow_mut(), ui, cx.rect))
 diff --git a/crates/ui-egui/src/canvas/document_display.rs b/crates/ui-egui/src/canvas/document_display.rs
-index cdc80d3..b22a62c 100644
+index cdc80d3..e1fde77 100644
 --- a/crates/ui-egui/src/canvas/document_display.rs
 +++ b/crates/ui-egui/src/canvas/document_display.rs
 @@ -196,7 +196,7 @@ const FIT_MARGIN_BITMAP_PX: f32 = 10.0;
@@ -693,8 +693,11 @@ index cdc80d3..b22a62c 100644
  }
  
  /// What the view commands fit and fill: the document, its artboard (the active board, else the last, production's
-@@ -207,6 +207,8 @@ pub(crate) fn view_target(app: &PhotocraftApp, idx: usize, pixels_per_point: f32
+@@ -205,8 +205,11 @@ pub(crate) fn scroll_bar_thickness(app: &PhotocraftApp, ui: &egui::Ui) -> f32 {
+ /// screen pixels at `pixels_per_point`.
+ pub(crate) fn view_target(app: &PhotocraftApp, idx: usize, pixels_per_point: f32, bars: f32) -> ViewTarget {
      let doc = &app.session.documents()[idx].doc;
++    #[cfg(not(target_arch = "wasm32"))]
      let margin_px = if doc.mode == photocraft_doc::ColorMode::Bitmap { FIT_MARGIN_BITMAP_PX } else { FIT_MARGIN_PX };
      let pixels_per_point = if pixels_per_point.is_finite() && pixels_per_point > 0.0 { pixels_per_point } else { 1.0 };
 +    #[cfg(target_arch = "wasm32")]
@@ -702,7 +705,7 @@ index cdc80d3..b22a62c 100644
      let pages = super::artboard_ui::pages(app, idx);
      let screen_ppi = app.session.prefs().units_and_rulers.screen_resolution;
      // Print Size uses whole screen ppi. Keep sub-1 values from older settings usable.
-@@ -214,7 +216,7 @@ pub(crate) fn view_target(app: &PhotocraftApp, idx: usize, pixels_per_point: f32
+@@ -214,7 +217,7 @@ pub(crate) fn view_target(app: &PhotocraftApp, idx: usize, pixels_per_point: f32
          .ppi(f64::from(doc.resolution_dpi))
          .screen_ppi(if screen_ppi >= 1.0 { screen_ppi.floor() } else { screen_ppi })
          .fit_margin(f64::from(margin_px / pixels_per_point))
@@ -711,7 +714,7 @@ index cdc80d3..b22a62c 100644
      if let Some(page) = pages.iter().find(|p| p.active == Some(true)).or_else(|| pages.last()) {
          target = target.artboard(page.rect);
      }
-@@ -274,6 +276,7 @@ enum Prepared {
+@@ -274,6 +277,7 @@ enum Prepared {
  fn pasteboard_color(app: &PhotocraftApp) -> PasteboardColor {
      match crate::prefs_ui::pasteboard_color(app) {
          Some(color) => PasteboardColor::Custom(DataColor::new(color)),
@@ -719,7 +722,15 @@ index cdc80d3..b22a62c 100644
          None if app.ui.view.hides_chrome() => PasteboardColor::Black,
          None => PasteboardColor::Default,
      }
-@@ -716,7 +719,7 @@ fn canvas_controls(
+@@ -306,6 +310,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View,
+     });
+ 
+     let border = match app.session.prefs().interface.canvas_border {
++        photocraft_engine::prefs::CanvasBorder::DropShadow if cfg!(target_arch = "wasm32") => PageBorder::Line,
+         photocraft_engine::prefs::CanvasBorder::DropShadow => PageBorder::DropShadow,
+         photocraft_engine::prefs::CanvasBorder::Line => PageBorder::Line,
+         _ => PageBorder::None,
+@@ -716,7 +721,7 @@ fn canvas_controls(
      // The task bars float above everything, so they stay inside the canvas short of the scroll bars: a bar that slides
      // over a crop frame larger than the view would otherwise sit on the horizontal bar and take its presses (#16231).
      let mut bar_area = rect;
@@ -728,6 +739,19 @@ index cdc80d3..b22a62c 100644
          let thickness = scroll_bar_thickness(app, ui);
          bar_area.max -= egui::vec2(thickness, thickness);
          let size = app.session.documents()[host.idx].doc.size;
+diff --git a/crates/ui-egui/src/canvas/transform_controls.rs b/crates/ui-egui/src/canvas/transform_controls.rs
+index e1a9c4d..7619b6b 100644
+--- a/crates/ui-egui/src/canvas/transform_controls.rs
++++ b/crates/ui-egui/src/canvas/transform_controls.rs
+@@ -221,6 +221,8 @@ fn controls_box(
+         .inside_moves(false)
+         .session_arrows(false)
+         .id(id);
++    #[cfg(target_arch = "wasm32")]
++    let control = control.color(craft::ui::style::DataColor::new(crate::theme::Tokens::get(app.ctx()).text)).handle_side(7.);
+     if let Some([inside, outside, corner, rotate]) = measured_bands(view, bounds, pixels_per_point) {
+         control.control_bands(inside, outside, corner, rotate)
+     } else {
 diff --git a/crates/ui-egui/src/dialogs/palette.rs b/crates/ui-egui/src/dialogs/palette.rs
 index 573612e..cd7013c 100644
 --- a/crates/ui-egui/src/dialogs/palette.rs
@@ -772,32 +796,103 @@ index 85720df..df74176 100644
              let (doc, layer) = (st.doc.id, st.active_layer?);
              Some(app.pick_file_bytes(move |app, name, bytes| {
 diff --git a/crates/ui-egui/src/panels.rs b/crates/ui-egui/src/panels.rs
-index 1c18b12..b16f0de 100644
+index 1c18b12..5d8be60 100644
 --- a/crates/ui-egui/src/panels.rs
 +++ b/crates/ui-egui/src/panels.rs
-@@ -50,6 +50,8 @@ pub(super) mod layer_reveal;
+@@ -50,6 +50,10 @@ pub(super) mod layer_reveal;
  pub mod layer_row_ui;
  pub(super) mod layer_transfer;
  mod layers;
++#[cfg(target_arch = "wasm32")]
++pub(crate) mod photo_ui;
 +#[cfg(target_arch = "wasm32")]
 +pub mod work_system;
  pub(crate) use layers::{HeldArrows as LayersHeldArrows, arrows_to_tool as layers_arrows_to_tool};
  pub(crate) mod layers_events;
  #[cfg(test)]
 diff --git a/crates/ui-egui/src/panels/layer_props_ui.rs b/crates/ui-egui/src/panels/layer_props_ui.rs
-index c31e217..aa8dbab 100644
+index c31e217..0c94f1e 100644
 --- a/crates/ui-egui/src/panels/layer_props_ui.rs
 +++ b/crates/ui-egui/src/panels/layer_props_ui.rs
-@@ -162,6 +162,8 @@ fn transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer,
+@@ -9,7 +9,9 @@ use craft::behavior::{ColumnWidth, EditEvent, EditEvents, Mixed, RulerUnits, Tic
+ use craft::draw::ui::{SizeUnit, TransformFields, TransformGroups, TransformRow};
+ use craft::ui::buttons::{Button, IconButton};
+ use craft::ui::canvas::{CanvasRulers, RulerText};
+-use craft::ui::contract::{Bind, MemoKey, MemoProps, MemoView, Props as _, Show as _, ShowContainer as _, Sizing};
++use craft::ui::contract::{Bind, MemoProps, Props as _, Show as _, ShowContainer as _, Sizing};
++#[cfg(not(target_arch = "wasm32"))]
++use craft::ui::contract::{MemoKey, MemoView};
+ use craft::ui::layout_components::Grid;
+ use craft::ui::runtime::commands::CommandRef;
+ use craft::ui::sections::Section;
+@@ -161,11 +163,61 @@ fn transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer,
+     let (dw, dh) = app.session.active().map_or((1.0, 1.0), |s| (f64::from(s.doc.size.width), f64::from(s.doc.size.height)));
      let step = |extent: f64| (unit.to_px(0.05, dpi, extent, ppi) - unit.to_px(0.0, dpi, extent, ppi)).abs();
      let tol = (edit_tolerance(layer, step(dw)), edit_tolerance(layer, step(dh)));
-     let mut key = MemoKey::new();
+-    let mut key = MemoKey::new();
+-    key.feed_hash(&(layer.id, bb.map(f64::to_bits), format!("{unit:?}"), [dpi, ppi, dw, dh].map(f64::to_bits), tol.0.to_bits(), tol.1.to_bits()));
+-    key.feed_hash(&(app.ui.properties_linked, app.session.prefs.settings_rev(), crate::i18n::current().code()));
+-    let body = TransformBody { key: key.finish(), app, layer, bb, unit: (unit, dpi, ppi), doc: (dw, dh), tol };
+-    let _ = MemoView::new(("photocraft.properties.transform", layer.id.0), body, transform_body).show(ui);
 +    #[cfg(target_arch = "wasm32")]
-+    key.feed_hash(&ui.available_width().to_bits());
-     key.feed_hash(&(layer.id, bb.map(f64::to_bits), format!("{unit:?}"), [dpi, ppi, dw, dh].map(f64::to_bits), tol.0.to_bits(), tol.1.to_bits()));
-     key.feed_hash(&(app.ui.properties_linked, app.session.prefs.settings_rev(), crate::i18n::current().code()));
-     let body = TransformBody { key: key.finish(), app, layer, bb, unit: (unit, dpi, ppi), doc: (dw, dh), tol };
-@@ -199,6 +201,11 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) {
++    {
++        use super::photo_ui as pc;
++        use egui::{Rect as FieldRect, vec2};
++        let title = pc::title(ui, tl!("Transform"));
++        title.context_menu(|ui| quick_actions_section(app, ui, &layer.content));
++        let scope = ui.make_persistent_id(("photo-transform", layer.id.0, app.session.active().map(|st| st.doc.id), unit.suffix()));
++        let top = pc::row(ui, 28.);
++        let bottom = pc::row(ui, 28.);
++        let width = (top.width() - 36.) * 0.5;
++        let link = FieldRect::from_center_size(top.center(), vec2(28., 28.));
++        let linked = app.ui.properties_linked;
++        if pc::button(ui, link, if linked { "Link2" } else { "Unlink" }, if linked { "Unlink width and height" } else { "Link width and height" }, linked)
++            .clicked()
++        {
++            app.ui.properties_linked = !linked;
++        }
++        let mut delta = [0i32; 2];
++        for (index, (label, px, extent)) in [("W", bb[2] - bb[0], dw), ("H", bb[3] - bb[1], dh), ("X", bb[0], dw), ("Y", bb[1], dh)].into_iter().enumerate() {
++            let line = if index < 2 { top } else { bottom };
++            let rect = FieldRect::from_min_size(line.min + vec2(if index % 2 == 0 { 0. } else { width + 36. }, 0.), vec2(width, 28.));
++            if let Some(value) = pc::number(ui, rect, scope, label, unit.from_px(px, dpi, extent, ppi), unit.suffix()) {
++                let edited = unit.to_px(value, dpi, extent, ppi);
++                if !edited.is_finite() || edited.abs() > 300000. {
++                    continue;
++                }
++                if index >= 2 {
++                    delta[index - 2] = (edited - px).round() as i32;
++                } else if edited > 0.
++                    && let Some(params) = transform_params(
++                        layer.id.0,
++                        bb,
++                        (index == 0).then_some(edited as f32),
++                        (index == 1).then_some(edited as f32),
++                        linked,
++                        if index == 0 { tol.0 } else { tol.1 },
++                    )
++                {
++                    run(app, "edit.transform", params);
++                }
++            }
++        }
++        if delta != [0, 0] {
++            let params = crate::move_ui::pattern_wrap(app, json!({"layer":layer.id.0,"dx":delta[0],"dy":delta[1]}));
++            run(app, "layer.translate", params);
++        }
++    }
++    #[cfg(not(target_arch = "wasm32"))]
++    {
++        let mut key = MemoKey::new();
++        key.feed_hash(&(layer.id, bb.map(f64::to_bits), format!("{unit:?}"), [dpi, ppi, dw, dh].map(f64::to_bits), tol.0.to_bits(), tol.1.to_bits()));
++        key.feed_hash(&(app.ui.properties_linked, app.session.prefs.settings_rev(), crate::i18n::current().code()));
++        let body = TransformBody { key: key.finish(), app, layer, bb, unit: (unit, dpi, ppi), doc: (dw, dh), tol };
++        let _ = MemoView::new(("photocraft.properties.transform", layer.id.0), body, transform_body).show(ui);
++    }
+ }
+ 
+ /// The Transform section's props: its key and what it reads, which the key stands for.
+@@ -199,6 +251,11 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) {
      let corners = [Point::new(bb[0], bb[1]), Point::new(bb[2], bb[1]), Point::new(bb[2], bb[3]), Point::new(bb[0], bb[3])];
      let row = TransformRow::new(BoxState::new(corners, corners[0]), 0.0);
      let shown = Section::new(tl!("Transform")).show(ui, |ui, _| {
@@ -809,7 +904,19 @@ index c31e217..aa8dbab 100644
          TransformFields::new(tl!("Transform"), Bind::given(row), rect, Bind::bound(&mut app.ui.properties_linked))
              .groups(groups)
              .document(Size::new(dw, dh))
-@@ -283,6 +290,11 @@ fn components_transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, bb:
+@@ -237,7 +294,10 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, com
+     }
+     // Re-read: a section above may have changed the layer (e.g. point to paragraph type).
+     let content = app.session.active().and_then(|s| s.doc.layer(layer.id)).map_or_else(|| layer.content.clone(), |l| l.content.clone());
+-    quick_actions_section(app, ui, &content);
++    // The task bar and the Transform context menu own these actions in the web shell.
++    if !cfg!(target_arch = "wasm32") || !matches!(content, LayerContent::Raster(_) | LayerContent::Smart(_)) {
++        quick_actions_section(app, ui, &content);
++    }
+ }
+ 
+ /// The Transform section of the path components Path Selection has selected, when there are any: for a layer's path
+@@ -283,6 +343,11 @@ fn components_transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, bb:
      // and not committed is dropped when it changes, not applied to the new components.
      let target = (app.session.active().map(|s| s.doc.id), crate::path_components::selected(app).map(|(r, _, heads)| (r, heads)));
      let shown = Section::new(tl!("Transform")).show(ui, |ui, _| {
@@ -821,7 +928,7 @@ index c31e217..aa8dbab 100644
          TransformFields::new(tl!("Transform"), Bind::given(row), rect, Bind::bound(&mut app.ui.properties_linked))
              .groups(groups)
              .document(Size::new(dw, dh))
-@@ -334,6 +346,10 @@ fn components_transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, bb:
+@@ -334,6 +399,10 @@ fn components_transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, bb:
  /// The Align and Distribute section: the framework's align bar. The align commands are app commands
  /// that `crate::align_bar` states and runs, so the section only shows the bar.
  fn align_and_distribute(app: &PhotocraftApp, ui: &mut egui::Ui) {
@@ -832,11 +939,469 @@ index c31e217..aa8dbab 100644
      Section::new(tl!("Align and Distribute")).show(ui, |ui, _| {
          crate::align_bar::bar(app, ui);
      });
+diff --git a/crates/ui-egui/src/panels/layers.rs b/crates/ui-egui/src/panels/layers.rs
+index 6f91bdb..f15f5c9 100644
+--- a/crates/ui-egui/src/panels/layers.rs
++++ b/crates/ui-egui/src/panels/layers.rs
+@@ -53,6 +53,20 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+     }
+     // While the drag shows another document, its rows take no drop.
+     let foreign = crate::layer_transfer::source(app, &ctx).is_some_and(|source| source != st.doc.id);
++    #[cfg(target_arch = "wasm32")]
++    let mut settings = app.ui.layers_settings.clone();
++    #[cfg(target_arch = "wasm32")]
++    let settings = {
++        use craft::ui::list::{ThumbPoints, ThumbSize};
++        if settings.options.thumbnail_size == ThumbSize::Small {
++            settings.options.thumbnail_size = ThumbSize::Custom(ThumbPoints::new(36));
++        }
++        if app.find_layers_focus {
++            settings.show_filters = true;
++        }
++        &settings
++    };
++    #[cfg(not(target_arch = "wasm32"))]
+     let settings = &app.ui.layers_settings;
+     // The tree borrows the app for the pass, so the filter is bound through a copy and stored back after it.
+     let mut filter = app.ui.layer_filter.clone();
+@@ -78,6 +92,34 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+     if let Some(id) = app.layers_rename {
+         panel = panel.start_rename(id);
+     }
++    #[cfg(target_arch = "wasm32")]
++    let mut edits = WebEdits::default();
++    #[cfg(target_arch = "wasm32")]
++    let out = {
++        let r = ui.max_rect();
++        let targets = tree.targets();
++        edits.targets = targets;
++        let dragging = craft::ui::runtime::drag::active::<craft::layers::ui::panel::LayersDrag<LayerId>>(&ctx).is_some();
++        let tall = r.height() >= 174.;
++        let mut list = r.shrink2(egui::vec2(8., 0.));
++        if tall {
++            controls(ui, tree.properties(), st.doc.id.0, st.active_layer, &mut edits);
++            list.min.y += 88.;
++            panel = panel.blend_rows(false);
++            if !dragging {
++                list.max.y -= 40.;
++                footer(ui, tree.footer(), tree.selection().layers.len(), &mut edits);
++                panel = panel.footer(|_| {});
++            }
++        }
++        let mut body = ui.new_child(egui::UiBuilder::new().max_rect(list).id_salt("photo-stack"));
++        body.shrink_clip_rect(list);
++        let first = super::photo_ui::paint_start(&body);
++        let out = panel.show(&mut body);
++        super::photo_ui::style_rows(&body, first, list);
++        out
++    };
++    #[cfg(not(target_arch = "wasm32"))]
+     let out = panel.show(ui);
+     // A press in the panel marks the key focus it gives the rows as a click's; the mark lasts while the rows keep the
+     // focus, and goes once they lose it with the pointer at rest (Tab elsewhere, a click on another panel).
+@@ -111,6 +153,8 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+         Some(mv) => crate::layers_panel_ui::preview_reorder(app, &super::layers_events::move_params(mv)),
+         None => app.reorder_preview = None,
+     }
++    #[cfg(target_arch = "wasm32")]
++    edits.apply(app, &ctx);
+     super::layers_events::apply_layers_events(app, &ctx, out.events);
+ }
+ 
+@@ -295,3 +339,209 @@ mod no_document_tests;
+ #[cfg(test)]
+ #[path = "layers_chain_icon_tests.rs"]
+ mod chain_icon_tests;
++
++#[cfg(target_arch = "wasm32")]
++use craft::layers::ui::{
++    panel::{LayersEvent, LayersFooterAction},
++    rows::LayerPropertyEdit,
++    tree::{LayersFooterState, LockKind},
++};
++
++#[cfg(target_arch = "wasm32")]
++#[derive(Default)]
++struct WebEdits {
++    targets: Vec<LayerId>,
++    fields: Vec<LayerPropertyEdit>,
++    locks: Vec<(LockKind, bool)>,
++    actions: Vec<LayersEvent<LayerId>>,
++    create: Option<(usize, egui::Modifiers, bool)>,
++    hover: Option<BlendMode>,
++    preview: bool,
++}
++
++#[cfg(target_arch = "wasm32")]
++impl WebEdits {
++    fn apply(self, app: &mut PhotocraftApp, ctx: &egui::Context) {
++        use super::layers_events as events;
++        if self.preview {
++            crate::blend_preview::hover(app, &self.targets, self.hover);
++        }
++        let mut commands = vec![];
++        for field in self.fields {
++            events::properties(app, &self.targets, field, &mut commands);
++        }
++        for (kind, on) in self.locks {
++            events::lock_layers(app, &self.targets, kind, on, &mut commands);
++        }
++        if let Some((button, mods, selected)) = self.create {
++            match button {
++                2 => events::add_mask(app, mods.alt, &mut commands),
++                3 => events::add_group(app, selected || mods.shift, mods.alt, mods.command, &mut commands),
++                4 => events::add_layer(app, mods.alt, mods.command, &mut commands),
++                _ => {}
++            }
++        }
++        if !commands.is_empty() {
++            events::run_actions(app, ctx, commands);
++        }
++        if !self.actions.is_empty() {
++            events::apply_layers_events(app, ctx, self.actions);
++        }
++    }
++}
++
++#[cfg(target_arch = "wasm32")]
++pub(super) fn extra_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
++    // Reveal the original filter rather than replacing its state with a second filter.
++    if ui.button("Find layers…").clicked() {
++        app.ui.layers_settings.show_filters = true;
++        app.find_layers_focus = true;
++        ui.close();
++    }
++}
++
++#[cfg(target_arch = "wasm32")]
++fn controls(ui: &mut egui::Ui, properties: Option<LayerProperties>, doc: u64, layer: Option<LayerId>, edits: &mut WebEdits) {
++    use super::photo_ui as pc;
++    use craft::behavior::{EditEvent, Mixed};
++    use egui::{Rect, pos2, vec2};
++    let t = crate::theme::Tokens::get(ui.ctx());
++    let r = ui.max_rect().shrink2(vec2(16., 12.));
++    let w = r.width() - 112.;
++    let key = ui.make_persistent_id(("web-properties", doc, layer));
++    let selected = properties.is_some();
++    let p = properties.unwrap_or_else(|| {
++        let mut p = LayerProperties::new("normal");
++        p.editable = false;
++        p.locks_enabled = false;
++        p
++    });
++    let mode = BlendMode::from_key(&p.blend_key).or_else(|| super::layers_tree::blend_of(&p.blend_key)).unwrap_or(BlendMode::Normal);
++    let combo = pc::select(ui, Rect::from_min_size(r.min, vec2(w, 28.)), "Blend mode", if selected { mode.label() } else { "" });
++    combo.context_menu(|ui| {
++        ui.set_min_width(256.);
++        let entries = blend_options(p.group, mode).into_iter().map(|(m, title)| Entry::new(m.key().to_owned(), title)).collect::<Vec<_>>();
++        let original = craft::layers::ui::rows::BlendRows::new(selected.then_some(&p), &entries);
++        edits.fields.extend(original.show(ui).events);
++    });
++    if p.editable {
++        let preview_key = key.with("blend-hover");
++        let active = egui::Popup::menu(&combo)
++            .show(|ui| {
++                egui::ScrollArea::vertical().max_height(400.).show(ui, |ui| {
++                    for (value, label) in blend_options(p.group, mode) {
++                        let pick = ui.selectable_label(value == mode, label);
++                        if pick.hovered() {
++                            edits.hover = Some(value);
++                        }
++                        if pick.clicked() {
++                            edits.fields.push(LayerPropertyEdit::Blend(EditEvent::set(
++                                Mixed::Same(p.blend_key.clone()),
++                                value.key().to_owned(),
++                                "Blend mode".into(),
++                                None,
++                            )));
++                            ui.close();
++                        }
++                    }
++                });
++            })
++            .is_some();
++        edits.preview = active || ui.ctx().data(|d| d.get_temp::<bool>(preview_key).unwrap_or(false));
++        ui.ctx().data_mut(|d| d.insert_temp(preview_key, active));
++    }
++    for (index, label, value) in [(0, "Opacity", p.opacity), (1, "Fill", p.fill)] {
++        let r = Rect::from_min_size(pos2(r.right() - 104., r.top() + 36. * index as f32), vec2(104., 28.));
++        let pct = (value * 100.).round() / 100.;
++        if p.editable {
++            if let Some(n) = pc::number(ui, r, key, label, pct, "%") {
++                let change = EditEvent::set(Mixed::Same(value), n.clamp(0., 100.), label.into(), None);
++                edits.fields.push(if index == 0 { LayerPropertyEdit::Opacity(change) } else { LayerPropertyEdit::Fill(change) });
++            }
++        } else {
++            pc::input(ui, r, false);
++            ui.painter().text(r.left_center() + vec2(9., 0.), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(14.), t.text_dim);
++            ui.painter().text(
++                r.right_center() - vec2(6., 0.),
++                egui::Align2::RIGHT_CENTER,
++                if selected { format!("{pct}%") } else { String::new() },
++                egui::FontId::proportional(14.),
++                t.text_dim,
++            );
++        }
++    }
++    let mut x = r.left();
++    if ui.ctx().content_rect().width() > 820. {
++        x = ui.painter().text(pos2(x, r.top() + 50.), egui::Align2::LEFT_CENTER, "Lock", egui::FontId::proportional(14.), t.text_dim).right() + 8.;
++    }
++    for (kind, icon, label) in
++        [(LockKind::Transparency, "Grid2x2", "Lock transparent pixels"), (LockKind::Position, "Pin", "Lock position"), (LockKind::All, "Lock", "Lock all")]
++    {
++        let rect = Rect::from_min_size(pos2(x, r.top() + 36.), vec2(28., 28.));
++        let on = p.locks.get(kind);
++        let hit = pc::button(ui, rect, icon, label, on);
++        if p.locks_enabled && hit.clicked() && !(p.locks.pixels && kind == LockKind::Transparency) {
++            edits.locks.push((kind, !on));
++        }
++        hit.context_menu(|ui| {
++            for (kind, title) in [(LockKind::Pixels, "Lock image pixels"), (LockKind::Artboard, "Prevent auto-nesting")] {
++                if ui.selectable_label(p.locks.get(kind), title).clicked() && p.locks_enabled {
++                    edits.locks.push((kind, !p.locks.get(kind)));
++                    ui.close();
++                }
++            }
++        });
++        x += 30.;
++    }
++}
++
++#[cfg(target_arch = "wasm32")]
++fn footer(ui: &mut egui::Ui, state: LayersFooterState, count: usize, edits: &mut WebEdits) {
++    use egui::{Rect, pos2, vec2};
++    let r = ui.max_rect();
++    let t = crate::theme::Tokens::get(ui.ctx());
++    ui.painter().hline(r.x_range(), r.bottom() - 39.5, (1., t.separator));
++    let mut choose = |ui: &mut egui::Ui, style: bool| {
++        let options = if style { &state.style_menu } else { &state.adjustment_menu };
++        for entry in options {
++            if let Some(id) = entry.value() {
++                if ui.add_enabled(entry.is_enabled(), egui::Button::new(entry.label().as_str()).frame_when_inactive(false)).clicked() {
++                    let picked = if style { LayersFooterAction::Style(id.clone()) } else { LayersFooterAction::Adjustment(id.clone()) };
++                    edits.actions.push(LayersEvent::Footer(picked));
++                    ui.close();
++                }
++            } else {
++                ui.separator();
++            }
++        }
++    };
++    let mut event = None;
++    for (i, (icon, name, enabled)) in [
++        ("Link2", "Link layers", state.link_enabled),
++        ("Sparkles", "Add a layer style", true),
++        ("RectangleCircle", state.mask_label.as_deref().unwrap_or("Add a mask"), state.mask_label.is_some()),
++        ("FolderPlus", "New group", true),
++        ("SquarePlus", "New layer", true),
++        ("Trash2", state.delete_label.as_str(), state.delete_enabled),
++    ]
++    .into_iter()
++    .enumerate()
++    {
++        let r = Rect::from_min_size(pos2(r.right() - 188. + i as f32 * 30., r.bottom() - 34.), vec2(28., 28.));
++        let hit = super::photo_ui::button(ui, r, icon, name, false);
++        if i == 1 {
++            egui::Popup::menu(&hit).show(|ui| choose(ui, true));
++            hit.context_menu(|ui| choose(ui, false));
++        } else if enabled && hit.clicked() {
++            let m = ui.input(|i| i.modifiers);
++            match i {
++                0 => event = Some(LayersFooterAction::Link),
++                5 => event = Some(LayersFooterAction::delete(!m.alt)),
++                _ => edits.create = Some((i, m, count > 1)),
++            }
++        }
++    }
++    if let Some(action) = event {
++        edits.actions.push(LayersEvent::Footer(action));
++    }
++}
+diff --git a/crates/ui-egui/src/panels/layers_events.rs b/crates/ui-egui/src/panels/layers_events.rs
+index 4821c46..5db783d 100644
+--- a/crates/ui-egui/src/panels/layers_events.rs
++++ b/crates/ui-egui/src/panels/layers_events.rs
+@@ -519,7 +519,7 @@ fn activate(
+     }
+ }
+ 
+-fn properties(app: &mut PhotocraftApp, targets: &[LayerId], edit: LayerPropertyEdit, actions: &mut Vec<Action>) {
++pub(super) fn properties(app: &mut PhotocraftApp, targets: &[LayerId], edit: LayerPropertyEdit, actions: &mut Vec<Action>) {
+     if targets.is_empty() {
+         return;
+     }
+@@ -558,28 +558,32 @@ fn properties(app: &mut PhotocraftApp, targets: &[LayerId], edit: LayerPropertyE
+             }
+         }
+         LayerPropertyEdit::Lock { kind, on, .. } => {
+-            let key = match kind {
+-                LockKind::Transparency => "transparency",
+-                LockKind::Pixels => "pixels",
+-                LockKind::Position => "position",
+-                LockKind::Artboard => "artboard",
+-                _ => "all",
+-            };
+-            let mut p = p;
+-            p["locks"] = json!({ key: on });
+-            actions.push(("layer.setProps".into(), p));
+-            // Locking an artboard from the panel makes the Artboard tool current, as in the reference application
+-            // (#18158). A lock set by a command or an action step keeps the tool.
+-            let board = app.session.active().is_some_and(|st| targets.iter().any(|id| st.doc.layer(*id).is_some_and(|l| l.artboard().is_some())));
+-            if on && board {
+-                crate::tool_memory::select(app, crate::state::Tool::Artboard);
+-            }
++            lock_layers(app, targets, kind, on, actions);
+         }
+         _ => {}
+     }
+ }
+ 
+ /// A pick in the footer.
++pub(super) fn lock_layers(app: &mut PhotocraftApp, targets: &[LayerId], kind: LockKind, on: bool, actions: &mut Vec<Action>) {
++    let p = targets_param(targets);
++    let key = match kind {
++        LockKind::Transparency => "transparency",
++        LockKind::Pixels => "pixels",
++        LockKind::Position => "position",
++        LockKind::Artboard => "artboard",
++        _ => "all",
++    };
++    let mut p = p;
++    p["locks"] = json!({ key: on });
++    actions.push(("layer.setProps".into(), p));
++    // Locking an artboard from the panel makes the Artboard tool current, as in the reference application
++    // (#18158). A lock set by a command or an action step keeps the tool.
++    let board = app.session.active().is_some_and(|st| targets.iter().any(|id| st.doc.layer(*id).is_some_and(|l| l.artboard().is_some())));
++    if on && board {
++        crate::tool_memory::select(app, crate::state::Tool::Artboard);
++    }
++}
+ fn footer(app: &mut PhotocraftApp, picked: Option<crate::smart_ui::FilterDrag>, action: LayersFooterAction, actions: &mut Vec<Action>) {
+     let Some(st) = app.session.active() else { return };
+     let doc = st.doc.clone();
+@@ -587,35 +591,10 @@ fn footer(app: &mut PhotocraftApp, picked: Option<crate::smart_ui::FilterDrag>,
+     match action {
+         LayersFooterAction::Link => actions.push(("layer.linkLayers".into(), json!({}))),
+         LayersFooterAction::NewLayer { ask, below, .. } => {
+-            let params = if ask {
+-                // Ctrl+Alt still opens the dialog; the engine keeps that unmeasured case's placement (#20886).
+-                let mut p = json!({(photocraft_engine::new_layer::FOOTER_ORIGIN): true});
+-                if below {
+-                    p[photocraft_engine::new_layer::FOOTER_CTRL] = json!(true);
+-                }
+-                p
+-            } else if below {
+-                json!({"position": "below"})
+-            } else {
+-                json!({})
+-            };
+-            actions.push(("layer.new.layer".into(), params));
++            add_layer(app, ask, below, actions);
+         }
+         LayersFooterAction::NewGroup { from_selection, ask, below, .. } => {
+-            let groups = from_selection && active.is_some();
+-            if ask {
+-                // Null params go through the menu path, which opens the dialog. Like Photoshop,
+-                // ⌥-click asks for New Group from Layers also with one non-Background layer
+-                // active, and OK puts that layer in the group (#14717). An artboard can't go into
+-                // a group, so a lone artboard keeps New Group.
+-                let one = active.is_some_and(|l| !doc.is_background(l.id) && l.artboard().is_none());
+-                let cmd = if groups || one { crate::new_group_ui::FROM_LAYERS } else { crate::new_group_ui::NEW_GROUP };
+-                actions.push((cmd.into(), Value::Null));
+-            } else if below {
+-                actions.push(("layer.new.group".into(), json!({"position": "below"})));
+-            } else {
+-                actions.push((if groups { "layer.groupLayers" } else { "layer.new.group" }.into(), json!({})));
+-            }
++            add_group(app, from_selection, ask, below, actions);
+         }
+         LayersFooterAction::Delete { confirm, .. } => {
+             // A selected Smart Filter row is what Delete removes, as in Photoshop (#4751).
+@@ -635,12 +614,7 @@ fn footer(app: &mut PhotocraftApp, picked: Option<crate::smart_ui::FilterDrag>,
+             actions.push((delete.into(), params));
+         }
+         LayersFooterAction::AddMask { invert, .. } => {
+-            let Some(cmd) = crate::layer_menu_ui::mask_button_command(active, doc.selection.is_some(), invert) else { return };
+-            // A path selected in the Paths panel becomes the vector mask, as in Photoshop (#4728).
+-            match crate::vector_ui::selected_document_path(app).filter(|_| cmd.starts_with("layer.vectorMask.")) {
+-                Some(name) => actions.push(("layer.vectorMask.currentPath".into(), json!({"name": name, "hide": invert}))),
+-                None => actions.push((cmd.into(), json!({}))),
+-            }
++            add_mask(app, invert, actions);
+         }
+         LayersFooterAction::Adjustment(id) => actions.push((id, json!({}))),
+         LayersFooterAction::Style(kind) => {
+@@ -883,3 +857,51 @@ mod layers_lock_board_tool_tests;
+ #[cfg(test)]
+ #[path = "../layers_blank_video_ctrl_click_tests.rs"]
+ mod layers_blank_video_ctrl_click_tests;
++
++pub(super) fn add_layer(_app: &mut PhotocraftApp, ask: bool, below: bool, actions: &mut Vec<Action>) {
++    let params = if ask {
++        // Ctrl+Alt still opens the dialog; the engine keeps that unmeasured case's placement (#20886).
++        let mut p = json!({(photocraft_engine::new_layer::FOOTER_ORIGIN): true});
++        if below {
++            p[photocraft_engine::new_layer::FOOTER_CTRL] = json!(true);
++        }
++        p
++    } else if below {
++        json!({"position": "below"})
++    } else {
++        json!({})
++    };
++    actions.push(("layer.new.layer".into(), params));
++}
++
++pub(super) fn add_group(app: &mut PhotocraftApp, from_selection: bool, ask: bool, below: bool, actions: &mut Vec<Action>) {
++    let Some(st) = app.session.active() else { return };
++    let doc = st.doc.clone();
++    let active = st.active_layer.and_then(|id| doc.layer(id));
++    let groups = from_selection && active.is_some();
++    if ask {
++        // Null params go through the menu path, which opens the dialog. Like Photoshop,
++        // ⌥-click asks for New Group from Layers also with one non-Background layer
++        // active, and OK puts that layer in the group (#14717). An artboard can't go into
++        // a group, so a lone artboard keeps New Group.
++        let one = active.is_some_and(|l| !doc.is_background(l.id) && l.artboard().is_none());
++        let cmd = if groups || one { crate::new_group_ui::FROM_LAYERS } else { crate::new_group_ui::NEW_GROUP };
++        actions.push((cmd.into(), Value::Null));
++    } else if below {
++        actions.push(("layer.new.group".into(), json!({"position": "below"})));
++    } else {
++        actions.push((if groups { "layer.groupLayers" } else { "layer.new.group" }.into(), json!({})));
++    }
++}
++
++pub(super) fn add_mask(app: &mut PhotocraftApp, invert: bool, actions: &mut Vec<Action>) {
++    let Some(st) = app.session.active() else { return };
++    let doc = st.doc.clone();
++    let active = st.active_layer.and_then(|id| doc.layer(id));
++    let Some(cmd) = crate::layer_menu_ui::mask_button_command(active, doc.selection.is_some(), invert) else { return };
++    // A path selected in the Paths panel becomes the vector mask, as in Photoshop (#4728).
++    match crate::vector_ui::selected_document_path(app).filter(|_| cmd.starts_with("layer.vectorMask.")) {
++        Some(name) => actions.push(("layer.vectorMask.currentPath".into(), json!({"name": name, "hide": invert}))),
++        None => actions.push((cmd.into(), json!({}))),
++    }
++}
+diff --git a/crates/ui-egui/src/panels/layers_panel_ui.rs b/crates/ui-egui/src/panels/layers_panel_ui.rs
+index adcac69..9d1be01 100644
+--- a/crates/ui-egui/src/panels/layers_panel_ui.rs
++++ b/crates/ui-egui/src/panels/layers_panel_ui.rs
+@@ -98,6 +98,8 @@ pub fn restore_options(app: &mut PhotocraftApp) {
+     let saved = app.session.prefs().dialogs.get(OPTIONS_PREF).map(settings_of);
+     if let Some(settings) = saved {
+         app.ui.layers_settings = settings;
++    } else if cfg!(target_arch = "wasm32") {
++        app.ui.layers_settings.show_filters = false;
+     }
+ }
+ 
 diff --git a/crates/ui-egui/src/panels/options_bar.rs b/crates/ui-egui/src/panels/options_bar.rs
-index 2aa37dd..8952bcf 100644
+index 2aa37dd..b2114ef 100644
 --- a/crates/ui-egui/src/panels/options_bar.rs
 +++ b/crates/ui-egui/src/panels/options_bar.rs
-@@ -23,6 +23,20 @@ use paint::PaintMode;
+@@ -23,6 +23,21 @@ use paint::PaintMode;
  
  pub(crate) mod fill;
  mod navigate;
@@ -848,16 +1413,17 @@ index 2aa37dd..8952bcf 100644
 +
 +#[cfg(target_arch = "wasm32")]
 +pub(super) fn move_settings(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-+    ui.horizontal(|ui| {
-+        ui.label(egui::RichText::new(tl!("Move tool")).size(14.0).strong());
-+        lead(app, ui);
++    let title = super::photo_ui::title(ui, tl!("Move tool"));
++    title.context_menu(|ui| {
++        ui.horizontal(|ui| lead(app, ui));
++        ui.horizontal(|ui| crate::align_bar::show(app, ui));
 +    });
 +    navigate::move_settings(app, ui);
 +}
  mod paint;
  pub(crate) mod selection;
  mod tool_preset_picker;
-@@ -116,12 +130,14 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+@@ -116,12 +131,14 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
      // Systems where Share can't work don't get the button.
      let share_enabled = app.session.active().is_some();
      let mut share_clicked = false;
@@ -878,7 +1444,7 @@ index 2aa37dd..8952bcf 100644
      // The bar's dropdowns take the wheel without a click; its number fields only once clicked into, and then over the
      // bar's body (not its leading or trailing group, which lie outside the scope's area) but not over the canvas
      // (#19747).
-@@ -340,9 +356,11 @@ fn lead(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+@@ -340,9 +357,11 @@ fn lead(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
  /// line, so without the row they would stand at the top of the view, the small arrow above the icon's middle (#17946).
  fn lead_view(props: &mut LeadProps<'_>, ui: &mut egui::Ui) {
      let _ = Row::new().gap(Gap::Item).show(ui, |ui, _| {
@@ -894,32 +1460,87 @@ index 2aa37dd..8952bcf 100644
          let tool = BarTool::new(icons::tool_icon(props.tool), tl!(props.tool.label()).to_owned()).enabled(!props.warping).show(ui);
          // Photoshop: right-click the tool icon for Reset Tool / Reset All Tools.
 diff --git a/crates/ui-egui/src/panels/options_bar/navigate.rs b/crates/ui-egui/src/panels/options_bar/navigate.rs
-index e12018e..cd821e9 100644
+index e12018e..b464ad1 100644
 --- a/crates/ui-egui/src/panels/options_bar/navigate.rs
 +++ b/crates/ui-egui/src/panels/options_bar/navigate.rs
-@@ -31,6 +31,27 @@ fn move_members(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+@@ -31,6 +31,82 @@ fn move_members(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
      crate::align_bar::show(app, ui);
  }
  
 +#[cfg(target_arch = "wasm32")]
 +pub(super) fn move_settings(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-+    use craft::ui::contract::{Gap, Props as _, ShowContainer as _, Sizing};
-+    use craft::ui::layout_components::Row;
-+
-+    let targets = [Entry::new("group".to_owned(), tl!("Group").to_owned()), Entry::new("layer".to_owned(), tl!("Layer").to_owned())];
-+    Row::new().fill_width().gap(Gap::Stack).show(ui, |ui, _| {
-+        let (auto_select, target) = bind_tracked!(app.ui.tool_options => move_auto_select, move_target);
-+        check(ui, tl!("Auto-select"), auto_select);
-+        // Use a number cell as the minimum instead of the full form-field
-+        // length. The row gives the selector the space left by the checkbox.
-+        Select::new(tl!("Auto-select").to_owned(), target, &targets).number_cell().sizing(Sizing::FillWidth).show(ui);
++    use crate::panels::photo_ui as pc;
++    use egui::{Align2, FontId, Rect, pos2, vec2};
++    let t = crate::theme::Tokens::get(ui.ctx());
++    let row = pc::row(ui, 28.);
++    let label = tl!("Auto-select");
++    let start = ui.painter().text(row.left_center(), Align2::LEFT_CENTER, label, FontId::proportional(14.), t.text_dim);
++    let o = &mut app.ui.tool_options;
++    if ui.interact(start, ui.make_persistent_id("auto-select"), egui::Sense::click()).clicked() {
++        o.move_auto_select = !o.move_auto_select;
++    }
++    let choice = if !o.move_auto_select {
++        "Off"
++    } else if o.move_target == "group" {
++        tl!("Group")
++    } else {
++        tl!("Layer")
++    };
++    let select = pc::select(ui, Rect::from_min_max(pos2(start.right() + 8., row.top()), row.max), label, choice);
++    egui::Popup::menu(&select).show(|ui| {
++        for (name, id) in [(tl!("Layer"), "layer"), (tl!("Group"), "group"), ("Off", "")] {
++            if ui.selectable_label(choice == name, name).clicked() {
++                o.move_auto_select = !id.is_empty();
++                if !id.is_empty() {
++                    o.move_target = id.to_owned();
++                }
++                ui.close();
++            }
++        }
 +    });
-+    check(ui, tl!("Show transform controls"), bind_tracked!(app.ui.tool_options => move_show_transform));
-+    // A finite row lets AlignBar move surplus groups into its own More menu
-+    // while the Move gear keeps a separate, reachable slot.
-+    Row::new().fill_width().gap(Gap::Item).show(ui, |ui, _| {
-+        crate::align_bar::show(app, ui);
-+    });
++    let row = pc::row(ui, 20.);
++    let check = ui.interact(row, ui.make_persistent_id("show-transform"), egui::Sense::click());
++    if check.clicked() {
++        o.move_show_transform = !o.move_show_transform;
++    }
++    let label = tl!("Show transform controls");
++    check.widget_info(|| egui::WidgetInfo::selected(egui::accesskit::Role::CheckBox, ui.is_enabled(), o.move_show_transform, label));
++    let box_rect = Rect::from_center_size(row.left_center() + vec2(8., 0.), vec2(16., 16.));
++    if o.move_show_transform {
++        ui.painter().rect_filled(box_rect, 4., egui::Color32::from_gray(if t.dark { 229 } else { 23 }));
++        pc::glyph(ui, "Check", box_rect.center(), 12., if t.dark { egui::Color32::from_gray(23) } else { egui::Color32::WHITE });
++    } else {
++        ui.painter().rect_stroke(box_rect, 4., (1., t.field_border), egui::StrokeKind::Inside);
++    }
++    if check.has_focus() {
++        ui.painter().rect_stroke(box_rect.expand(2.), 5., (1., t.text_dim), egui::StrokeKind::Inside);
++    }
++    pc::text(ui, Rect::from_min_max(row.min + vec2(24., 0.), row.max), label, FontId::proportional(14.), t.text);
++    let row = pc::row(ui, 28.);
++    for (i, (icon, label, id)) in [
++        ("AlignStartVertical", "Align left edges", "layer.align.leftEdges"),
++        ("AlignCenterVertical", "Align horizontal centers", "layer.align.horizontalCenters"),
++        ("AlignEndVertical", "Align right edges", "layer.align.rightEdges"),
++        ("AlignStartHorizontal", "Align top edges", "layer.align.topEdges"),
++        ("AlignCenterHorizontal", "Align vertical centers", "layer.align.verticalCenters"),
++        ("AlignEndHorizontal", "Align bottom edges", "layer.align.bottomEdges"),
++        ("AlignHorizontalDistributeCenter", "Distribute horizontally", "layer.distribute.horizontally"),
++    ]
++    .into_iter()
++    .enumerate()
++    {
++        let hit = Rect::from_min_size(row.min + vec2(i as f32 * 30. - 6., 0.), vec2(28., 28.));
++        let button = pc::button(ui, hit, icon, label, false);
++        if button.clicked()
++            && app.session.is_enabled(id)
++            && let Err(e) = app.run(id, serde_json::json!({}))
++        {
++            app.ui.status = e;
++        }
++        button.context_menu(|ui| {
++            ui.horizontal(|ui| crate::align_bar::show(app, ui));
++        });
++    }
 +}
 +
  /// The navigation choices the bar edits: the preferences and the tools' own options, as the framework's
@@ -984,8 +1605,277 @@ index dd0e14d..b5d903d 100644
      let owned = panel.to_owned();
      // Brush Settings is a transient window (#17659): it shares the Brushes tab group, which is an icon, so a toggle
      // (F5) that finds it in front closes it as it did when it floated, and does not only close the flyout. A locked
+diff --git a/crates/ui-egui/src/panels/photo_ui.rs b/crates/ui-egui/src/panels/photo_ui.rs
+new file mode 100644
+index 0000000..43cd23f
+--- /dev/null
++++ b/crates/ui-egui/src/panels/photo_ui.rs
+@@ -0,0 +1,263 @@
++//! Work System interface controls. Document pixels and fonts never pass through this module.
++use crate::theme::{Tokens, medium};
++use egui::{Align2, Color32, FontId, Rect, Response, Sense, Ui, pos2, vec2};
++// Lucide 24-unit paths, 1.75 stroke, stored as 32px coverage masks. See licenses/Lucide.txt.
++const GLYPHS: &[&str] = &[
++    "Move",
++    "SquareDashed",
++    "Lasso",
++    "SquareDashedMousePointer",
++    "Crop",
++    "Pipette",
++    "Bandage",
++    "Brush",
++    "Stamp",
++    "Eraser",
++    "PaintBucket",
++    "Droplet",
++    "Contrast",
++    "PenTool",
++    "Type",
++    "MousePointer2",
++    "Shapes",
++    "Hand",
++    "ZoomIn",
++    "Check",
++    "ChevronDown",
++    "Link2",
++    "Unlink",
++    "Eye",
++    "EyeOff",
++    "Grid2x2",
++    "Pin",
++    "Lock",
++    "FileImage",
++    "Replace",
++    "PanelRight",
++    "AlignStartVertical",
++    "AlignCenterVertical",
++    "AlignEndVertical",
++    "AlignStartHorizontal",
++    "AlignCenterHorizontal",
++    "AlignEndHorizontal",
++    "AlignHorizontalDistributeCenter",
++    "Spline",
++    "Sparkles",
++    "RectangleCircle",
++    "FolderPlus",
++    "SquarePlus",
++    "Trash2",
++    "Scissors",
++    "Scale3d",
++    "Scan",
++    "Ellipsis",
++    "Pencil",
++    "Route",
++    "Slice",
++    "Frame",
++    "Ruler",
++    "MessageSquare",
++    "Hash",
++    "Wand",
++    "Paintbrush",
++    "Blend",
++    "Plus",
++    "Minus",
++    "Triangle",
++    "Circle",
++    "RectangleHorizontal",
++    "Star",
++    "PenLine",
++    "Pen",
++    "Box",
++    "Palette",
++    "RotateCw",
++    "MousePointer",
++    "Folder",
++    "FolderOpen",
++    "Image",
++    "Sun",
++    "SunMoon",
++    "MoveDiagonal",
++    "History",
++    "PaintRoller",
++    "SquareMousePointer",
++    "SplitSquareVertical",
++    "CircleDashed",
++    "MousePointerClick",
++    "Pentagon",
++    "PaintbrushVertical",
++    "Tangent",
++];
++
++// Keep the texture handles on this canvas. A glyph is uploaded only on first use.
++pub fn glyph(ui: &Ui, name: &str, center: egui::Pos2, size: f32, ink: Color32) {
++    const DATA: &[u8] = include_bytes!(concat!(env!("WS_PHOTO_FONT_DIR"), "lucide.alpha"));
++    let Some(index) = GLYPHS.iter().position(|&key| key == name) else { return };
++    let id = egui::Id::unique(("photo-glyph", index));
++    let tex = ui.ctx().data(|d| d.get_temp::<egui::TextureHandle>(id)).unwrap_or_else(|| {
++        let pixels = DATA[index * 1024..(index + 1) * 1024].iter().map(|&alpha| Color32::from_white_alpha(alpha)).collect();
++        let tex = ui.ctx().load_texture(format!("photo-{name}"), egui::ColorImage::new([32, 32], pixels), egui::TextureOptions::LINEAR);
++        ui.ctx().data_mut(|d| d.insert_temp(id, tex.clone()));
++        tex
++    });
++    ui.painter().image(tex.id(), Rect::from_center_size(center, vec2(size, size)), Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)), ink);
++}
++pub fn row(ui: &mut Ui, h: f32) -> Rect {
++    let width = ui.available_width().min(ui.clip_rect().width()).max(0.);
++    ui.allocate_exact_size(vec2(width, h), Sense::hover()).0
++}
++pub fn text(ui: &Ui, rect: Rect, s: &str, font: FontId, ink: Color32) {
++    if !rect.is_positive() {
++        return;
++    }
++    let mut job = egui::text::LayoutJob::simple_singleline(s.to_owned(), font, ink);
++    job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width());
++    let galley = ui.painter().layout_job(job);
++    ui.painter().galley(rect.left_center() - vec2(0., galley.size().y * 0.5), galley, ink);
++}
++pub fn title(ui: &mut Ui, s: &str) -> Response {
++    let r = row(ui, 20.);
++    text(ui, r, s, medium(14.), Tokens::get(ui.ctx()).text);
++    ui.interact(r, ui.make_persistent_id(("photo-title", s)), Sense::click())
++}
++pub fn control(ui: &Ui, r: Rect, key: &str, label: &str, selected: bool) -> Response {
++    let t = Tokens::get(ui.ctx());
++    let resp = ui.interact(r, ui.make_persistent_id(("photo-control", key)), Sense::click());
++    resp.widget_info(|| egui::WidgetInfo::selected(egui::accesskit::Role::Button, ui.is_enabled(), selected, label));
++    if selected || resp.hovered() {
++        ui.painter().rect_filled(r, 8., t.hover);
++    }
++    if resp.has_focus() {
++        ui.painter().rect_stroke(r, 8., (1., t.text_dim), egui::StrokeKind::Inside);
++    }
++    resp
++}
++pub fn button(ui: &Ui, r: Rect, name: &str, label: &str, selected: bool) -> Response {
++    let resp = control(ui, r, name, label, selected);
++    glyph(ui, name, r.center(), 16., Tokens::get(ui.ctx()).text_dim);
++    resp.on_hover_text(label)
++}
++pub fn input(ui: &Ui, r: Rect, focus: bool) {
++    let t = Tokens::get(ui.ctx());
++    ui.painter().rect_filled(r, 8., t.field);
++    ui.painter().rect_stroke(r, 8., (1., if focus { t.text_dim } else { t.field_border }), egui::StrokeKind::Inside);
++}
++pub fn select(ui: &Ui, r: Rect, label: &str, value: &str) -> Response {
++    let t = Tokens::get(ui.ctx());
++    let resp = ui.interact(r, ui.make_persistent_id(("photo-select", label)), Sense::click());
++    resp.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::ComboBox, ui.is_enabled(), label));
++    input(ui, r, resp.has_focus());
++    if resp.hovered() {
++        ui.painter().rect_filled(r.shrink(1.), 7., t.hover);
++    }
++    text(ui, Rect::from_min_max(r.min + vec2(9., 0.), r.max - vec2(25., 0.)), value, FontId::proportional(14.), t.text);
++    glyph(ui, "ChevronDown", r.right_center() - vec2(15., 0.), 16., t.text_dim);
++    resp
++}
++#[derive(Clone)]
++struct Draft {
++    initial: f64,
++    value: String,
++}
++// The source precision is independent of the display precision. A click, focus loss,
++// Escape or the unit suffix alone must never issue a transform or a layer edit.
++pub fn number(ui: &mut Ui, r: Rect, key: egui::Id, label: &str, value: f64, unit: &str) -> Option<f64> {
++    let t = Tokens::get(ui.ctx());
++    let fmt = |x: f64| format!("{x:.2}").trim_end_matches('0').trim_end_matches('.').to_owned();
++    let id = key.with(label);
++    let mut draft = ui.ctx().data(|d| d.get_temp::<Draft>(id));
++    input(ui, r, draft.is_some());
++    let font = FontId::proportional(14.);
++    let prefix = ui.painter().text(r.left_center() + vec2(9., 0.), Align2::LEFT_CENTER, label, font.clone(), t.text_dim);
++    let inner = Rect::from_min_max(pos2(prefix.right() + 6., r.top() + 2.), r.max - vec2(4., 2.));
++    if !inner.is_positive() {
++        return None;
++    }
++    if let Some(mut state) = draft.take() {
++        let resp = ui.place(
++            inner,
++            egui::TextEdit::singleline(&mut state.value)
++                .id(id)
++                .font(font)
++                .margin(egui::Margin::ZERO)
++                .frame(egui::Frame::NONE)
++                .desired_width(inner.width())
++                .text_color(t.text)
++                .align(Align2::LEFT_CENTER),
++        );
++        let cancel = ui.input(|i| i.key_pressed(egui::Key::Escape));
++        if resp.lost_focus() || cancel || value != state.initial {
++            ui.ctx().data_mut(|d| d.remove::<Draft>(id));
++            if !cancel && value == state.initial && state.value.trim() != fmt(value) {
++                let n = state.value.trim().trim_end_matches(unit).trim().parse::<f64>().ok()?;
++                return (n.is_finite() && n != value).then_some(n);
++            }
++        } else {
++            ui.ctx().data_mut(|d| d.insert_temp(id, state));
++        }
++        return None;
++    }
++    let response = ui.interact(r, id.with("start"), Sense::click_and_drag());
++    let display = fmt(value);
++    let shown = if response.dragged() { fmt(value + f64::from(response.total_drag_delta().unwrap_or_default().x)) } else { display.clone() };
++    let suffix = if unit == "%" || unit.is_empty() { unit.to_owned() } else { format!(" {unit}") };
++    let string = shown + &suffix;
++    let mut value_box = inner;
++    if unit == "%" {
++        let width = ui.painter().layout_no_wrap(string.clone(), font.clone(), t.text).size().x;
++        value_box.min.x = value_box.left().max(r.right() - 9. - width);
++    }
++    text(ui, value_box, &string, font, t.text);
++    response.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::SpinButton, ui.is_enabled(), format!("{label} {string}")));
++    if response.clicked() {
++        ui.ctx().data_mut(|d| d.insert_temp(id, Draft { initial: value, value: display }));
++        ui.ctx().memory_mut(|m| m.request_focus(id));
++    }
++    if response.drag_stopped() {
++        let delta = f64::from(response.total_drag_delta().unwrap_or_default().x.round());
++        return (delta != 0.).then_some(value + delta);
++    }
++    response.on_hover_cursor(egui::CursorIcon::ResizeHorizontal).on_hover_text(string);
++    None
++}
++pub fn compact(ui: &Ui) -> bool {
++    ui.ctx().content_rect().height() <= 784.
++}
++pub fn divider(ui: &mut Ui) {
++    let gap = if compact(ui) { 4. } else { 8. };
++    let line = row(ui, 9.);
++    ui.painter().hline(line.expand(16.).x_range(), line.center().y, (1., Tokens::get(ui.ctx()).separator));
++    ui.spacing_mut().item_spacing.y = gap;
++}
++
++// The suite tree owns rename, multiselect, reveal, mask targets, keyboard focus,
++// nested effects and drag/drop. Change its row paint only, never a document texture.
++pub fn paint_start(ui: &Ui) -> usize {
++    ui.ctx().graphics(|g| g.get(ui.layer_id()).map_or(0, |p| p.next_idx().0))
++}
++pub fn style_rows(ui: &Ui, start: usize, area: Rect) {
++    let t = Tokens::get(ui.ctx());
++    let layer = ui.layer_id();
++    ui.ctx().graphics_mut(|g| {
++        let Some(list) = g.get_mut(layer) else { return };
++        for i in start..list.next_idx().0 {
++            list.mutate_shape(egui::layers::ShapeIdx(i), |entry| {
++                if let egui::Shape::Rect(s) = &mut entry.shape {
++                    let rect = s.rect;
++                    if !area.contains(rect.center()) {
++                        return;
++                    }
++                    if rect.width() >= area.width() - 10. && (33.0..=37.).contains(&rect.height()) && s.fill != Color32::TRANSPARENT {
++                        s.corner_radius = 8.into();
++                        s.fill = t.hover;
++                    }
++                    if (20.0..=36.).contains(&rect.height()) && (20.0..=50.).contains(&rect.width()) && s.stroke.width > 0. {
++                        s.corner_radius = 4.into();
++                        s.stroke.color = t.separator;
++                    }
++                }
++            });
++        }
++    });
++}
 diff --git a/crates/ui-egui/src/panels/properties.rs b/crates/ui-egui/src/panels/properties.rs
-index d631e62..dc3dd24 100644
+index d631e62..9cba4e7 100644
 --- a/crates/ui-egui/src/panels/properties.rs
 +++ b/crates/ui-egui/src/panels/properties.rs
 @@ -91,7 +91,7 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
@@ -1006,7 +1896,7 @@ index d631e62..dc3dd24 100644
          if selected > 1 && matches!(shown, Body::Document | Body::Layer) {
              crate::layer_props_ui::combine_shapes(app, ui);
          }
-@@ -119,7 +119,41 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
+@@ -119,7 +119,47 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
              Body::Document => document_body(app, ui, selected),
              Body::Layer => layer_body(app, ui, layer, components),
          }
@@ -1021,28 +1911,34 @@ index d631e62..dc3dd24 100644
 +        egui::ScrollArea::vertical().id_salt(("photo-properties", target)).auto_shrink([false, false]).show(ui, |ui| {
 +            // Freeze the offered width before any field or toolbar measures itself.
 +            // A long title or a popup trigger must not widen the next section.
-+            let width = ui.available_width().min(ui.clip_rect().width());
-+            ui.spacing_mut().item_spacing.y = 8.0;
-+            if super::options_bar::move_settings_visible(app) {
++            let width = (ui.available_width().min(ui.clip_rect().width()) - 32.).max(1.);
++            let mut rect = ui.available_rect_before_wrap();
++            rect.min.x += 16.;
++            rect.max.x = rect.left() + width;
++            ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
++                ui.spacing_mut().item_spacing.y = if super::photo_ui::compact(ui) { 4. } else { 8. };
++                if super::options_bar::move_settings_visible(app) {
++                    ui.scope(|ui| {
++                        ui.set_width(width);
++                        super::options_bar::move_settings(app, ui);
++                    });
++                    super::photo_ui::divider(ui);
++                }
 +                ui.scope(|ui| {
 +                    ui.set_width(width);
-+                    super::options_bar::move_settings(app, ui);
++                    if let Some(layer) = layer.filter(|_| shown != Body::Document) {
++                        let kind = if matches!(layer.content, LayerContent::Smart(_)) { tl!("Smart Object").to_string() } else { kind_label(layer) };
++                        super::work_system::info_row(ui, &layer.name, &kind, true);
++                        super::work_system::smart_source(app, ui);
++                    } else {
++                        super::photo_ui::title(ui, tl!("Document"));
++                    }
 +                });
-+                ui.separator();
-+            }
-+            ui.scope(|ui| {
-+                ui.set_width(width);
-+                if let Some(layer) = layer.filter(|_| shown != Body::Document) {
-+                    let kind = if matches!(layer.content, LayerContent::Smart(_)) { tl!("Smart Object").to_string() } else { kind_label(layer) };
-+                    super::work_system::info_row(ui, &layer.name, &kind, true);
-+                    super::work_system::smart_source(app, ui);
-+                } else {
-+                    ui.strong(tl!("Document"));
-+                }
-+            });
-+            ui.scope(|ui| {
-+                ui.set_width(width);
-+                content(app, ui);
++                super::photo_ui::divider(ui);
++                ui.scope(|ui| {
++                    ui.set_width(width);
++                    content(app, ui);
++                });
 +            });
 +        });
 +    }
@@ -1050,7 +1946,7 @@ index d631e62..dc3dd24 100644
  }
  
 diff --git a/crates/ui-egui/src/panels/toolbar.rs b/crates/ui-egui/src/panels/toolbar.rs
-index d3d4fcb..ab1fb26 100644
+index d3d4fcb..e5d5cde 100644
 --- a/crates/ui-egui/src/panels/toolbar.rs
 +++ b/crates/ui-egui/src/panels/toolbar.rs
 @@ -94,7 +94,24 @@ pub(crate) fn tool_layout(custom: &ToolbarCustomization) -> (Vec<Vec<Tool>>, Vec
@@ -1100,22 +1996,191 @@ index d3d4fcb..ab1fb26 100644
      let modes = |ui: &mut egui::Ui, app: &mut PhotocraftApp| {
          if show_quick_mask {
              quick_mask_button(app, ui);
+@@ -614,3 +636,168 @@ mod toolbar_swatch_grey_channel_tests;
+ #[cfg(test)]
+ #[path = "../screen_mode_button_shift_click_tests.rs"]
+ mod screen_mode_button_shift_click_tests;
++
++#[cfg(target_arch = "wasm32")]
++fn rail_glyph(tool: Tool) -> &'static str {
++    use Tool::*;
++    match tool {
++        Move => "Move",
++        Artboard => "Frame",
++        RectMarquee | SingleRowMarquee | SingleColumnMarquee => "SquareDashed",
++        EllipseMarquee => "CircleDashed",
++        Lasso | PolygonLasso | MagneticLasso => "Lasso",
++        ObjectSelection | QuickSelection => "SquareDashedMousePointer",
++        MagicWand => "Wand",
++        Crop | PerspectiveCrop => "Crop",
++        Slice | SliceSelect => "Slice",
++        Frame => "Frame",
++        Eyedropper | ColorSampler => "Pipette",
++        Ruler => "Ruler",
++        Note => "MessageSquare",
++        Count => "Hash",
++        SpotHealing | Healing | Patch => "Bandage",
++        Remove => "Eraser",
++        ContentAwareMove => "Move",
++        RedEye => "Eye",
++        Brush | SelectionBrush | AdjustmentBrush => "Brush",
++        Pencil => "Pencil",
++        ColorReplacement => "Palette",
++        MixerBrush => "Paintbrush",
++        CloneStamp | PatternStamp => "Stamp",
++        HistoryBrush | ArtHistoryBrush => "History",
++        Eraser | BackgroundEraser | MagicEraser => "Eraser",
++        PaintBucket => "PaintBucket",
++        Gradient => "Blend",
++        Blur | Smudge => "Droplet",
++        Sharpen => "Triangle",
++        Dodge | Burn | Sponge => "Contrast",
++        Pen | FreeformPen | CurvaturePen => "PenTool",
++        AddAnchorPoint => "Plus",
++        DeleteAnchorPoint => "Minus",
++        ConvertPoint => "Tangent",
++        Type | VerticalType | VerticalTypeMask | HorizontalTypeMask => "Type",
++        PathSelection | DirectSelection => "MousePointer2",
++        Rectangle | CustomShape => "Shapes",
++        EllipseShape => "Circle",
++        Triangle => "Triangle",
++        Polygon => "Pentagon",
++        Star => "Star",
++        Line => "MoveDiagonal",
++        Hand => "Hand",
++        RotateView => "RotateCw",
++        Zoom => "ZoomIn",
++        _ => "Ellipsis",
++    }
++}
++
++#[cfg(target_arch = "wasm32")]
++pub(super) fn work_system_rail(app: &mut PhotocraftApp, ui: &mut egui::Ui, slot: egui::Rect) {
++    use super::photo_ui as pc;
++    use egui::{Color32, Rect, pos2, vec2};
++    let t = crate::theme::Tokens::get(ui.ctx());
++    let (more, colors, ..) = shown(app);
++    let (mut slots, extras) = tool_layout(&app.session.prefs().toolbar);
++    if more {
++        slots.push(extras.into_iter().flatten().collect());
++    }
++    let gap = if slot.height() <= 660. { 0. } else { 2. };
++    let cx = slot.center().x - 0.5;
++    let start = ui.cursor().top();
++    let mut y = start + 8.;
++    let mut previous = None;
++    for (index, group) in slots.iter().enumerate() {
++        let Some(first) = group.first().copied() else { continue };
++        let section = home_slot(first).map_or(4, |p| p.0.max(1));
++        if previous.is_some_and(|prev| prev != section) {
++            ui.painter().hline(cx - 8.0..=cx + 8., y + 5.5, (1., t.separator));
++            y += 11. + gap;
++        }
++        previous = Some(section);
++        let active = group.contains(&app.ui.tool);
++        let tool = if active { app.ui.tool } else { app.ui.group_tools.iter().copied().find(|v| group.contains(v)).unwrap_or(first) };
++        let hit = Rect::from_center_size(pos2(cx, y + 14.), vec2(28., 28.));
++        let key = format!("tool-{index}");
++        let label = tl!(tool.label());
++        let resp = pc::control(ui, hit, &key, label, active);
++        pc::glyph(ui, rail_glyph(tool), hit.center(), 16., if active { t.text } else { t.text_dim });
++        let hold = resp.id.with("hold");
++        let popup = resp.id.with("flyout");
++        let now = ui.input(|i| i.time);
++        let mut held = false;
++        if resp.is_pointer_button_down_on() {
++            let began = ui.ctx().data_mut(|d| *d.get_temp_mut_or(hold, now));
++            if now - began > 0.35 {
++                if began >= 0. {
++                    egui::Popup::open_id(ui.ctx(), popup);
++                    ui.ctx().data_mut(|d| d.insert_temp(hold, -1.0f64));
++                }
++            } else {
++                ui.ctx().request_repaint_after(std::time::Duration::from_millis(355));
++            }
++        } else {
++            held = ui.ctx().data(|d| d.get_temp::<f64>(hold)) == Some(-1.);
++            ui.ctx().data_mut(|d| d.remove::<f64>(hold));
++        }
++        let mut chosen = None;
++        if resp.secondary_clicked() || resp.long_touched() {
++            egui::Popup::open_id(ui.ctx(), popup);
++        }
++        egui::Popup::from_response(&resp).id(popup).open_memory(None).show(|ui| {
++            for &item in group {
++                if ui.selectable_label(item == app.ui.tool, tl!(item.label())).clicked() {
++                    chosen = Some(item);
++                    ui.close();
++                }
++            }
++            if ui.button(tl!("Edit Toolbar…")).clicked() {
++                crate::prefs_ui::open_customize_toolbar(app);
++                ui.close();
++            }
++        });
++        let cycle = ui.input(|i| i.modifiers.alt);
++        if resp.clicked() && !held {
++            chosen = Some(if cycle { group[(group.iter().position(|x| *x == tool).unwrap_or(0) + 1) % group.len()] } else { tool });
++        }
++        if let Some(item) = chosen {
++            crate::tool_memory::select(app, item);
++            app.ui.remember_group_tool(item);
++        }
++        if resp.double_clicked() && !cycle {
++            let cmd = match tool {
++                Tool::Hand => Some("view.fitOnScreen"),
++                Tool::Zoom => Some("view.actualPixels"),
++                Tool::RotateView => Some("view.resetView"),
++                _ => None,
++            };
++            if let Some(cmd) = cmd {
++                let _ = crate::menus::invoke(app, ui.ctx(), cmd, json!({}));
++            }
++        }
++        resp.on_hover_text(label);
++        y += 28. + gap;
++    }
++    if colors {
++        y = y.max(start + slot.height() - 36.);
++        let hit = Rect::from_center_size(pos2(cx, y + 14.), vec2(28., 28.));
++        let [fg, bg] = chip_colors(app);
++        let mut wells = [Rect::NOTHING; 2];
++        for (n, value) in [(1, bg), (0, fg)] {
++            let r = Rect::from_min_size(hit.min + vec2(3., 3.) + vec2(6., 6.) * (n as f32), vec2(16., 16.));
++            let [r8, g8, b8, a8] = value.map(|c| (c.clamp(0., 1.) * 255.).round() as u8);
++            ui.painter().rect_filled(r.expand(1.), 5., t.field_border);
++            ui.painter().rect_filled(r, 4., Color32::from_rgba_unmultiplied(r8, g8, b8, a8));
++            wells[n] = r;
++        }
++        let resp = ui.interact(hit, ui.make_persistent_id("photo-colors"), egui::Sense::click());
++        if resp.clicked() {
++            let back = resp.interact_pointer_pos().is_some_and(|p| !wells[0].contains(p) && wells[1].contains(p));
++            crate::color_picker_ui::open(app, if back { "background" } else { "foreground" });
++        }
++        resp.context_menu(|ui| {
++            color_chips(app, ui);
++        });
++        resp.on_hover_text("Foreground and background colors");
++        y += 28.;
++    }
++    ui.allocate_space(vec2(slot.width() - 1., y - start + 8.));
++}
 diff --git a/crates/ui-egui/src/panels/work_system.rs b/crates/ui-egui/src/panels/work_system.rs
 new file mode 100644
-index 0000000..010dc68
+index 0000000..7411059
 --- /dev/null
 +++ b/crates/ui-egui/src/panels/work_system.rs
-@@ -0,0 +1,574 @@
+@@ -0,0 +1,611 @@
 +//! One Work System guest owns one canvas. Keep document commands inside this instance:
 +//! only the header's fixed command ids cross the wasm boundary, never command parameters.
-+use super::{PhotocraftApp, registry, toolbar};
++use super::{PhotocraftApp, photo_ui as pc, registry, toolbar};
 +use crate::{menus, theme::Tokens};
 +use craft::behavior::IconId;
 +use craft::keymap::CommandRef;
 +use craft::ui::buttons::IconButton;
 +use craft::ui::contract::{PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
 +use craft::ui::menu::{Menu, PanelMenu};
-+use egui::{Align, Button, Context, Id, Layout, Rect, RichText, Ui, UiBuilder, pos2, vec2};
++use egui::{Align, Button, Context, Id, Layout, Rect, Ui, UiBuilder, pos2, vec2};
 +use std::cell::RefCell;
 +
 +const UPPER: [&str; 3] = ["properties", "adjustments", "history"];
@@ -1277,43 +2342,35 @@ index 0000000..010dc68
 +    if let Some((_, path, updated)) = source {
 +        info_row(ui, &path, if updated { tl!("Updated") } else { "" }, false);
 +    }
-+    if ui.add(Button::new(tl!("Replace embedded copy…")).frame_when_inactive(false).min_size(vec2(0.0, 28.0))).clicked() {
++    let row = pc::row(ui, 28.).translate(vec2(-8., 0.));
++    let t = Tokens::get(ui.ctx());
++    let label = tl!("Replace embedded copy…");
++    let hit = pc::control(ui, row, "replace-copy", label, false);
++    pc::glyph(ui, "Replace", row.left_center() + vec2(16., 0.), 16., t.text);
++    pc::text(ui, Rect::from_min_max(row.min + vec2(30., 0.), row.max), label, crate::theme::medium(14.), t.text);
++    if hit.clicked() {
 +        GUEST.with_borrow_mut(|guest| guest.replace = Some(id));
 +    }
 +}
 +
-+/// Keep the name anchored to the leading edge and reserve the kind/status
-+/// before truncating a long layer name or project path.
 +pub(super) fn info_row(ui: &mut Ui, name: &str, detail: &str, heading: bool) {
-+    let width = ui.available_width().min(ui.clip_rect().width());
-+    let font = egui::FontId::proportional(12.0);
-+    let muted = Tokens::get(ui.ctx()).text_dim;
-+    let end = ui.painter().layout_no_wrap(detail.to_owned(), font, muted);
-+    let reserved = if detail.is_empty() { 0.0 } else { end.size().x.ceil() + 12.0 };
-+    let stacked = width - reserved < 64.0 && !detail.is_empty();
-+    let (row, _) = ui.allocate_exact_size(vec2(width, if stacked { 42.0 } else { 22.0 }), egui::Sense::hover());
-+    let mut start = row;
-+    start.max.y = row.top() + 22.0;
-+    if !stacked {
-+        start.max.x -= reserved;
++    let t = Tokens::get(ui.ctx());
++    let mut rect = pc::row(ui, 20.);
++    if !heading {
++        pc::glyph(ui, "FileImage", rect.left_center() + vec2(8., 0.), 16., t.text_dim);
++        rect.min.x += 22.;
 +    }
-+    let text = if heading { RichText::new(name).size(14.0).strong() } else { RichText::new(name).size(13.0).color(muted) };
-+    let mut title = region(ui, if heading { "layer-name" } else { "source-path" }, start);
-+    title.horizontal_centered(|ui| {
-+        ui.add(egui::Label::new(text).truncate()).on_hover_text(name);
-+    });
-+    if !detail.is_empty() {
-+        let mut tail = row;
-+        if stacked {
-+            tail.min.y = start.bottom();
-+        } else {
-+            tail.min.x = start.right() + 8.0;
-+        }
-+        let mut meta = region(ui, if heading { "layer-kind" } else { "source-state" }, tail);
-+        meta.with_layout(Layout::right_to_left(Align::Center), |ui| {
-+            ui.add(egui::Label::new(RichText::new(detail).size(12.0).color(muted)).truncate()).on_hover_text(detail);
-+        });
++    let meta = egui::FontId::proportional(12.);
++    let width = ui.painter().layout_no_wrap(detail.to_string(), meta.clone(), t.text_dim).size().x.ceil().min(rect.width() * 0.6);
++    if width > 0. {
++        let mut end = rect;
++        end.min.x = end.right() - width;
++        pc::text(ui, end, detail, meta, t.text_dim);
++        rect.max.x = end.left() - 8.;
 +    }
++    let (font, ink) = if heading { (crate::theme::medium(14.), t.text) } else { (egui::FontId::proportional(14.), t.text_dim) };
++    pc::text(ui, rect, name, font, ink);
++    ui.interact(rect, ui.make_persistent_id(("layer-detail", heading)), egui::Sense::hover()).on_hover_text(name);
 +}
 +
 +pub(super) fn front(id: &str) -> bool {
@@ -1325,7 +2382,7 @@ index 0000000..010dc68
 +    })
 +}
 +
-+pub(super) fn toggle(panel: &'static str, show: Option<bool>) -> bool {
++pub(crate) fn toggle(panel: &'static str, show: Option<bool>) -> bool {
 +    let show = show.unwrap_or(!front(panel));
 +    GUEST.with_borrow_mut(|g| {
 +        if panel == "toolbar" {
@@ -1461,59 +2518,60 @@ index 0000000..010dc68
 +    header.max.y = (header.top() + 44.0).min(body.bottom());
 +    body.min.y = header.bottom();
 +    ui.painter().hline(header.x_range(), header.bottom() - 0.5, (1.0, t.separator));
-+    let compact = header.width() < 300.0;
-+    let inset = if compact { 12.0 } else { 16.0 };
-+    let half_gap = if compact { 7.0 } else { 8.0 };
-+    // Keep a fixed menu slot even on tabs with no menu. Frameless buttons
-+    // ignore egui's normal padding, so include both half-gaps in the hit box.
-+    let mut menu = header;
-+    menu.max.x -= inset - 4.0;
-+    menu.min.x = menu.right() - 28.0;
-+    let mut band = header;
-+    band.min.x += inset - half_gap;
-+    band.max.x = (menu.left() - 2.0).max(band.left() + 1.0);
-+    let mut strip = region(ui, "tabs", band);
-+    strip.spacing_mut().item_spacing.x = 0.0;
-+    let font = egui::FontId::proportional(13.0);
++    let compact = header.width() < 270.;
++    let padding = if compact { 6. } else { 8. };
++    let mut strip = region(ui, "tabs", header.shrink2(vec2(8., 0.)));
++    strip.spacing_mut().item_spacing.x = 2.;
 +    egui::ScrollArea::horizontal().id_salt("labels").auto_shrink([false, false]).show(&mut strip, |ui| {
 +        ui.horizontal_centered(|ui| {
-+            let mut labels = Vec::with_capacity(ids.len());
 +            for (index, id) in ids.iter().enumerate() {
 +                let Some(panel) = registry::entry(id) else { continue };
 +                let label = (panel.label)();
++                let font = crate::theme::medium(14.);
 +                let width = ui.painter().layout_no_wrap(label.clone(), font.clone(), t.text).size().x.ceil();
-+                let (hit, response) = ui.allocate_exact_size(vec2(width + 2.0 * half_gap, 40.0), egui::Sense::click());
-+                if response.clicked() {
++                let (r, resp) = ui.allocate_exact_size(vec2(width + 2. * padding, 28.), egui::Sense::click());
++                if resp.clicked() {
 +                    selected = index;
 +                }
-+                if response.gained_focus() {
-+                    response.scroll_to_me(None);
++                if resp.gained_focus() {
++                    resp.scroll_to_me(None);
 +                }
-+                labels.push((index, label, hit, response));
-+            }
-+            // Resolve the click before painting so only one tab is underlined
-+            // even on the frame that switches to a later tab.
-+            for (index, label, hit, response) in labels {
 +                let active = index == selected;
-+                response.widget_info(|| egui::WidgetInfo::selected(egui::accesskit::Role::Tab, ui.is_enabled(), active, &label));
-+                let ink = if active || response.hovered() || response.has_focus() { t.text } else { t.text_dim };
-+                ui.painter().text(hit.center(), egui::Align2::CENTER_CENTER, &label, font.clone(), ink);
-+                if active {
-+                    ui.painter().hline(hit.shrink2(vec2(half_gap, 0.0)).x_range(), header.bottom() - 1.0, (2.0, t.text));
++                resp.widget_info(|| egui::WidgetInfo::selected(egui::accesskit::Role::Tab, ui.is_enabled(), active, &label));
++                if active || resp.hovered() {
++                    ui.painter().rect_filled(r, 8., t.hover);
 +                }
-+                if response.has_focus() {
-+                    ui.painter().rect_stroke(hit.shrink(2.0), 4.0, (1.0, t.text), egui::StrokeKind::Inside);
++                if resp.has_focus() {
++                    ui.painter().rect_stroke(r, 8., (1., t.text_dim), egui::StrokeKind::Inside);
 +                }
++                ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, &label, font, if active { t.text } else { t.text_dim });
++                resp.context_menu(|ui| {
++                    if *id == "layers" {
++                        super::layers::extra_controls(app, ui);
++                    }
++                    let rows = (panel.rows)(app);
++                    if !rows.is_empty() {
++                        PanelMenu::new(rows, Vec::new()).show(ui);
++                    }
++                });
 +            }
 +        });
 +    });
-+    let mut actions = region(ui, "panel-actions", menu);
-+    actions.with_layout(Layout::right_to_left(Align::Center), |ui| panel_menu(app, ui, ids[selected]));
 +    if body.is_positive() {
 +        let id = ids[selected];
-+        let inner = body.shrink2(vec2(inset, 12.0));
++        let mut inner = body;
++        if id != "layers" {
++            if id == "properties" {
++                inner.min.y += if pc::compact(ui) { 8. } else { 12. };
++            } else {
++                inner = inner.shrink2(vec2(16., 12.));
++            }
++        }
 +        if inner.is_positive() {
 +            let mut panel = region(ui, id, inner);
++            if id == "properties" {
++                panel.set_max_width(inner.width());
++            }
 +            super::panel_docking::body(app, &mut panel, id);
 +        }
 +    }
@@ -1525,8 +2583,21 @@ index 0000000..010dc68
 +    let rect = ui.max_rect();
 +    ui.painter().rect_filled(rect, 0.0, t.card);
 +    ui.painter().vline(rect.left(), rect.y_range(), (1.0, t.separator));
-+    let split = rect.top() + (rect.height() - 361.0).clamp(rect.height() * 0.4, (rect.height() * 0.56).max(1.0)).min(454.0);
 +    let (upper, lower) = GUEST.with_borrow(|g| (g.upper, g.lower));
++    let mut rect = rect;
++    rect.min.x += 1.;
++    let short = pc::compact(ui);
++    let mut desired = if short { 366. } else { 414. };
++    if upper == 0 && super::options_bar::move_settings_visible(app) {
++        let source = active_smart(app).and_then(|id| GUEST.with_borrow(|g| g.editable.then(|| g.sources.iter().any(|row| row.0 == id))));
++        if source != Some(true) {
++            desired -= if short { 24. } else { 28. };
++        }
++        if source.is_none() {
++            desired -= if short { 32. } else { 36. };
++        }
++    }
++    let split = rect.top() + f32::min(desired, rect.height() - (rect.height() * 0.65).min(361.));
 +    let upper = tabs(app, &mut region(ui, "upper", Rect::from_min_max(rect.min, pos2(rect.right(), split))), &UPPER, upper);
 +    ui.painter().hline(rect.x_range(), split, (1.0, t.separator));
 +    let lower = tabs(app, &mut region(ui, "lower", Rect::from_min_max(pos2(rect.left(), split + 1.0), rect.max)), &LOWER, lower);
@@ -1598,8 +2669,11 @@ index 0000000..010dc68
 +    ui.painter().hline(rect.x_range(), rect.top(), (1.0, t.separator));
 +    let mut row = region(ui, "document-status", rect.shrink2(vec2(8.0, 0.0)));
 +    row.with_layout(Layout::right_to_left(Align::Center), |ui| {
-+        if narrow && IconButton::new(IconId::new("panel_right")).label(tl!("Show inspector")).tooltip(tl!("Show inspector")).show(ui).clicked() {
-+            GUEST.with_borrow_mut(|g| g.drawer = !g.drawer);
++        if narrow {
++            let (r, _) = ui.allocate_exact_size(vec2(24., 24.), egui::Sense::hover());
++            if pc::button(ui, r, "PanelRight", tl!("Show inspector"), false).clicked() {
++                GUEST.with_borrow_mut(|g| g.drawer = !g.drawer);
++            }
 +        }
 +        if app.session.is_enabled("layer.smartObjects.saveContents") {
 +            let text = if app.session.active().is_some_and(|st| st.is_dirty()) { tl!("Apply and return") } else { tl!("Return to image") };
@@ -1611,18 +2685,49 @@ index 0000000..010dc68
 +            ui.weak(tl!("Smart Object"));
 +            return;
 +        }
-+        ui.menu_button(tl!("Fit"), |ui| {
++        let (zoom, _) = ui.allocate_exact_size(vec2(44., 24.), egui::Sense::hover());
++        let fit = pc::control(ui, zoom, "fit", tl!("Fit on screen"), false);
++        ui.painter().text(zoom.left_center() + vec2(8., 0.), egui::Align2::LEFT_CENTER, tl!("Fit"), egui::FontId::proportional(12.), t.text_dim);
++        pc::glyph(ui, "ChevronDown", zoom.right_center() - vec2(12., 0.), 16., t.text_dim);
++        let percent = crate::canvas::active_view(app).map_or_else(String::new, |v| format!("{:.1}%", v.zoom * 100.));
++        let fit = fit.on_hover_text(percent);
++        egui::Popup::menu(&fit).show(|ui| {
 +            for (name, id) in [(tl!("Fit on screen"), "view.fitOnScreen"), ("100%", "view.actualPixels"), (tl!("Navigator"), "window.panel.navigator")] {
 +                if ui.button(name).clicked() {
 +                    crate::shortcut_dispatch::dispatch(app, ui.ctx(), id);
 +                    ui.close();
 +                }
 +            }
++            ui.set_min_width(248.);
++            ui.horizontal(|ui| super::status_bar(app, ui));
 +        });
-+        let available = ui.available_rect_before_wrap();
-+        if available.width() > 60.0 {
-+            let mut info = region(ui, "readout", available);
-+            super::status_bar(app, &mut info);
++        if let Some(st) = app.session.active() {
++            use photocraft_doc::{ColorMode, SampleType};
++            let d = &st.doc;
++            let mode = match d.mode {
++                ColorMode::Rgb => "RGB",
++                ColorMode::Cmyk => "CMYK",
++                ColorMode::Indexed => "Indexed",
++                ColorMode::Grayscale => "Grayscale",
++                ColorMode::Lab => "Lab",
++                ColorMode::Bitmap => "Bitmap",
++                ColorMode::Multichannel => "Multichannel",
++                ColorMode::Duotone => "Duotone",
++            };
++            let depth = if d.mode == ColorMode::Bitmap {
++                1
++            } else {
++                match d.depth {
++                    SampleType::U8 => 8,
++                    SampleType::U16 => 16,
++                    SampleType::F32 => 32,
++                }
++            };
++            let info = format!("{} × {} px · {} ppi · {mode}/{depth}", d.size.width, d.size.height, d.resolution_dpi);
++            let mut r = ui.available_rect_before_wrap();
++            r.min.x += 8.;
++            pc::text(ui, r, &info, egui::FontId::proportional(12.), t.text_dim);
++            ui.interact(r, ui.make_persistent_id("document-readout"), egui::Sense::hover()).on_hover_text(&app.ui.status);
 +        }
 +    });
 +}
@@ -1634,8 +2739,7 @@ index 0000000..010dc68
 +    }
 +    let t = Tokens::get(ui.ctx());
 +    let narrow = room.width() <= 560.0;
-+    // Keep 256/272 points for native controls after the panel insets.
-+    let width = if room.width() <= 820.0 { 280.0 } else { 304.0 };
++    let width = if room.width() <= 820.0 { 260.0 } else { 288.0 };
 +    let rail = if narrow { 40.0 } else { 44.0 };
 +    let (drawer, tools) = GUEST.with_borrow_mut(|g| {
 +        g.narrow = narrow;
@@ -1646,9 +2750,7 @@ index 0000000..010dc68
 +        let slot = Rect::from_min_size(room.min, vec2(rail, room.height()));
 +        let mut strip = region(ui, "tools", slot);
 +        egui::ScrollArea::vertical().id_salt("tool-scroll").auto_shrink([false, false]).show(&mut strip, |ui| {
-+            let height = toolbar::measure(app, ui, rail);
-+            ui.set_height(height.max(slot.height()));
-+            toolbar::toolbar(app, ui);
++            toolbar::work_system_rail(app, ui, slot);
 +        });
 +        room.min.x += rail;
 +        ui.painter().vline(room.left() - 0.5, room.y_range(), (1.0, t.separator));
@@ -1681,7 +2783,7 @@ index 0000000..010dc68
 +    picker(app, ui);
 +}
 diff --git a/crates/ui-egui/src/theme.rs b/crates/ui-egui/src/theme.rs
-index 62d3e8b..21237ce 100644
+index 62d3e8b..9dcf573 100644
 --- a/crates/ui-egui/src/theme.rs
 +++ b/crates/ui-egui/src/theme.rs
 @@ -231,6 +231,28 @@ impl AppTheme {
@@ -1696,15 +2798,15 @@ index 62d3e8b..21237ce 100644
 +            t.card = t.chrome;
 +            t.dock = t.chrome;
 +            t.canvas = tone(245, 23);
-+            t.card_border = tone(229, 43);
++            t.card_border = tone(242, 22);
 +            t.separator = t.card_border;
-+            t.field = tone(255, 28);
-+            t.field_border = tone(222, 53);
-+            t.text = tone(10, 250);
-+            t.text_dim = tone(106, 171);
++            t.field = tone(255, 21);
++            t.field_border = tone(229, 64);
++            t.text = tone(0, 255);
++            t.text_dim = tone(115, 163);
 +            t.icon = t.text_dim;
 +            t.hover = t.canvas;
-+            t.row_selected = tone(245, 38);
++            t.row_selected = tone(245, 23);
 +            t.radius_sm = 6.0;
 +            t.radius = 8.0;
 +            return t;
@@ -1713,11 +2815,201 @@ index 62d3e8b..21237ce 100644
          self.tokens
      }
  
+@@ -973,6 +995,12 @@ fn ui_fonts(ctx: &egui::Context, ui_language: &str) -> UiFonts<'static> {
+         None => log::error!("bundled font {name} is unavailable; using the default UI font"),
+     };
+     let bundled = |bytes: &'static [u8]| (!bytes.is_empty()).then(|| FontData::from_static(bytes));
++    #[cfg(target_arch = "wasm32")]
++    {
++        add("Geist", bundled(include_bytes!(concat!(env!("WS_PHOTO_FONT_DIR"), "Geist-Regular.ttf"))), std::slice::from_ref(&proportional));
++        add("Geist-Medium", bundled(include_bytes!(concat!(env!("WS_PHOTO_FONT_DIR"), "Geist-Medium.ttf"))), &[medium.clone(), semibold.clone()]);
++        add("GeistMono", bundled(include_bytes!(concat!(env!("WS_PHOTO_FONT_DIR"), "GeistMono-Regular.ttf"))), std::slice::from_ref(&monospace));
++    }
+     // Each family's own face first, then Inter behind the named weights.
+     add("Inter-Medium", bundled(photocraft_text::fonts::INTER_MEDIUM.as_slice()), std::slice::from_ref(&medium));
+     add("Inter-SemiBold", bundled(photocraft_text::fonts::INTER_SEMIBOLD.as_slice()), std::slice::from_ref(&semibold));
 diff --git a/crates/ui-egui/src/tools/place_action_bar.rs b/crates/ui-egui/src/tools/place_action_bar.rs
-index 027b7ed..613a582 100644
+index 027b7ed..486727b 100644
 --- a/crates/ui-egui/src/tools/place_action_bar.rs
 +++ b/crates/ui-egui/src/tools/place_action_bar.rs
-@@ -154,6 +154,7 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>,
+@@ -15,13 +15,20 @@
+ //! - On the Background layer, Free Transform is greyed.
+ //! - On a smart object or a locked layer, Remove background is greyed: it takes unlocked pixel layers.
+ 
++#[cfg(not(target_arch = "wasm32"))]
+ use craft::behavior::IconId;
+ use craft::behavior::kurbo::Point;
++#[cfg(not(target_arch = "wasm32"))]
+ use craft::keymap::CommandRef;
++#[cfg(not(target_arch = "wasm32"))]
+ use craft::ui::buttons::{Button, IconButton};
++#[cfg(not(target_arch = "wasm32"))]
+ use craft::ui::canvas_controls::{TaskBar, TaskBarCx};
++#[cfg(not(target_arch = "wasm32"))]
+ use craft::ui::contract::{Bind, Entry, PopupKind, Props as _, Show as _, Trigger};
++#[cfg(not(target_arch = "wasm32"))]
+ use craft::ui::menu::{Menu, PanelRow};
++#[cfg(not(target_arch = "wasm32"))]
+ use craft::ui::primitives::IconSpec;
+ use serde_json::json;
+ 
+@@ -122,21 +129,138 @@ pub fn draw(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) {
+     // Another layer or document is a new context: an unpinned bar goes back to automatic placement.
+     let context = crate::state::TaskBarContext::Image { doc: st.doc.id.0, layer: active_id.0 };
+     app.ui.enter_task_bar_context(context);
+-    let ctx = ui.ctx().clone();
+-    let mut place = app.ui.panels.task_bar;
+-    let shown = TaskBar::new(tl!("Contextual Task Bar"), &corners, Bind::bound(&mut place))
+-        .more_rows(vec![PanelRow::Command(CommandRef::with_params("window.panel.properties", json!({"show": true})))])
+-        .show(ui, area, |ui, cx| {
+-            contents(app, ui, cx, &ctx);
+-        });
+-    app.ui.panels.task_bar = place;
++    #[cfg(target_arch = "wasm32")]
++    image_bar(app, ui, area, corners);
++    #[cfg(not(target_arch = "wasm32"))]
++    {
++        let ctx = ui.ctx().clone();
++        let mut place = app.ui.panels.task_bar;
++        let shown = TaskBar::new(tl!("Contextual Task Bar"), &corners, Bind::bound(&mut place))
++            .more_rows(vec![PanelRow::Command(CommandRef::with_params("window.panel.properties", json!({"show": true})))])
++            .show(ui, area, |ui, cx| {
++                contents(app, ui, cx, &ctx);
++            });
++        app.ui.panels.task_bar = place;
++
++        if shown.output.hide {
++            app.ui.panels.context_task_bar = false;
++            return;
++        }
++        let r = shown.output.rect;
++        app.ui.task_bar_shown = Some([r.min.x, r.min.y, r.max.x, r.max.y]);
++    }
++}
+ 
+-    if shown.output.hide {
+-        app.ui.panels.context_task_bar = false;
++#[cfg(target_arch = "wasm32")]
++fn image_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect, corners: [Point; 4]) {
++    use crate::panels::photo_ui as pc;
++    use egui::{Align2, Rect, pos2, vec2};
++    let Some(st) = app.session.active() else { return };
++    let Some(id) = st.active_layer else { return };
++    let Some(layer) = st.doc.layer(id) else { return };
++    let empty = matches!(layer.content, photocraft_doc::LayerContent::Raster(_)) && !st.doc.is_background(id) && bounds(&st.doc, layer).is_empty();
++    let available = st.doc.mode != photocraft_doc::ColorMode::Indexed && !empty;
++    let enabled = [available, available && can_remove_background(app), available && !st.doc.is_background(id)];
++    let Some(view) =
++        craft::ui::canvas::canvas_space(&craft::ui::runtime::env::Env::of(ui).view()).map(|space| space.view).or_else(|| crate::canvas::active_view(app))
++    else {
+         return;
++    };
++    let bitmap = Rect::from_points(&corners.map(|point| view.to_screen(point)));
++    let labels = [tl!("Select subject"), tl!("Remove background"), tl!("Free transform")];
++    let glyphs = ["SquareDashedMousePointer", "Scissors", "Scale3d"];
++    let t = crate::theme::Tokens::get(ui.ctx());
++    let font = crate::theme::medium(14.);
++    let mut widths = [28.; 3];
++    if ui.ctx().content_rect().width() > 820. && area.width() >= 360. {
++        for i in 0..2 {
++            widths[i] = 38. + ui.painter().layout_no_wrap(labels[i].to_owned(), font.clone(), t.text).size().x;
++        }
++    }
++    let size = vec2(widths.iter().sum::<f32>() + 23., 36.);
++    let home = pos2(bitmap.center().x - size.x * 0.5, bitmap.bottom() + 12.);
++    let mut place = app.ui.panels.task_bar;
++    let origin = if place.pinned { place.at.map_or(home, |[x, y]| area.min + vec2(x, y)) } else { place.offset.map_or(home, |[x, y]| home + vec2(x, y)) };
++    let top = origin.clamp(area.min, (area.max - size).max(area.min));
++    let bar = Rect::from_min_size(top, size);
++    let mut next = ui.new_child(egui::UiBuilder::new().id_salt("photo-image-actions").max_rect(bar));
++    let ui = &mut next;
++    ui.shrink_clip_rect(area);
++    let drag = ui.interact(bar, ui.make_persistent_id("move-task-bar"), egui::Sense::click_and_drag());
++    let remember = |at: egui::Pos2, p: &mut craft::ui::canvas_controls::TaskBarPlace| {
++        if p.pinned {
++            p.at = Some((at - area.min).into());
++        } else {
++            p.offset = Some((at - home).into());
++        }
++    };
++    if drag.dragged() {
++        remember(top + drag.drag_delta(), &mut place);
++    }
++    let mut menu = |ui: &mut egui::Ui| {
++        if ui.button(tl!("Properties")).clicked() {
++            crate::panels::work_system::toggle("properties", Some(true));
++            ui.close();
++        }
++        if ui.checkbox(&mut place.pinned, "Pin bar").changed() {
++            remember(top, &mut place);
++            ui.close();
++        }
++        if ui.button("Reset position").clicked() {
++            place = Default::default();
++            ui.close();
++        }
++        if ui.button("Hide contextual task bar").clicked() {
++            app.ui.panels.context_task_bar = false;
++            ui.close();
++        }
++    };
++    drag.context_menu(&mut menu);
++    ui.painter().rect_filled(bar.translate(vec2(0., 1.)).expand(2.), 12., egui::Color32::from_black_alpha(9));
++    ui.painter().rect_filled(bar.expand(1.), 11., t.separator);
++    ui.painter().rect_filled(bar, 10., if t.dark { egui::Color32::from_gray(23) } else { t.card });
++    let mut x = bar.left() + 4.;
++    let mut chosen = None;
++    for i in 0..3 {
++        if i == 2 {
++            ui.painter().vline(x + 4.5, bar.center().y - 8.0..=bar.center().y + 8., (1., t.separator));
++            x += 11.;
++        }
++        let r = Rect::from_min_size(pos2(x, bar.top() + 4.), vec2(widths[i], 28.));
++        let response = ui.interact(r, ui.make_persistent_id(glyphs[i]), egui::Sense::click());
++        response.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, enabled[i], labels[i]));
++        if enabled[i] && (response.hovered() || response.has_focus()) {
++            ui.painter().rect_filled(r, 8., t.hover);
++        }
++        let ink = if enabled[i] { t.text } else { t.text.gamma_multiply(0.5) };
++        let wide = widths[i] > 28.;
++        pc::glyph(ui, glyphs[i], if wide { r.left_center() + vec2(16., 0.) } else { r.center() }, 16., ink);
++        if wide {
++            ui.painter().text(r.left_center() + vec2(30., 0.), Align2::LEFT_CENTER, labels[i], font.clone(), ink);
++        }
++        if enabled[i] && response.clicked() {
++            chosen = Some(i);
++        }
++        response.context_menu(&mut menu);
++        response.on_hover_text(if i == 1 && !enabled[1] { "Remove background requires an unlocked pixel layer" } else { labels[i] });
++        x += widths[i] + 2.;
++    }
++    app.ui.panels.task_bar = place;
++    app.ui.task_bar_shown = Some([bar.min.x, bar.min.y, bar.max.x, bar.max.y]);
++    match chosen {
++        Some(0) => {
++            crate::shortcut_dispatch::dispatch(app, ui.ctx(), "select.subject");
++        }
++        Some(1) => {
++            if let Err(error) = app.run("layer.removeBackground", json!({"layer":id.0})) {
++                crate::notices::error(app, error);
++            }
++        }
++        Some(2) => {
++            crate::shortcut_dispatch::dispatch(app, ui.ctx(), "edit.freeTransform");
++        }
++        _ => {}
+     }
+-    let r = shown.output.rect;
+-    app.ui.task_bar_shown = Some([r.min.x, r.min.y, r.max.x, r.max.y]);
+ }
+ 
+ // ── contents ─────────────────────────────────────────────────────────────────
+@@ -150,10 +274,12 @@ pub fn draw(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) {
+ /// 5. The ••• menu (More Properties, separator, Hide/Reset/Pin)
+ ///
+ /// For an empty pixel layer, "Add from device" shows as a text button.
++#[cfg(not(target_arch = "wasm32"))]
+ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, ctx: &egui::Context) {
      let target_layer = app.session.active().and_then(|s| s.active_layer);
      let layer_param = if let Some(id) = target_layer { json!({"layer": id.0}) } else { json!({}) };
  
@@ -1725,35 +3017,10 @@ index 027b7ed..613a582 100644
      let set_active = |app: &mut PhotocraftApp| {
          if let Some(id) = target_layer {
              app.session.set_active_layer(Some(id));
-@@ -167,6 +168,32 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>,
+@@ -167,6 +293,7 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>,
      let is_empty_pixel =
          matches!(layer.content, photocraft_doc::LayerContent::Raster(_)) && !st.doc.is_background(active_id) && bounds(&st.doc, layer).is_empty();
  
-+    #[cfg(target_arch = "wasm32")]
-+    {
-+        let available = st.doc.mode != photocraft_doc::ColorMode::Indexed && !is_empty_pixel;
-+        let can_transform = available && !st.doc.is_background(active_id);
-+        let can_remove = available && can_remove_background(app);
-+        let compact = ctx.content_rect().width() <= 820.0;
-+        let clicked = |ui: &mut egui::Ui, label: &str, icon: &'static str, enabled: bool| {
-+            if compact {
-+                IconButton::new(IconId::new(icon)).label(label.to_owned()).tooltip(label.to_owned()).enabled(enabled).show(ui).clicked()
-+            } else {
-+                Button::new(label.to_owned()).icon(IconSpec::svg(IconId::new(icon))).enabled(enabled).show(ui).clicked()
-+            }
-+        };
-+        if clicked(ui, tl!("Select subject"), "quick_selection", available) {
-+            crate::shortcut_dispatch::dispatch(app, ctx, "select.subject");
-+        }
-+        if clicked(ui, tl!("Remove background"), "scissors", can_remove) {
-+            if let Err(error) = app.run("layer.removeBackground", layer_param) {
-+                crate::notices::error(app, error);
-+            }
-+        }
-+        if IconButton::new(IconId::new("vector-shape")).label(tl!("Free transform")).tooltip(tl!("Free transform")).enabled(can_transform).show(ui).clicked() {
-+            crate::shortcut_dispatch::dispatch(app, ctx, "edit.freeTransform");
-+        }
-+    }
 +    #[cfg(not(target_arch = "wasm32"))]
      if is_empty_pixel {
          // Variant: For an empty pixel layer, Add from device should show as a text button.

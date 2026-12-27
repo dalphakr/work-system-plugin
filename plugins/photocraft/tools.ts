@@ -184,7 +184,8 @@ export class FileTools {
           id: "place-image",
           label: "Place image…",
           placement: "toolbar",
-          icon: "image",
+          separator: true,
+          icon: "imagePlus",
           disabled: this.exporting || this.nested,
           run: () => this.choose(),
         });
