@@ -223,6 +223,24 @@ test("revoked, disposed and nested views cannot reuse file commands", async () =
     const undo = fileActions().find((item) => item.label === "Undo");
     const png = fileActions().find((item) => item.id === "export-png");
     assert.equal(undo.disabled, false);
+    const toolbar = fileActions().filter(
+      (item) => item.placement === "toolbar",
+    );
+    assert.deepEqual(
+      toolbar.map((item) => item.icon),
+      ["undo", "redo", "imagePlus"],
+    );
+    assert.deepEqual(
+      toolbar.map((item) => !!item.separator),
+      [false, false, true],
+    );
+    const exports = fileActions().filter((item) => item.group === "export");
+    assert.ok(exports.length >= 2);
+    assert.ok(exports.every((item) => item.icon === undefined));
+    assert.equal(
+      new Set(fileActions().map((item) => item.id)).size,
+      fileActions().length,
+    );
     undo.run();
     tools.child(true);
     await png.run();

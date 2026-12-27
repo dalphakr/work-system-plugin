@@ -201,7 +201,6 @@ export class FileTools {
           id: `export-${format}`,
           label,
           group: "export",
-          icon: format === "pcraft" ? "file" : "image",
           disabled: this.exporting || this.nested,
           run: () => this.export(format),
         });

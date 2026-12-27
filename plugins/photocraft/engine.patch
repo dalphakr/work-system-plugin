@@ -659,6 +659,66 @@ index 6cb562b..1762128 100644
                  }
                  notices::show(app, ui);
                  smart_svg_ui::host(app, &ui.ctx().clone());
+diff --git a/crates/ui-egui/src/app/framework.rs b/crates/ui-egui/src/app/framework.rs
+index d5508dd..1ed9345 100644
+--- a/crates/ui-egui/src/app/framework.rs
++++ b/crates/ui-egui/src/app/framework.rs
+@@ -297,6 +297,45 @@ fn app_sizes() -> &'static Arc<AppSizes> {
+ fn base_root() -> RootEnv {
+     let mut root = RootEnv::new();
+     root.sizes = Arc::clone(app_sizes());
++    #[cfg(target_arch = "wasm32")]
++    {
++        // Use real component metrics so menu hit areas, list virtualization, thumbnail
++        // requests and keyboard navigation all follow the visible controls.
++        static WEB: std::sync::LazyLock<Arc<AppSizes>> = std::sync::LazyLock::new(|| {
++            use craft::theme::SizeValue;
++            let mut sizes = (**app_sizes()).clone();
++            for (path, n) in [
++                ("typography.body.size", 14.),
++                ("typography.body.line_height", 20.),
++                ("typography.body_strong.size", 14.),
++                ("typography.body_strong.line_height", 20.),
++                ("typography.caption.size", 12.),
++                ("typography.caption.line_height", 16.),
++                ("typography.label.size", 14.),
++                ("typography.label.line_height", 20.),
++                ("size.popup_min", 240.),
++                ("size.row.menu", 28.),
++                ("size.thumb.fit.sm", 38.),
++                ("size.thumb.fit.md", 48.),
++                ("size.thumb.fit.lg", 64.),
++                ("size.icon.md", 16.),
++                ("space.pad.regular", 6.),
++                ("space.pad.control", 6.),
++                ("space.gap.inline", 6.),
++                ("space.gap.tight", 4.),
++                ("space.gap.row", 4.5),
++                ("radius.control", 8.),
++                ("radius.surface", 10.),
++            ] {
++                sizes.compact.remove(path);
++                sizes.comfortable.remove(path);
++                sizes.all.insert(path.to_string(), SizeValue::Number(n));
++            }
++            Arc::new(sizes)
++        });
++        root.sizes = Arc::clone(&WEB);
++        root.values.set(craft::ui::list::CommandHighlight::Hover);
++    }
+     // Photoshop's Tab hides the panels, Shift+Tab all but the tools, over the canvas.
+     root.tab_toggles_chrome = true;
+     // Tab in a dialog reaches its controls in order and wraps inside the dialog.
+@@ -414,6 +453,9 @@ impl Framework {
+             self.host = Arc::new(build_host(&self.sections, lang, self.files.as_ref()));
+         }
+         let rtl = i18n::framework_i18n().from_code(lang).is_some_and(|l| i18n::framework_i18n().rtl(l));
++        #[cfg(target_arch = "wasm32")]
++        let root = base_root().library_theme(crate::panels::photo_ui::interface_theme());
++        #[cfg(not(target_arch = "wasm32"))]
+         let root = match theme.library() {
+             Some(def) => base_root().library_theme(Arc::clone(def)),
+             None => base_root().theme(theme.id().clone()),
 diff --git a/crates/ui-egui/src/canvas/document_area.rs b/crates/ui-egui/src/canvas/document_area.rs
 index 2ef10be..e3fff34 100644
 --- a/crates/ui-egui/src/canvas/document_area.rs
@@ -740,10 +800,26 @@ index cdc80d3..e1fde77 100644
          bar_area.max -= egui::vec2(thickness, thickness);
          let size = app.session.documents()[host.idx].doc.size;
 diff --git a/crates/ui-egui/src/canvas/transform_controls.rs b/crates/ui-egui/src/canvas/transform_controls.rs
-index e1a9c4d..7619b6b 100644
+index e1a9c4d..f545377 100644
 --- a/crates/ui-egui/src/canvas/transform_controls.rs
 +++ b/crates/ui-egui/src/canvas/transform_controls.rs
-@@ -221,6 +221,8 @@ fn controls_box(
+@@ -71,6 +71,15 @@ fn framed_layers(app: &PhotocraftApp, pressed: bool) -> Vec<&photocraft_doc::Lay
+     let Some(st) = app.session.active() else { return Vec::new() };
+     let selected = st.selected_layers();
+     let several = selected.len() > 1;
++    // An adjustment changes other layers but has no image rectangle of its own.
++    #[cfg(target_arch = "wasm32")]
++    if !several
++        && !app.ui.mask_target
++        && !app.ui.vector_mask_target
++        && st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| matches!(&l.content, photocraft_doc::LayerContent::Adjustment(_)))
++    {
++        return Vec::new();
++    }
+     let framed_pixels = st.doc.selection.is_some();
+     // With a selection, a lone layer that moves whole (shape, type) shows no box, as in the
+     // reference application: a drag on it moves it, and the selection with it (#21860).
+@@ -221,6 +230,8 @@ fn controls_box(
          .inside_moves(false)
          .session_arrows(false)
          .id(id);
@@ -752,6 +828,540 @@ index e1a9c4d..7619b6b 100644
      if let Some([inside, outside, corner, rotate]) = measured_bands(view, bounds, pixels_per_point) {
          control.control_bands(inside, outside, corner, rotate)
      } else {
+diff --git a/crates/ui-egui/src/dialogs.rs b/crates/ui-egui/src/dialogs.rs
+index 1bb477b..575ac57 100644
+--- a/crates/ui-egui/src/dialogs.rs
++++ b/crates/ui-egui/src/dialogs.rs
+@@ -669,6 +669,13 @@ pub fn run(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+     raw_options_ui::poll(app);
+     alerts::feed_restored_warning(app, ui.ctx());
+     find_replace_ui::show(app, ui.ctx());
++    #[cfg(target_arch = "wasm32")]
++    if let Some(id) = gaussian::active(app) {
++        let ctx = ui.ctx().clone();
++        gaussian::show(app, &ctx, id);
++        take_results(app, &ctx);
++        return;
++    }
+     app.framework.dialogs.run(ui);
+     take_results(app, &ui.ctx().clone());
+ }
+@@ -968,6 +975,8 @@ pub(super) mod filter_preview_worker;
+ pub(crate) mod find_replace_ui;
+ pub(crate) mod format_prompts;
+ pub mod gallery_ui;
++#[cfg(target_arch = "wasm32")]
++pub(crate) mod gaussian;
+ pub(crate) mod guide_edit;
+ pub mod guide_layout_ui;
+ pub mod history_options_ui;
+diff --git a/crates/ui-egui/src/dialogs/adjust_editors.rs b/crates/ui-egui/src/dialogs/adjust_editors.rs
+index 3de29be..d3d24e2 100644
+--- a/crates/ui-egui/src/dialogs/adjust_editors.rs
++++ b/crates/ui-egui/src/dialogs/adjust_editors.rs
+@@ -41,6 +41,8 @@ use serde_json::{Value, json};
+ use crate::PhotocraftApp;
+ 
+ pub(crate) mod black_white_presets;
++#[cfg(target_arch = "wasm32")]
++mod photo_hue;
+ mod session;
+ pub mod values;
+ 
+diff --git a/crates/ui-egui/src/dialogs/adjust_editors/photo_hue.rs b/crates/ui-egui/src/dialogs/adjust_editors/photo_hue.rs
+new file mode 100644
+index 0000000..7c82b83
+--- /dev/null
++++ b/crates/ui-egui/src/dialogs/adjust_editors/photo_hue.rs
+@@ -0,0 +1,176 @@
++//! Hue/Saturation properties use the original value (including the four bounds
++//! of each color range) and send edits back through the layer editor's session.
++use super::{AdjustOut, AdjustValue, HueSaturation, HueSaturationEditor, lifted, values};
++use crate::panels::photo_ui as pc;
++use craft::behavior::{CancelReason, EditEvent, EditEvents, GestureId, Mixed};
++use craft::imaging::ui::adjust::AdjustContext;
++use craft::ui::contract::{Bind, Show as _};
++use egui::{Align2, FontId, Rect, Sense, Ui, pos2, vec2};
++
++fn pick(ui: &mut Ui, name: &str, choice: &str) -> egui::Response {
++    let row = pc::row(ui, 28.);
++    let t = crate::theme::Tokens::get(ui.ctx());
++    let label = ui.painter().text(row.left_center(), Align2::LEFT_CENTER, name, FontId::proportional(14.), t.text_dim);
++    pc::select(ui, Rect::from_min_max(pos2(label.right() + 8., row.top()), row.max), name, choice)
++}
++
++fn field(ui: &mut Ui, r: Rect, id: egui::Id, value: f64, low: f64, high: f64) -> Option<f64> {
++    let t = crate::theme::Tokens::get(ui.ctx());
++    let fmt = |v: f64| if v > 0. { format!("+{v:.0}") } else { format!("{v:.0}") };
++    let mut draft = ui.ctx().data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| fmt(value));
++    ui.painter().rect_filled(r, 8., t.field);
++    ui.painter().rect_stroke(r, 8., (1., t.separator), egui::StrokeKind::Inside);
++    let response = ui.place(
++        r.shrink2(vec2(8., 2.)),
++        egui::TextEdit::singleline(&mut draft)
++            .id(id)
++            .font(FontId::proportional(14.))
++            .text_color(t.text)
++            .margin(egui::Margin::ZERO)
++            .desired_width(r.width() - 16.)
++            .frame(egui::Frame::NONE)
++            .align(Align2::LEFT_CENTER),
++    );
++    if response.has_focus() {
++        pc::focus_ring(ui, r);
++        ui.ctx().data_mut(|d| d.insert_temp(id, draft.clone()));
++    }
++    if response.lost_focus() {
++        ui.ctx().data_mut(|d| d.remove::<String>(id));
++        if !ui.input(|i| i.key_pressed(egui::Key::Escape)) && draft != fmt(value) {
++            return draft.trim().parse::<f64>().ok().filter(|n| n.is_finite()).map(|v| v.round().clamp(low, high));
++        }
++    }
++    None
++}
++
++pub(super) fn show(ui: &mut Ui, key: (u64, u64), now: &mut HueSaturation, context: AdjustContext) -> AdjustOut {
++    let scope = ui.make_persistent_id(("photo-hue", key));
++    let range_id = scope.with("range");
++    let mut channel = ui.ctx().data(|d| d.get_temp::<usize>(range_id)).unwrap_or(0).min(6);
++    if now.colorize {
++        channel = 0;
++    }
++    let names = ["Master", "Reds", "Yellows", "Greens", "Cyans", "Blues", "Magentas"];
++    let before = *now;
++    let mut events = EditEvents::new();
++    let mut commit = false;
++    let default = HueSaturation::default();
++    let custom = before != default;
++    let preset = pick(ui, "Preset", if custom { "Custom" } else { "Default" });
++    pc::menu(&preset, 200.).show(|ui| {
++        pc::menu_body(ui, 200.);
++        if pc::menu_row(ui, "Default", Some(!custom), true).clicked() {
++            *now = default;
++            channel = 0;
++            commit = true;
++            ui.close();
++        }
++        if custom && pc::menu_row(ui, "Custom", Some(true), true).clicked() {
++            ui.close();
++        }
++    });
++    let response = pick(ui, "Channel", names[channel]);
++    if !now.colorize {
++        pc::menu(&response, 200.).id(response.id.with("channels")).show(|ui| {
++            pc::menu_body(ui, 200.);
++            for (index, name) in names.into_iter().enumerate() {
++                if pc::menu_row(ui, name, Some(index == channel), true).clicked() {
++                    channel = index;
++                    ui.close();
++                }
++            }
++        });
++    }
++    // The original spectrum and all four drag handles are still reachable from
++    // Channel. Use the same controlled range, not a second adjustment.
++    response.context_menu(|ui| {
++        ui.set_width(280.);
++        let out = HueSaturationEditor::new("Hue/Saturation", Bind::bound(now))
++            .adjusted(&values::hue_saturation_adjusted)
++            .range(channel.checked_sub(1))
++            .context(context)
++            .show(ui);
++        channel = out.shown_range.map_or(0, |i| i + 1);
++        events = out.edit.events;
++    });
++    pc::divider(ui);
++    let t = crate::theme::Tokens::get(ui.ctx());
++    let shift = if now.colorize { [(0., 360.), (0., 100.), (-100., 100.)] } else { [(-180., 180.), (-100., 100.), (-100., 100.)] };
++    for (index, label) in ["Hue", "Saturation", "Lightness"].into_iter().enumerate() {
++        let (low, high) = shift[index];
++        let row = pc::row(ui, 28.);
++        let box_rect = Rect::from_min_size(row.right_top() - vec2(56., 0.), vec2(56., 28.));
++        let track = Rect::from_min_max(row.min + vec2(84., 0.), pos2(box_rect.left() - 12., row.bottom()));
++        pc::text(ui, Rect::from_min_size(row.min, vec2(78., 28.)), label, FontId::proportional(14.), t.text_dim);
++        let n = if channel == 0 {
++            [now.hue, now.saturation, now.lightness][index]
++        } else {
++            let range = now.ranges[channel - 1];
++            [range.hue, range.saturation, range.lightness][index]
++        };
++        let (point, step, slider) = pc::slider(ui, track, label, ((n - low) / (high - low)) as f32, low < 0.);
++        let gesture = GestureId::new(slider.id.value());
++        let cancel = scope.with(("cancel", index));
++        let mut blocked = ui.ctx().data(|d| d.get_temp::<bool>(cancel)).unwrap_or(false);
++        if slider.dragged() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
++            events.push(EditEvent::cancel(gesture, CancelReason::Escape, None));
++            blocked = true;
++            ui.ctx().data_mut(|d| d.insert_temp(cancel, true));
++        }
++        let mut next = if blocked { None } else { point.map(|v| (low + f64::from(v) * (high - low)).round()) };
++        if step != 0 {
++            next = Some((n + f64::from(step)).clamp(low, high));
++        }
++        if let Some(val) = field(ui, box_rect, scope.with((channel, index)), next.unwrap_or(n), low, high) {
++            next = Some(val);
++        }
++        if let Some(v) = next {
++            if channel == 0 {
++                match index {
++                    0 => now.hue = v,
++                    1 => now.saturation = v,
++                    _ => now.lightness = v,
++                }
++            } else {
++                let range = &mut now.ranges[channel - 1];
++                match index {
++                    0 => range.hue = v,
++                    1 => range.saturation = v,
++                    _ => range.lightness = v,
++                }
++            }
++            if slider.dragged() {
++                events.push(EditEvent::update(gesture, *now));
++            } else {
++                commit = true;
++            }
++        }
++        if slider.drag_stopped() {
++            if !blocked {
++                commit = true;
++            }
++            ui.ctx().data_mut(|d| d.remove::<bool>(cancel));
++        }
++    }
++    let r = pc::row(ui, 20.);
++    let check = ui.interact(r, scope.with("colorize"), Sense::click());
++    if check.clicked() {
++        now.colorize = !now.colorize;
++        if now.colorize {
++            now.hue = now.hue.rem_euclid(360.);
++            now.saturation = now.saturation.max(25.);
++            channel = 0;
++        } else if now.hue > 180. {
++            now.hue -= 360.;
++        }
++        commit = true;
++    }
++    check.widget_info(|| egui::WidgetInfo::selected(egui::accesskit::Role::CheckBox, ui.is_enabled(), now.colorize, "Colorize"));
++    pc::check(ui, r, "Colorize", now.colorize, check.has_focus());
++    if commit {
++        events.push(EditEvent::set(Mixed::Same(before), *now, "Hue/Saturation".into(), None));
++    }
++    ui.ctx().data_mut(|d| d.insert_temp(range_id, channel));
++    lifted(events, |value| AdjustValue::HueSaturation { value })
++}
+diff --git a/crates/ui-egui/src/dialogs/adjust_editors/session.rs b/crates/ui-egui/src/dialogs/adjust_editors/session.rs
+index acb52f2..08de54c 100644
+--- a/crates/ui-egui/src/dialogs/adjust_editors/session.rs
++++ b/crates/ui-egui/src/dialogs/adjust_editors/session.rs
+@@ -229,7 +229,11 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
+     let out = {
+         let run = editor(kind, setup);
+         let mut cx = AdjustDialogCx::new(AdjustContext::properties(dynamic).gray(gray), &mut picker, &mut record.channel, &mut record.clipping);
+-        run(ui, &mut value, &mut cx)
++        match &mut value {
++            #[cfg(target_arch = "wasm32")]
++            AdjustValue::HueSaturation { value } => super::photo_hue::show(ui, (doc, id.0), value, AdjustContext::properties(dynamic).gray(gray)),
++            _ => run(ui, &mut value, &mut cx),
++        }
+     };
+     if picker != armed {
+         crate::layer_picker::arm(app, id, picker);
+diff --git a/crates/ui-egui/src/dialogs/filter_preview_ui.rs b/crates/ui-egui/src/dialogs/filter_preview_ui.rs
+index ffeb509..7f09b3e 100644
+--- a/crates/ui-egui/src/dialogs/filter_preview_ui.rs
++++ b/crates/ui-egui/src/dialogs/filter_preview_ui.rs
+@@ -229,6 +229,15 @@ struct Cache {
+     view: Option<(photocraft_engine::channel_cmds::ChannelView, bool, Option<photocraft_doc::LayerId>, u64)>,
+ }
+ 
++/// Read the textures that feed() uploaded for this dialog and document. The
++/// presentation never runs a second filter or composites a different target.
++#[cfg(target_arch = "wasm32")]
++pub(super) fn pane_texture(ctx: &egui::Context, id: DialogId, filtered: bool) -> Option<SizedTexture> {
++    let cache = ctx.data(|data| data.get_temp::<Cache>(egui::Id::unique(("filter-preview-ui", id.value()))))?;
++    let shown = if filtered { cache.filtered.as_ref().or(cache.original.as_ref()) } else { cache.original.as_ref() }?;
++    Some(SizedTexture::from_handle(&shown.tex))
++}
++
+ #[cfg(test)]
+ mod tests {
+     use egui::Color32;
+diff --git a/crates/ui-egui/src/dialogs/gaussian.rs b/crates/ui-egui/src/dialogs/gaussian.rs
+new file mode 100644
+index 0000000..c9437b8
+--- /dev/null
++++ b/crates/ui-egui/src/dialogs/gaussian.rs
+@@ -0,0 +1,269 @@
++//! Web presentation of Gaussian Blur. The existing HostedParamDialog is still the
++//! owner of the fields, captured smart/mask target, Preview flag and answer.
++use super::filter_preview_ui;
++use crate::{
++    PhotocraftApp,
++    panels::photo_ui as pc,
++    theme::{Tokens, medium},
++};
++use craft::ui::{
++    dialog::{DialogId, StackDialog as _},
++    patterns::form_dialogs::HostedParamDialog,
++};
++use egui::{Align2, Color32, Context, FontId, Id, Key, Rect, Sense, StrokeKind, Ui, Vec2, pos2, vec2};
++use serde_json::json;
++
++const GAUSSIAN: &str = "filter.blur.gaussianBlur";
++const MIN: f64 = 0.1;
++const MAX: f64 = 1000.;
++#[derive(Clone)]
++struct View {
++    zoom: f32,
++    focus: egui::Pos2,
++    text: String,
++    value: f64,
++    error: bool,
++}
++
++pub(crate) fn active(app: &PhotocraftApp) -> Option<DialogId> {
++    let host = &app.framework.dialogs;
++    let id = host.stack().top()?;
++    if host.stack().ids().count() != 1 {
++        return None;
++    }
++    let form = host.get_by_id::<HostedParamDialog>(id)?;
++    (form.key() == Some(GAUSSIAN) && form.fields().number("radius").is_some()).then_some(id)
++}
++
++fn preview(ui: &Ui, r: Rect, view: &mut View, id: DialogId, enabled: bool) {
++    let t = Tokens::get(ui.ctx());
++    let dock = Rect::from_center_size(r.center_bottom() - vec2(0., 24.), vec2(98., 32.));
++    let pan = ui.interact(r, ui.make_persistent_id("image-pane"), Sense::click_and_drag());
++    let over_dock = ui.input(|i| i.pointer.press_origin().is_some_and(|p| dock.contains(p)));
++    let compare = pan.is_pointer_button_down_on() && !pan.dragged() && !over_dock;
++    ui.painter().rect_filled(r, 10., t.canvas);
++    if let Some(texture) = filter_preview_ui::pane_texture(ui.ctx(), id, enabled && !compare) {
++        let size = texture.size * view.zoom;
++        let ratio = r.size() / size.max(Vec2::splat(1.));
++        if pan.dragged() && !over_dock {
++            view.focus -= pan.drag_delta() / size.max(Vec2::splat(1.));
++        }
++        let half = 0.5 * ratio.min(Vec2::splat(1.));
++        view.focus = view.focus.clamp(half.to_pos2(), (Vec2::splat(1.) - half).to_pos2());
++        let target = Rect::from_center_size(r.center(), size.min(r.size()));
++        let uv = Rect::from_center_size(view.focus, half * 2.);
++        ui.painter().add(egui::epaint::RectShape::filled(target, 10., Color32::WHITE).with_texture(texture.id, uv));
++    }
++    ui.painter().rect_stroke(r, 10., (1., t.separator), StrokeKind::Inside);
++    ui.painter().rect_filled(dock, 10., t.card);
++    ui.painter().rect_stroke(dock, 10., (1., t.separator), StrokeKind::Outside);
++    for (delta, icon, label) in [(-1., "ZoomOut", "Zoom out"), (1., "ZoomIn", "Zoom in")] {
++        let hit = Rect::from_center_size(dock.center() + vec2(delta * 33., 0.), vec2(28., 28.));
++        let response = pc::control(ui, hit, icon, label, false);
++        pc::glyph(ui, icon, hit.center(), 16., t.text);
++        if response.on_hover_text(label).clicked() {
++            view.zoom = (view.zoom * if delta > 0. { 2. } else { 0.5 }).clamp(1. / 32., 32.);
++        }
++    }
++    let label = if view.zoom < 0.1 { format!("{:.1}%", view.zoom * 100.) } else { format!("{:.0}%", view.zoom * 100.) };
++    ui.painter().text(dock.center(), Align2::CENTER_CENTER, label, FontId::proportional(12.), t.text_dim);
++}
++
++fn radius(ui: &mut Ui, row: Rect, view: &mut View) -> (Option<f64>, bool) {
++    let t = Tokens::get(ui.ctx());
++    let field = Rect::from_min_size(pos2(row.right() - 88., row.top()), vec2(88., 32.));
++    let track = Rect::from_min_max(row.min + vec2(96., 0.), pos2(field.left() - 12., row.bottom()));
++    let mut edit = None;
++    pc::text(ui, Rect::from_min_size(row.min, vec2(84., 32.)), "Radius", FontId::proportional(14.), t.text_dim);
++    if track.width() >= 12. {
++        // Keep tenths reachable through the full native 0.1–1000 px range.
++        let initial = ((view.value - MIN) / (MAX - MIN)).clamp(0., 1.).powf(1. / 3.);
++        let (point, step, _) = pc::slider(ui, track, "Radius", initial as f32, false);
++        if let Some(fraction) = point {
++            edit = Some(MIN + (MAX - MIN) * f64::from(fraction).powi(3));
++        }
++        if step != 0 {
++            edit = Some(view.value + f64::from(step) * 0.1);
++        }
++    }
++    let id = ui.make_persistent_id("radius-value");
++    ui.painter().rect_filled(field, 10., t.field);
++    ui.painter().rect_stroke(field, 10., (1., if view.error { t.danger } else { t.separator }), StrokeKind::Inside);
++    let suffix = ui.painter().text(field.right_center() - vec2(10., 0.), Align2::RIGHT_CENTER, "px", FontId::proportional(14.), t.text_dim);
++    let area = Rect::from_min_max(field.min + vec2(10., 4.), pos2(suffix.left() - 6., field.bottom() - 4.));
++    let value = ui.place(
++        area,
++        egui::TextEdit::singleline(&mut view.text)
++            .id(id)
++            .font(FontId::proportional(14.))
++            .text_color(t.text)
++            .desired_width(area.width())
++            .margin(egui::Margin::ZERO)
++            .frame(egui::Frame::NONE)
++            .align(Align2::LEFT_CENTER),
++    );
++    if value.has_focus() {
++        pc::focus_ring(ui, field);
++    }
++    if value.changed() {
++        let parsed = view.text.trim().trim_end_matches("px").trim().parse::<f64>().ok().filter(|n| n.is_finite() && (MIN..=MAX).contains(n));
++        view.error = parsed.is_none();
++        if let Some(n) = parsed {
++            edit = Some(n);
++        }
++    }
++    if let Some(n) = edit {
++        let next = (n.clamp(MIN, MAX) * 10.).round() / 10.;
++        if !value.has_focus() {
++            view.text = format!("{next:.1}");
++        }
++        view.error = false;
++        edit = Some(next);
++    }
++    if value.lost_focus() && !view.error {
++        view.text = format!("{:.1}", edit.unwrap_or(view.value));
++    }
++    (edit, value.has_focus())
++}
++
++fn footer_button(ui: &Ui, r: Rect, label: &str, primary: bool, enabled: bool) -> bool {
++    let t = Tokens::get(ui.ctx());
++    let hit = ui.interact(r, ui.make_persistent_id(label), if enabled { Sense::click() } else { Sense::hover() });
++    hit.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, enabled, label));
++    let fill = if primary { Color32::from_gray(if t.dark { 229 } else { 23 }) } else { t.field };
++    let ink = if primary { if t.dark { Color32::from_gray(23) } else { Color32::WHITE } } else { t.text };
++    let alpha = if !enabled {
++        0.5
++    } else if hit.hovered() {
++        0.9
++    } else {
++        1.
++    };
++    ui.painter().rect_filled(r, 10., fill.gamma_multiply(alpha));
++    if !primary {
++        ui.painter().rect_stroke(r, 10., (1., t.separator), StrokeKind::Inside);
++    }
++    ui.painter().text(r.center(), Align2::CENTER_CENTER, label, medium(14.), ink.gamma_multiply(alpha));
++    if hit.has_focus() {
++        pc::focus_ring(ui, r);
++    }
++    enabled && hit.clicked()
++}
++
++pub(super) fn show(app: &mut PhotocraftApp, ctx: &Context, id: DialogId) {
++    let Some(dialog) = app.framework.dialogs.get_by_id::<HostedParamDialog>(id) else { return };
++    let Some(current) = dialog.fields().number("radius") else { return };
++    let mut enabled = dialog.is_previewing();
++    let serial = app.framework.dialogs.open_serial(id).unwrap_or_default();
++    let scope = Id::unique(("photo-gaussian", id.value(), serial));
++    let mut view = ctx.data(|d| d.get_temp::<View>(scope)).unwrap_or_else(|| View {
++        focus: pos2(0.5, 0.5),
++        zoom: 1.,
++        text: format!("{current:.1}"),
++        value: current,
++        error: false,
++    });
++    if (current - view.value).abs() > 1e-6 {
++        view.text = format!("{current:.1}");
++        view.value = current;
++        view.error = false;
++    }
++    let mut change = None;
++    let mut ok = false;
++    let mut cancel = false;
++    let mut reset = false;
++    let mut toggle = false;
++    let t = Tokens::get(ctx);
++    let enter = ctx.input(|i| i.key_pressed(Key::Enter));
++    let esc = ctx.input(|i| i.key_pressed(Key::Escape));
++    let frame = egui::Frame::NONE.fill(t.card).corner_radius(14.).stroke((1., t.separator)).shadow(egui::epaint::Shadow {
++        offset: [0, 1],
++        blur: 3,
++        spread: 0,
++        color: t.text.gamma_multiply(0.1),
++    });
++    let modal = egui::Modal::new(scope).frame(frame).backdrop_color(Color32::from_black_alpha(26)).show(ctx, |ui| {
++        let screen = ctx.content_rect().size();
++        let size = (screen - vec2(34., 34.)).min(vec2(398., 419.)).max(vec2(230., 245.));
++        let (r, _) = ui.allocate_exact_size(size, Sense::hover());
++        let edge = r.shrink(15.);
++        let footer = Rect::from_min_max(pos2(r.left(), r.bottom() - 64.), r.max);
++        let check = Rect::from_min_size(pos2(edge.left(), footer.top() - 44.), vec2(edge.width(), 28.));
++        let radius_row = check.translate(vec2(0., -48.)).expand2(vec2(0., 2.)).translate(vec2(0., 2.));
++        let pane = Rect::from_min_max(edge.min + vec2(0., 32.), pos2(edge.right(), radius_row.top() - 16.));
++        ui.painter().text(edge.min + vec2(0., 8.), Align2::LEFT_CENTER, "Gaussian blur", medium(16.), t.text);
++        let close = Rect::from_min_size(r.right_top() + vec2(-35., 7.), vec2(28., 28.));
++        cancel = pc::control(ui, close, "close", "Close", false).clicked();
++        pc::glyph(ui, "X", close.center(), 16., t.text);
++        preview(ui, pane, &mut view, id, enabled);
++        let (updated, typing) = radius(ui, radius_row, &mut view);
++        change = updated;
++        let toggled = ui.interact(check, scope.with("preview"), Sense::click());
++        toggled.widget_info(|| egui::WidgetInfo::selected(egui::accesskit::Role::CheckBox, true, enabled, "Preview"));
++        toggle = toggled.clicked() || ui.input(|i| i.modifiers.alt && i.key_pressed(Key::P));
++        if toggle {
++            enabled = !enabled;
++        }
++        pc::check(ui, check, "Preview", enabled, toggled.has_focus());
++        let corners = egui::CornerRadius { nw: 0, ne: 0, sw: 13, se: 13 };
++        ui.painter().rect_filled(footer, corners, t.canvas);
++        ui.painter().hline(footer.x_range(), footer.top() + 0.5, (1., t.separator));
++        let accept = Rect::from_min_size(pos2(edge.right() - 40., footer.top() + 16.), vec2(40., 32.));
++        let back = Rect::from_min_size(accept.min - vec2(72., 0.), vec2(64., 32.));
++        let alt = ui.input(|i| i.modifiers.alt);
++        if footer_button(ui, back, if alt { "Reset" } else { "Cancel" }, false, true) {
++            if alt {
++                reset = true;
++            } else {
++                cancel = true;
++            }
++        }
++        ok = footer_button(ui, accept, "OK", true, !view.error) || (!view.error && enter && (typing || !ui.memory(|m| m.focused().is_some())));
++    });
++    if modal.backdrop_response.clicked()
++        && let Some(p) = modal.backdrop_response.interact_pointer_pos()
++        && let Some(canvas) = crate::canvas::active_view(app)
++        && canvas.rect.contains(p)
++        && let Some(st) = app.session.active()
++    {
++        let at = canvas.to_doc(p);
++        view.focus = pos2((at.x / f64::from(st.doc.size.width)).clamp(0., 1.) as f32, (at.y / f64::from(st.doc.size.height)).clamp(0., 1.) as f32);
++    }
++    if cancel || esc {
++        ctx.data_mut(|d| d.remove::<View>(scope));
++        if let Err(e) = super::cancel(app, ctx, id) {
++            crate::notices::error(app, e);
++        }
++        return;
++    }
++    if reset {
++        app.framework.dialogs.reset_by_id(ctx, id);
++        ctx.data_mut(|d| d.remove::<View>(scope));
++        return;
++    }
++    let mut changes = vec![];
++    if let Some(n) = change
++        && (n - current).abs() > 1e-6
++    {
++        changes.push(("radius".to_string(), json!(n)));
++        view.value = n;
++    }
++    if toggle {
++        changes.push(("preview".to_string(), json!(enabled)));
++    }
++    if !changes.is_empty() {
++        if let Err(message) = app.framework.dialogs.set_json_fields(ctx, id, &changes) {
++            crate::notices::error(app, message);
++            return;
++        }
++        ctx.request_repaint();
++    }
++    if ok {
++        ctx.data_mut(|d| d.remove::<View>(scope));
++        if let Err(e) = super::confirm(app, ctx, id) {
++            crate::notices::error(app, e);
++        }
++    } else {
++        ctx.data_mut(|d| d.insert_temp(scope, view));
++    }
++}
 diff --git a/crates/ui-egui/src/dialogs/palette.rs b/crates/ui-egui/src/dialogs/palette.rs
 index 573612e..cd7013c 100644
 --- a/crates/ui-egui/src/dialogs/palette.rs
@@ -765,6 +1375,19 @@ index 573612e..cd7013c 100644
      entries.extend(
          Tool::ALL.iter().map(|&tool| {
              HelpEntry::new(CommandRef::new(crate::tool_shortcuts::id(tool)), tl!(tool.label())).with_english(tool.label()).with_path([tl!("Tool")])
+diff --git a/crates/ui-egui/src/icons.rs b/crates/ui-egui/src/icons.rs
+index 42c5698..32cf3e9 100644
+--- a/crates/ui-egui/src/icons.rs
++++ b/crates/ui-egui/src/icons.rs
+@@ -17,6 +17,8 @@ use crate::state::Tool;
+ /// registered twice, so a second window or a test may call it again.
+ pub fn register() {
+     register_app_icons(&PHOTOCRAFT_ICONS);
++    #[cfg(target_arch = "wasm32")]
++    register_app_icons(&crate::panels::photo_icons::ICONS);
+ }
+ 
+ /// Panel footer buttons share one glyph per action and one size, so the Layers footer and the
 diff --git a/crates/ui-egui/src/input/shortcut_dispatch.rs b/crates/ui-egui/src/input/shortcut_dispatch.rs
 index c1cd3ed..0428467 100644
 --- a/crates/ui-egui/src/input/shortcut_dispatch.rs
@@ -796,13 +1419,15 @@ index 85720df..df74176 100644
              let (doc, layer) = (st.doc.id, st.active_layer?);
              Some(app.pick_file_bytes(move |app, name, bytes| {
 diff --git a/crates/ui-egui/src/panels.rs b/crates/ui-egui/src/panels.rs
-index 1c18b12..5d8be60 100644
+index 1c18b12..64e3a5e 100644
 --- a/crates/ui-egui/src/panels.rs
 +++ b/crates/ui-egui/src/panels.rs
-@@ -50,6 +50,10 @@ pub(super) mod layer_reveal;
+@@ -50,6 +50,12 @@ pub(super) mod layer_reveal;
  pub mod layer_row_ui;
  pub(super) mod layer_transfer;
  mod layers;
++#[cfg(target_arch = "wasm32")]
++pub(crate) mod photo_icons;
 +#[cfg(target_arch = "wasm32")]
 +pub(crate) mod photo_ui;
 +#[cfg(target_arch = "wasm32")]
@@ -810,6 +1435,301 @@ index 1c18b12..5d8be60 100644
  pub(crate) use layers::{HeldArrows as LayersHeldArrows, arrows_to_tool as layers_arrows_to_tool};
  pub(crate) mod layers_events;
  #[cfg(test)]
+diff --git a/crates/ui-egui/src/panels/adjustment_bottom_row.rs b/crates/ui-egui/src/panels/adjustment_bottom_row.rs
+index bc0fabc..97863ba 100644
+--- a/crates/ui-egui/src/panels/adjustment_bottom_row.rs
++++ b/crates/ui-egui/src/panels/adjustment_bottom_row.rs
+@@ -6,8 +6,11 @@
+ 
+ use std::sync::Arc;
+ 
++#[cfg(not(target_arch = "wasm32"))]
+ use craft::behavior::IconId;
++#[cfg(not(target_arch = "wasm32"))]
+ use craft::ui::buttons::IconButton;
++#[cfg(not(target_arch = "wasm32"))]
+ use craft::ui::contract::{Props as _, Show as _};
+ use photocraft_doc::{Adjustment, DocId, Document, LayerContent, LayerId};
+ use serde_json::json;
+@@ -64,6 +67,54 @@ fn follow(app: &mut PhotocraftApp, id: LayerId) -> bool {
+ pub(crate) fn row(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj: &Adjustment) {
+     let changed = follow(app, id);
+     let Some((clipped, visible)) = app.session.active().and_then(|s| s.doc.layer(id).map(|l| (l.clipped, l.visible))) else { return };
++    #[cfg(target_arch = "wasm32")]
++    let reset = {
++        use super::photo_ui as pc;
++        use egui::{Rect, vec2};
++        let r = pc::row(ui, 28.);
++        let mut reset = false;
++        for (i, (icon, label)) in [
++            ("SquareArrowDown", "Clip to layer below"),
++            ("SquareSplitHorizontal", "View previous state"),
++            ("RotateCcw", "Reset to defaults"),
++            (if visible { "Eye" } else { "EyeOff" }, "Toggle visibility"),
++            ("Trash2", "Delete this adjustment"),
++        ]
++        .into_iter()
++        .enumerate()
++        {
++            let rect = Rect::from_min_size(r.min + vec2(i as f32 * 30. - 6., 0.), vec2(28., 28.));
++            let enabled = !matches!(i, 1 | 2) || changed;
++            let hit = ui.interact(rect, ui.make_persistent_id(("adjust-action", id.0, i)), if enabled { egui::Sense::click() } else { egui::Sense::hover() });
++            hit.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, enabled, label));
++            let t = crate::theme::Tokens::get(ui.ctx());
++            if i == 0 && clipped || enabled && (hit.hovered() || hit.has_focus()) {
++                ui.painter().rect_filled(rect, 8., t.hover);
++            }
++            pc::glyph(ui, icon, rect.center(), 16., if enabled { t.text_dim } else { t.text_dim.gamma_multiply(0.5) });
++            if i == 1 {
++                hold(app, changed && (hit.is_pointer_button_down_on() || hit.has_focus() && ui.input(|i| i.key_down(egui::Key::Space))));
++            }
++            if enabled && hit.clicked() {
++                let outcome = match i {
++                    0 => Some(app.run("layer.setProps", json!({"layer":id.0,"clipped":!clipped}))),
++                    2 => {
++                        reset = true;
++                        None
++                    }
++                    3 => Some(app.run("layer.setProps", json!({"layer":id.0,"visible":!visible}))),
++                    4 => Some(app.run("layer.delete", json!({"layer":id.0}))),
++                    _ => None,
++                };
++                if let Some(Err(e)) = outcome {
++                    crate::notices::error(app, e);
++                }
++            }
++            hit.on_hover_text(label);
++        }
++        reset
++    };
++    #[cfg(not(target_arch = "wasm32"))]
+     let reset = ui.horizontal(|ui| {
+         let clip_tip = if clipped {
+             tl!("Changes only the layer below. Click to change all layers below.")
+@@ -102,8 +153,10 @@ pub(crate) fn row(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj:
+         }
+         reset.clicked()
+     });
++    #[cfg(not(target_arch = "wasm32"))]
++    let reset = reset.inner;
+     // Outside the row: Black & White keeps its Custom mark under the panel's id.
+-    if reset.inner {
++    if reset {
+         // Photoshop's two-step Reset where measured (Color Balance), else the defaults.
+         let params = crate::adjust_editors::layer_reset(app, id, adj);
+         let _ = app.run("layer.setAdjustment", params);
+diff --git a/crates/ui-egui/src/panels/history.rs b/crates/ui-egui/src/panels/history.rs
+index 5489eec..bee2b1b 100644
+--- a/crates/ui-egui/src/panels/history.rs
++++ b/crates/ui-egui/src/panels/history.rs
+@@ -2,12 +2,17 @@
+ //! states. This module builds its rows and maps its events to engine commands.
+ 
+ use craft::behavior::IconId;
+-use craft::ui::patterns::panels::{HistoryEvent, HistoryFooter, HistoryKey, HistoryPanel, HistoryRow};
+-use craft::ui::primitives::textures::{ThumbSource, ThumbnailOptions, Thumbnails};
++#[cfg(not(target_arch = "wasm32"))]
++use craft::ui::patterns::panels::HistoryPanel;
++use craft::ui::patterns::panels::{HistoryEvent, HistoryFooter, HistoryKey, HistoryRow};
++use craft::ui::primitives::textures::ThumbSource;
++#[cfg(not(target_arch = "wasm32"))]
++use craft::ui::primitives::textures::{ThumbnailOptions, Thumbnails};
+ 
+ use super::{HistorySource, PhotocraftApp, json};
+ use crate::app::thumbs::SnapshotThumbs;
+ 
++#[cfg(not(target_arch = "wasm32"))]
+ pub(super) fn history(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+     let ctx = ui.ctx().clone();
+     forget_stale_selection(app);
+@@ -287,3 +292,187 @@ fn forget_stale_selection(app: &mut PhotocraftApp) {
+ #[cfg(test)]
+ #[path = "layers_opacity_history_name_tests.rs"]
+ mod layers_opacity_history_name_tests;
++
++// The Work System panel has no permanent footer. Row commands and the History tab's
++// existing context menu operate on the same state and snapshot IDs as the desktop panel.
++#[cfg(target_arch = "wasm32")]
++pub(super) fn list_height(app: &PhotocraftApp) -> f32 {
++    let Some(st) = app.session.active() else { return 16. };
++    let steps = st.history.past_len() + 1 + st.history.redo_labels().count();
++    16. + 52. * st.snapshots().len() as f32 + 28. * steps as f32
++}
++
++#[cfg(target_arch = "wasm32")]
++fn step_glyph(name: &str) -> &'static str {
++    match name {
++        "Open" => "FileImage",
++        "New" => "FilePlus",
++        s if s.starts_with("Place") => "ImagePlus",
++        s if s.contains("Curves") => "Spline",
++        s if s.contains("Hue/Saturation") || s.contains("Hue Saturation") => "SlidersHorizontal",
++        s if s.starts_with("Rename") => "Pencil",
++        s if s.contains("Transform") => "Scale3d",
++        s if s.starts_with("Move") => "Move",
++        s if s.contains("Eraser") => "Eraser",
++        s if s.contains("Brush") => "Brush",
++        s if s.contains("Select") || s.contains("Marquee") || s.contains("Lasso") => "SquareDashed",
++        s if s.contains("Fill") => "PaintBucket",
++        s if s.contains("Layer") || s.contains("Opacity") || s.contains("Blending") => "Layers",
++        _ => "SlidersHorizontal",
++    }
++}
++
++#[cfg(target_arch = "wasm32")]
++fn snapshot_picture(ui: &egui::Ui, thumbs: &SnapshotThumbs<'_>, key: u64, rect: egui::Rect) {
++    use craft::ui::primitives::textures::{ThumbRender, ThumbRequest};
++    let request = ThumbRequest::for_cell(rect.width(), ui.ctx().pixels_per_point());
++    let id = egui::Id::unique(("ws-history-snapshot", thumbs.revision(&key, &request).get(), request.side));
++    let cached = ui.ctx().data(|d| d.get_temp::<egui::TextureHandle>(id));
++    let image = match cached {
++        Some(texture) => texture,
++        None => {
++            let ThumbRender::Ready(pixels) = thumbs.render(&key, &request) else { return };
++            let texture = ui.ctx().load_texture("History snapshot", pixels, egui::TextureOptions::LINEAR);
++            ui.ctx().data_mut(|d| d.insert_temp(id, texture.clone()));
++            texture
++        }
++    };
++    egui::Image::new(&image).maintain_aspect_ratio(true).fit_to_exact_size(rect.size()).corner_radius(3.).paint_at(ui, rect);
++    ui.painter().rect_stroke(rect, 3., (1., crate::theme::Tokens::get(ui.ctx()).separator), egui::StrokeKind::Inside);
++}
++
++#[cfg(target_arch = "wasm32")]
++pub(super) fn history(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
++    use super::photo_ui as pc;
++    use egui::{FontId, Key, Rect, Sense, vec2};
++    forget_stale_selection(app);
++    let reveal = take(app);
++    let Some(st) = app.session.active() else { return };
++    let doc = st.doc.id;
++    let rows = app.doc_queries.history_rows(&app.session, st, || rows(st));
++    let selected = current_key(app);
++    let source = source_key(st);
++    let options = footer(app);
++    let thumbs = SnapshotThumbs::new(app, doc);
++    let t = crate::theme::Tokens::get(ui.ctx());
++    let ctx = ui.ctx().clone();
++    let mut event = None;
++    let scope = ui.make_persistent_id(("photo-history", doc.0));
++    egui::ScrollArea::vertical().id_salt(scope).auto_shrink([false, false]).show(ui, |ui| {
++        ui.spacing_mut().item_spacing.y = 0.;
++        ui.add_space(8.);
++        for (index, item) in rows.iter().enumerate() {
++            let key = item.key;
++            let snapshot = match key {
++                HistoryKey::Snapshot(id) => Some(id),
++                _ => None,
++            };
++            let full = pc::row(ui, if snapshot.is_some() { 44. } else { 28. });
++            let r = full.shrink2(vec2(8., 0.));
++            let active = selected == Some(key);
++            let id = scope.with(key);
++            let name = item.label.as_str();
++            let rename = id.with("rename");
++            let draft = ctx.data(|d| d.get_temp::<String>(rename));
++            if reveal == Some(key) {
++                ui.scroll_to_rect(r, None);
++            }
++            if snapshot.is_some() {
++                ui.painter().hline(full.x_range(), full.bottom() - 0.5, (1., t.separator));
++                ui.add_space(8.);
++            }
++            let text = Rect::from_min_max(r.min + vec2(if snapshot.is_some() { 48. } else { 32. }, 0.), r.max - vec2(8., 0.));
++            if let (Some(snapshot), Some(mut draft)) = (snapshot, draft) {
++                let field = ui.place(text, egui::TextEdit::singleline(&mut draft).id(rename).font(FontId::proportional(14.)));
++                let escape = ui.input(|i| i.key_pressed(Key::Escape));
++                if field.lost_focus() || escape {
++                    if !escape && !draft.trim().is_empty() && draft.trim() != name {
++                        event = Some(HistoryEvent::rename(snapshot, draft.trim().to_string()));
++                    }
++                    ctx.data_mut(|d| d.remove::<String>(rename));
++                } else {
++                    ctx.data_mut(|d| d.insert_temp(rename, draft));
++                }
++                continue;
++            }
++            let hit = ui.interact(r, id, Sense::click());
++            hit.widget_info(|| egui::WidgetInfo::selected(egui::accesskit::Role::ListBoxOption, ui.is_enabled(), active, name));
++            if (snapshot.is_none() && active) || hit.hovered() || hit.has_focus() {
++                ui.painter().rect_filled(r, 8., t.hover);
++            }
++            if let Some(snapshot) = snapshot
++                && ui.is_rect_visible(r)
++            {
++                snapshot_picture(ui, &thumbs, snapshot, Rect::from_min_size(r.left_center() + vec2(8., -10.), vec2(32., 20.)));
++            }
++            let fade = if item.redo { 0.5 } else { 1. };
++            if snapshot.is_none() {
++                pc::glyph(ui, step_glyph(name), r.left_center() + vec2(16., 0.), 16., t.text_dim.gamma_multiply(fade));
++            }
++            pc::text(ui, text, name, if active { crate::theme::medium(14.) } else { FontId::proportional(14.) }, t.text.gamma_multiply(fade));
++            let mut edit = false;
++            if hit.double_clicked() && snapshot.is_some() {
++                edit = true;
++            } else if hit.clicked() {
++                event = Some(if ui.input(|i| i.modifiers.alt) { HistoryEvent::SetSource(key) } else { HistoryEvent::Select(key) });
++            }
++            if hit.has_focus() {
++                let pressed = |k| ui.input(|i| i.key_pressed(k));
++                if pressed(Key::F2) && snapshot.is_some() {
++                    edit = true;
++                }
++                if (pressed(Key::Backspace) || pressed(Key::Delete)) && can_delete(app, &key) {
++                    event = Some(HistoryEvent::Delete(Some(key)));
++                }
++                let next = if pressed(Key::ArrowUp) {
++                    index.saturating_sub(1)
++                } else if pressed(Key::ArrowDown) {
++                    (index + 1).min(rows.len() - 1)
++                } else if pressed(Key::Home) {
++                    0
++                } else if pressed(Key::End) {
++                    rows.len() - 1
++                } else {
++                    index
++                };
++                if next != index {
++                    event = Some(HistoryEvent::Select(rows[next].key));
++                    ui.memory_mut(|m| m.request_focus(scope.with(rows[next].key)));
++                }
++            }
++            hit.context_menu(|ui| {
++                pc::menu_body(ui, 240.);
++                if pc::menu_row(ui, "History brush source", Some(source == Some(key)), true).clicked() {
++                    event = Some(HistoryEvent::SetSource(key));
++                    ui.close();
++                }
++                if snapshot.is_some() && pc::menu_row(ui, "Rename snapshot…", None, true).clicked() {
++                    edit = true;
++                    ui.close();
++                }
++                if pc::menu_row(ui, "Delete", None, can_delete(app, &key)).clicked() {
++                    event = Some(HistoryEvent::Delete(Some(key)));
++                    ui.close();
++                }
++                pc::rule(ui);
++                if pc::menu_row(ui, "New snapshot", None, options.new_snapshot).clicked() {
++                    event = Some(HistoryEvent::new_snapshot(craft::ui::runtime::pointer::mods(ui.ctx())));
++                    ui.close();
++                }
++                if pc::menu_row(ui, "New document", None, options.new_document).clicked() {
++                    event = Some(HistoryEvent::NewDocument);
++                    ui.close();
++                }
++            });
++            if edit {
++                ctx.data_mut(|d| d.insert_temp(rename, name.to_string()));
++                ctx.memory_mut(|m| m.request_focus(rename));
++            }
++            hit.on_hover_text(name);
++        }
++        ui.add_space(8.);
++    });
++    if let Some(event) = event {
++        apply(app, event);
++    }
++}
 diff --git a/crates/ui-egui/src/panels/layer_props_ui.rs b/crates/ui-egui/src/panels/layer_props_ui.rs
 index c31e217..0c94f1e 100644
 --- a/crates/ui-egui/src/panels/layer_props_ui.rs
@@ -940,10 +1860,10 @@ index c31e217..0c94f1e 100644
          crate::align_bar::bar(app, ui);
      });
 diff --git a/crates/ui-egui/src/panels/layers.rs b/crates/ui-egui/src/panels/layers.rs
-index 6f91bdb..f15f5c9 100644
+index 6f91bdb..80ce441 100644
 --- a/crates/ui-egui/src/panels/layers.rs
 +++ b/crates/ui-egui/src/panels/layers.rs
-@@ -53,6 +53,20 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+@@ -53,6 +53,21 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
      }
      // While the drag shows another document, its rows take no drop.
      let foreign = crate::layer_transfer::source(app, &ctx).is_some_and(|source| source != st.doc.id);
@@ -951,9 +1871,10 @@ index 6f91bdb..f15f5c9 100644
 +    let mut settings = app.ui.layers_settings.clone();
 +    #[cfg(target_arch = "wasm32")]
 +    let settings = {
-+        use craft::ui::list::{ThumbPoints, ThumbSize};
-+        if settings.options.thumbnail_size == ThumbSize::Small {
-+            settings.options.thumbnail_size = ThumbSize::Custom(ThumbPoints::new(36));
++        if settings.options.thumbnail_size == craft::ui::list::ThumbSize::Small {
++            // Keep the 38 × 24 slot even when the source is clipped. The thumbnail
++            // producer still reads the actual preference when sampling its pixels.
++            settings.options.thumbnail_contents = craft::layers::ui::thumbs::ThumbContents::EntireDocument;
 +        }
 +        if app.find_layers_focus {
 +            settings.show_filters = true;
@@ -964,7 +1885,7 @@ index 6f91bdb..f15f5c9 100644
      let settings = &app.ui.layers_settings;
      // The tree borrows the app for the pass, so the filter is bound through a copy and stored back after it.
      let mut filter = app.ui.layer_filter.clone();
-@@ -78,6 +92,34 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+@@ -78,6 +93,34 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
      if let Some(id) = app.layers_rename {
          panel = panel.start_rename(id);
      }
@@ -976,10 +1897,10 @@ index 6f91bdb..f15f5c9 100644
 +        let targets = tree.targets();
 +        edits.targets = targets;
 +        let dragging = craft::ui::runtime::drag::active::<craft::layers::ui::panel::LayersDrag<LayerId>>(&ctx).is_some();
-+        let tall = r.height() >= 174.;
++        let tall = r.height() >= 164.;
 +        let mut list = r.shrink2(egui::vec2(8., 0.));
 +        if tall {
-+            controls(ui, tree.properties(), st.doc.id.0, st.active_layer, &mut edits);
++            controls(ui, tree, st.doc.id.0, st.active_layer, &mut edits);
 +            list.min.y += 88.;
 +            panel = panel.blend_rows(false);
 +            if !dragging {
@@ -999,7 +1920,7 @@ index 6f91bdb..f15f5c9 100644
      let out = panel.show(ui);
      // A press in the panel marks the key focus it gives the rows as a click's; the mark lasts while the rows keep the
      // focus, and goes once they lose it with the pointer at rest (Tab elsewhere, a click on another panel).
-@@ -111,6 +153,8 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+@@ -111,6 +154,8 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
          Some(mv) => crate::layers_panel_ui::preview_reorder(app, &super::layers_events::move_params(mv)),
          None => app.reorder_preview = None,
      }
@@ -1008,7 +1929,7 @@ index 6f91bdb..f15f5c9 100644
      super::layers_events::apply_layers_events(app, &ctx, out.events);
  }
  
-@@ -295,3 +339,209 @@ mod no_document_tests;
+@@ -295,3 +340,237 @@ mod no_document_tests;
  #[cfg(test)]
  #[path = "layers_chain_icon_tests.rs"]
  mod chain_icon_tests;
@@ -1074,7 +1995,7 @@ index 6f91bdb..f15f5c9 100644
 +}
 +
 +#[cfg(target_arch = "wasm32")]
-+fn controls(ui: &mut egui::Ui, properties: Option<LayerProperties>, doc: u64, layer: Option<LayerId>, edits: &mut WebEdits) {
++fn controls(ui: &mut egui::Ui, tree: &super::layers_tree::PhotoLayers, doc: u64, layer: Option<LayerId>, edits: &mut WebEdits) {
 +    use super::photo_ui as pc;
 +    use craft::behavior::{EditEvent, Mixed};
 +    use egui::{Rect, pos2, vec2};
@@ -1082,6 +2003,7 @@ index 6f91bdb..f15f5c9 100644
 +    let r = ui.max_rect().shrink2(vec2(16., 12.));
 +    let w = r.width() - 112.;
 +    let key = ui.make_persistent_id(("web-properties", doc, layer));
++    let properties = tree.properties();
 +    let selected = properties.is_some();
 +    let p = properties.unwrap_or_else(|| {
 +        let mut p = LayerProperties::new("normal");
@@ -1090,39 +2012,64 @@ index 6f91bdb..f15f5c9 100644
 +        p
 +    });
 +    let mode = BlendMode::from_key(&p.blend_key).or_else(|| super::layers_tree::blend_of(&p.blend_key)).unwrap_or(BlendMode::Normal);
-+    let combo = pc::select(ui, Rect::from_min_size(r.min, vec2(w, 28.)), "Blend mode", if selected { mode.label() } else { "" });
++    let label = |mode: BlendMode| {
++        let name = mode.label();
++        if mode.has_psd_equivalent() { format!("{}{}", &name[..1], name[1..].to_ascii_lowercase()) } else { name.to_owned() }
++    };
++    let caption = if selected { label(mode) } else { String::new() };
++    let combo = pc::select(ui, Rect::from_min_size(r.min, vec2(w, 28.)), "Blend mode", &caption);
 +    combo.context_menu(|ui| {
 +        ui.set_min_width(256.);
-+        let entries = blend_options(p.group, mode).into_iter().map(|(m, title)| Entry::new(m.key().to_owned(), title)).collect::<Vec<_>>();
-+        let original = craft::layers::ui::rows::BlendRows::new(selected.then_some(&p), &entries);
-+        edits.fields.extend(original.show(ui).events);
++        let entries = tree.blend_modes(p.group, &p.blend_key);
++        edits.fields.extend(craft::layers::ui::rows::BlendRows::new(selected.then_some(&p), &entries).show(ui).events);
 +    });
++    let preview_key = ui.make_persistent_id(("blend-hover", doc));
++    let mut active = false;
 +    if p.editable {
-+        let preview_key = key.with("blend-hover");
-+        let active = egui::Popup::menu(&combo)
++        let screen = ui.ctx().content_rect();
++        let above = combo.rect.top() - screen.top() - 12.;
++        let below = screen.bottom() - combo.rect.bottom() - 12.;
++        let open_above = below < 420. && above > below;
++        let height = if open_above { above } else { below }.clamp(36., 420.);
++        let anchor = if open_above { egui::RectAlign::TOP_START } else { egui::RectAlign::BOTTOM_START };
++        let popup = pc::menu(&combo, 200.).id(combo.id.with("blend-values")).align(anchor).align_alternatives(&[]);
++        active = popup
 +            .show(|ui| {
-+                egui::ScrollArea::vertical().max_height(400.).show(ui, |ui| {
-+                    for (value, label) in blend_options(p.group, mode) {
-+                        let pick = ui.selectable_label(value == mode, label);
-+                        if pick.hovered() {
++                pc::menu_body(ui, 200.);
++                let entries = tree.blend_modes(p.group, &p.blend_key);
++                egui::ScrollArea::vertical().id_salt(key).max_height(height - 8.).auto_shrink([false, true]).show(ui, |ui| {
++                    for entry in entries {
++                        let Some(next) = entry.value() else {
++                            pc::rule(ui);
++                            continue;
++                        };
++                        let Some(value) = BlendMode::from_key(next).or_else(|| super::layers_tree::blend_of(next)) else { continue };
++                        let pick = pc::menu_row(ui, &label(value), Some(value == mode), entry.is_enabled());
++                        if pick.hovered() || pick.has_focus() {
 +                            edits.hover = Some(value);
 +                        }
-+                        if pick.clicked() {
-+                            edits.fields.push(LayerPropertyEdit::Blend(EditEvent::set(
-+                                Mixed::Same(p.blend_key.clone()),
-+                                value.key().to_owned(),
-+                                "Blend mode".into(),
-+                                None,
-+                            )));
++                        if pick.clicked() && entry.is_enabled() {
++                            if value != mode {
++                                edits.fields.push(LayerPropertyEdit::Blend(EditEvent::set(
++                                    Mixed::Same(p.blend_key.clone()),
++                                    next.clone(),
++                                    "Blend mode".into(),
++                                    None,
++                                )));
++                            }
++                            edits.hover = None;
 +                            ui.close();
 +                        }
 +                    }
 +                });
 +            })
 +            .is_some();
-+        edits.preview = active || ui.ctx().data(|d| d.get_temp::<bool>(preview_key).unwrap_or(false));
-+        ui.ctx().data_mut(|d| d.insert_temp(preview_key, active));
++        if active {
++            pc::focus_ring(ui, combo.rect);
++        }
 +    }
++    edits.preview = active || ui.ctx().data(|d| d.get_temp::<bool>(preview_key).unwrap_or(false));
++    ui.ctx().data_mut(|d| d.insert_temp(preview_key, active));
 +    for (index, label, value) in [(0, "Opacity", p.opacity), (1, "Fill", p.fill)] {
 +        let r = Rect::from_min_size(pos2(r.right() - 104., r.top() + 36. * index as f32), vec2(104., 28.));
 +        let pct = (value * 100.).round() / 100.;
@@ -1175,16 +2122,18 @@ index 6f91bdb..f15f5c9 100644
 +    let t = crate::theme::Tokens::get(ui.ctx());
 +    ui.painter().hline(r.x_range(), r.bottom() - 39.5, (1., t.separator));
 +    let mut choose = |ui: &mut egui::Ui, style: bool| {
++        super::photo_ui::menu_body(ui, 240.);
 +        let options = if style { &state.style_menu } else { &state.adjustment_menu };
 +        for entry in options {
 +            if let Some(id) = entry.value() {
-+                if ui.add_enabled(entry.is_enabled(), egui::Button::new(entry.label().as_str()).frame_when_inactive(false)).clicked() {
++                if super::photo_ui::menu_row(ui, entry.label().as_str(), entry.is_checked().then_some(true), entry.is_enabled()).clicked() && entry.is_enabled()
++                {
 +                    let picked = if style { LayersFooterAction::Style(id.clone()) } else { LayersFooterAction::Adjustment(id.clone()) };
 +                    edits.actions.push(LayersEvent::Footer(picked));
 +                    ui.close();
 +                }
 +            } else {
-+                ui.separator();
++                super::photo_ui::rule(ui);
 +            }
 +        }
 +    };
@@ -1203,7 +2152,7 @@ index 6f91bdb..f15f5c9 100644
 +        let r = Rect::from_min_size(pos2(r.right() - 188. + i as f32 * 30., r.bottom() - 34.), vec2(28., 28.));
 +        let hit = super::photo_ui::button(ui, r, icon, name, false);
 +        if i == 1 {
-+            egui::Popup::menu(&hit).show(|ui| choose(ui, true));
++            super::photo_ui::menu(&hit, 240.).id(hit.id.with("styles")).show(|ui| choose(ui, true));
 +            hit.context_menu(|ui| choose(ui, false));
 +        } else if enabled && hit.clicked() {
 +            let m = ui.input(|i| i.modifiers);
@@ -1397,6 +2346,187 @@ index adcac69..9d1be01 100644
      }
  }
  
+diff --git a/crates/ui-egui/src/panels/layers_tree.rs b/crates/ui-egui/src/panels/layers_tree.rs
+index eaa583d..8e5df3b 100644
+--- a/crates/ui-egui/src/panels/layers_tree.rs
++++ b/crates/ui-egui/src/panels/layers_tree.rs
+@@ -95,6 +95,7 @@ pub(crate) fn listed_filter(app: &PhotocraftApp) -> Option<crate::smart_ui::Filt
+ /// revision moves with every change to it, view state included, and the app's answers for its rows.
+ #[derive(MemoProps)]
+ struct LayersFacts<'a> {
++    compact_thumbs: bool,
+     doc: &'a Tracked<DocState>,
+     filter: &'a LayerFilter,
+     #[memo_props(hash = "craft-layers part: a fieldless enum")]
+@@ -138,6 +139,7 @@ pub(crate) fn model(
+         app.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+     }
+     let facts = LayersFacts {
++        compact_thumbs: compact_thumbs(app),
+         doc: st,
+         filter,
+         target: edit_target(app, st),
+@@ -189,6 +191,7 @@ fn edit_target(app: &PhotocraftApp, st: &DocState) -> LayerPart {
+ /// `Tracked`, derived from [`LayersFacts`] ([`model`]).
+ #[derive(Clone, PlainData)]
+ pub(crate) struct PhotoLayers {
++    compact_thumbs: bool,
+     doc: Arc<Document>,
+     active_layer: Option<LayerId>,
+     selected: Vec<LayerId>,
+@@ -232,6 +235,7 @@ impl PhotoLayers {
+         let ui = &app.ui;
+         let target = edit_target(app, st);
+         Self {
++            compact_thumbs: compact_thumbs(app),
+             doc: Arc::clone(&st.doc),
+             active_layer: st.active_layer,
+             selected: st.selected_layers().to_vec(),
+@@ -375,7 +379,7 @@ impl LayerTree for PhotoLayers {
+         // An Indexed Color document's Background row reads "Index" in italics; the stored name stays (#16763).
+         let index_row = doc.mode == ColorMode::Indexed && doc.is_background(l.id);
+         let mut info = LayerInfo::new(if index_row { tl!("Index").to_string() } else { l.name.clone() }, kind);
+-        info.italic = doc.is_background(l.id);
++        info.italic = index_row || (!cfg!(target_arch = "wasm32") && doc.is_background(l.id));
+         info.visible = l.visible;
+         info.label = ui_label(l.label);
+         let mut locks = LayerLocks::default();
+@@ -661,6 +665,9 @@ impl LayerTree for PhotoLayers {
+     }
+ 
+     fn thumb_aspect(&self, key: &LayerThumb<LayerId>) -> Option<ThumbAspect> {
++        if self.compact_thumbs {
++            return Some(ThumbAspect::new(38, 24));
++        }
+         let doc = self.doc();
+         // A gradient fill's preview is drawn square whatever the canvas shape (`gradient_ui::thumbnail_image`).
+         if key.kind == LayerThumbKind::Pixels && self.layer(&key.layer).is_some_and(|l| matches!(l.content, LayerContent::Fill(Fill::Gradient { .. }))) {
+@@ -1083,6 +1090,11 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
+ /// has no key of its own shows the key that runs it, as the Layer menu does: Merge Down, Merge Group and Merge Clipping
+ /// Mask show Merge Layers' key, Release Clipping Mask shows Create Clipping Mask's while that key releases.
+ fn shortcut_row(app: &PhotocraftApp, entry: Entry<String>) -> MenuRow<String> {
++    #[cfg(target_arch = "wasm32")]
++    let entry = match entry.value().and_then(|value| super::photo_icons::icon(value)) {
++        Some(icon) if entry.icon_spec().is_none() => entry.icon(icon),
++        _ => entry,
++    };
+     let key = entry.value().filter(|id| !id.starts_with("layersPanel:")).and_then(|id| {
+         let runs_it = match id.as_str() {
+             "layer.mergeDown" | "layer.mergeGroup" => Some("layer.mergeLayers"),
+@@ -1264,8 +1276,104 @@ fn rgba8(c: [f32; 4]) -> [u8; 4] {
+     c.map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8)
+ }
+ 
++fn compact_thumbs(app: &PhotocraftApp) -> bool {
++    cfg!(target_arch = "wasm32") && app.ui.layers_settings.options.thumbnail_size == ThumbSize::Small
++}
++
+ impl ThumbSource<LayerThumb<LayerId>> for PhotoThumbs<'_> {
+     fn revision(&self, key: &LayerThumb<LayerId>, request: &ThumbRequest) -> Revision {
++        let revision = self.picture_revision(key, request);
++        #[cfg(target_arch = "wasm32")]
++        if compact_thumbs(self.app) {
++            let t = crate::theme::Tokens::get(self.app.ctx());
++            return Revision::of(&(
++                revision.get(),
++                self.doc.id.0,
++                t.dark,
++                self.selected(key),
++                self.app.session.prefs().interface.clip_thumbnails_to_layer_bounds,
++                request.pixels_per_point.to_bits(),
++            ));
++        }
++        revision
++    }
++
++    fn render(&self, key: &LayerThumb<LayerId>, request: &ThumbRequest) -> ThumbRender {
++        #[cfg(target_arch = "wasm32")]
++        if compact_thumbs(self.app) {
++            let mut source = key.clone();
++            if matches!(key.kind, LayerThumbKind::Pixels | LayerThumbKind::FrameContent) {
++                source.contents = crate::layers_panel_ui::thumbnail_contents(self.app);
++            }
++            let picture = self.picture(&source, request);
++            let symbol = if key.kind == LayerThumbKind::Pixels {
++                match self.source(key).map(|l| &l.content) {
++                    Some(LayerContent::Text(_)) => super::photo_ui::coverage("Type"),
++                    Some(LayerContent::Adjustment(Adjustment::Curves { .. })) => super::photo_ui::coverage("Spline"),
++                    Some(LayerContent::Adjustment(Adjustment::HueSaturation { .. })) => super::photo_ui::coverage("SlidersHorizontal"),
++                    _ => None,
++                }
++            } else {
++                None
++            };
++            if let ThumbRender::Ready(image) = picture {
++                return ThumbRender::Ready(self.tile(key, request, Some(image), None));
++            }
++            if symbol.is_some() {
++                return ThumbRender::Ready(self.tile(key, request, None, symbol));
++            }
++            return picture;
++        }
++        self.picture(key, request)
++    }
++}
++
++impl PhotoThumbs<'_> {
++    #[cfg(target_arch = "wasm32")]
++    fn selected(&self, key: &LayerThumb<LayerId>) -> bool {
++        self.app.session.active().is_some_and(|s| s.doc.id == self.doc.id && s.selected_layers().contains(&key.layer))
++    }
++
++    /// Render just the layer list texture. The full document and the export preview
++    /// never read this buffer. Never stretch a portrait image into the landscape cell.
++    #[cfg(target_arch = "wasm32")]
++    fn tile(&self, key: &LayerThumb<LayerId>, request: &ThumbRequest, picture: Option<egui::ColorImage>, symbol: Option<&[u8]>) -> egui::ColorImage {
++        let t = crate::theme::Tokens::get(self.app.ctx());
++        let paper = if self.selected(key) { t.hover } else { t.card };
++        let scale = request.pixels_per_point.clamp(1., 8.);
++        let (w, h) = ((38. * scale).round() as usize, (24. * scale).round() as usize);
++        let mut pixels = Vec::with_capacity(w * h);
++        let factor = picture.as_ref().map_or(1., |image| (38. / image.size[0].max(1) as f32).min(24. / image.size[1].max(1) as f32));
++        for y in 0..h {
++            for x in 0..w {
++                let u = (x as f32 + 0.5) * 38. / w as f32;
++                let v = (y as f32 + 0.5) * 24. / h as f32;
++                let mut color = if symbol.is_some() || ((u / 4.) as u32 + (v / 4.) as u32) % 2 == 0 { t.hover } else { t.card };
++                if let Some(image) = &picture {
++                    let [iw, ih] = image.size;
++                    let dx = (u - 19.) / factor + iw as f32 * 0.5;
++                    let dy = (v - 12.) / factor + ih as f32 * 0.5;
++                    if dx >= 0. && dy >= 0. && dx < iw as f32 && dy < ih as f32 {
++                        color = color.blend(image.pixels[dy as usize * iw + dx as usize]);
++                    }
++                }
++                if let Some(mask) = symbol
++                    && (11.0..27.).contains(&u)
++                    && (4.0..20.).contains(&v)
++                {
++                    let i = ((v - 4.) * 2.) as usize * 32 + ((u - 11.) * 2.) as usize;
++                    color = color.blend(t.text_dim.gamma_multiply(f32::from(mask[i]) / 255.));
++                }
++                let dx = ((u - 19.).abs() - 15.).max(0.);
++                let dy = ((v - 12.).abs() - 8.).max(0.);
++                let alpha = ((4. - dx.hypot(dy)) * scale + 0.5).clamp(0., 1.);
++                pixels.push(paper.blend(color.gamma_multiply(alpha)));
++            }
++        }
++        egui::ColorImage::new([w, h], pixels)
++    }
++
++    fn picture_revision(&self, key: &LayerThumb<LayerId>, request: &ThumbRequest) -> Revision {
+         let Some(l) = self.source(key) else { return Revision::new(0) };
+         let clip = key.contents == ThumbContents::LayerBounds;
+         let generation = |s: &photocraft_raster::Surface| s.generation();
+@@ -1300,7 +1408,7 @@ impl ThumbSource<LayerThumb<LayerId>> for PhotoThumbs<'_> {
+         revision
+     }
+ 
+-    fn render(&self, key: &LayerThumb<LayerId>, request: &ThumbRequest) -> ThumbRender {
++    fn picture(&self, key: &LayerThumb<LayerId>, request: &ThumbRequest) -> ThumbRender {
+         let Some(l) = self.source(key) else { return ThumbRender::Blank };
+         let canvas = self.doc.bounds();
+         // A layer's own picture shows its artboard's board inside one; the masks show the canvas.
 diff --git a/crates/ui-egui/src/panels/options_bar.rs b/crates/ui-egui/src/panels/options_bar.rs
 index 2aa37dd..b2114ef 100644
 --- a/crates/ui-egui/src/panels/options_bar.rs
@@ -1460,10 +2590,10 @@ index 2aa37dd..b2114ef 100644
          let tool = BarTool::new(icons::tool_icon(props.tool), tl!(props.tool.label()).to_owned()).enabled(!props.warping).show(ui);
          // Photoshop: right-click the tool icon for Reset Tool / Reset All Tools.
 diff --git a/crates/ui-egui/src/panels/options_bar/navigate.rs b/crates/ui-egui/src/panels/options_bar/navigate.rs
-index e12018e..b464ad1 100644
+index e12018e..48c9d38 100644
 --- a/crates/ui-egui/src/panels/options_bar/navigate.rs
 +++ b/crates/ui-egui/src/panels/options_bar/navigate.rs
-@@ -31,6 +31,82 @@ fn move_members(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+@@ -31,6 +31,73 @@ fn move_members(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
      crate::align_bar::show(app, ui);
  }
  
@@ -1487,9 +2617,10 @@ index e12018e..b464ad1 100644
 +        tl!("Layer")
 +    };
 +    let select = pc::select(ui, Rect::from_min_max(pos2(start.right() + 8., row.top()), row.max), label, choice);
-+    egui::Popup::menu(&select).show(|ui| {
++    pc::menu(&select, 200.).show(|ui| {
++        pc::menu_body(ui, 200.);
 +        for (name, id) in [(tl!("Layer"), "layer"), (tl!("Group"), "group"), ("Off", "")] {
-+            if ui.selectable_label(choice == name, name).clicked() {
++            if pc::menu_row(ui, name, Some(choice == name), true).clicked() {
 +                o.move_auto_select = !id.is_empty();
 +                if !id.is_empty() {
 +                    o.move_target = id.to_owned();
@@ -1505,17 +2636,7 @@ index e12018e..b464ad1 100644
 +    }
 +    let label = tl!("Show transform controls");
 +    check.widget_info(|| egui::WidgetInfo::selected(egui::accesskit::Role::CheckBox, ui.is_enabled(), o.move_show_transform, label));
-+    let box_rect = Rect::from_center_size(row.left_center() + vec2(8., 0.), vec2(16., 16.));
-+    if o.move_show_transform {
-+        ui.painter().rect_filled(box_rect, 4., egui::Color32::from_gray(if t.dark { 229 } else { 23 }));
-+        pc::glyph(ui, "Check", box_rect.center(), 12., if t.dark { egui::Color32::from_gray(23) } else { egui::Color32::WHITE });
-+    } else {
-+        ui.painter().rect_stroke(box_rect, 4., (1., t.field_border), egui::StrokeKind::Inside);
-+    }
-+    if check.has_focus() {
-+        ui.painter().rect_stroke(box_rect.expand(2.), 5., (1., t.text_dim), egui::StrokeKind::Inside);
-+    }
-+    pc::text(ui, Rect::from_min_max(row.min + vec2(24., 0.), row.max), label, FontId::proportional(14.), t.text);
++    pc::check(ui, row, label, o.move_show_transform, check.has_focus());
 +    let row = pc::row(ui, 28.);
 +    for (i, (icon, label, id)) in [
 +        ("AlignStartVertical", "Align left edges", "layer.align.leftEdges"),
@@ -1605,12 +2726,79 @@ index dd0e14d..b5d903d 100644
      let owned = panel.to_owned();
      // Brush Settings is a transient window (#17659): it shares the Brushes tab group, which is an icon, so a toggle
      // (F5) that finds it in front closes it as it did when it floated, and does not only close the flyout. A locked
+diff --git a/crates/ui-egui/src/panels/photo_icons.rs b/crates/ui-egui/src/panels/photo_icons.rs
+new file mode 100644
+index 0000000..212fb40
+--- /dev/null
++++ b/crates/ui-egui/src/panels/photo_icons.rs
+@@ -0,0 +1,61 @@
++//! Menu icons for the web layers panel. Lucide paths from the Work System icon set.
++//! See the accompanying licenses/Lucide.txt for the ISC and MIT notices.
++use super::layers_tree::{MASK_OPTIONS, RENAME};
++use craft::behavior::IconId;
++use craft::ui::primitives::{AppIcons, IconSpec};
++
++pub(crate) static ICONS:AppIcons=AppIcons::new("photo-layer-menu",Some(1.75),&[
++    ("photo-SlidersHorizontal",br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75"><path d="M10 5H3"></path><path d="M12 19H3"></path><path d="M14 3v4"></path><path d="M16 17v4"></path><path d="M21 12h-9"></path><path d="M21 19h-5"></path><path d="M21 5h-7"></path><path d="M8 10v4"></path><path d="M8 12H3"></path></svg>"#),
++    ("photo-Blend",br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75"><circle cx="15" cy="9" r="7"></circle><circle cx="9" cy="15" r="7"></circle></svg>"#),
++    ("photo-Copy",br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"></rect><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"></path></svg>"#),
++    ("photo-Trash2",br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75"><path d="M10 11v6"></path><path d="M14 11v6"></path><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"></path><path d="M3 6h18"></path><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>"#),
++    ("photo-SquarePen",br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75"><path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"></path></svg>"#),
++    ("photo-Replace",br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75"><path d="M14 4a1 1 0 0 1 1-1"></path><path d="M15 10a1 1 0 0 1-1-1"></path><path d="M21 4a1 1 0 0 0-1-1"></path><path d="M21 9a1 1 0 0 1-1 1"></path><path d="m3 7 3 3 3-3"></path><path d="M6 10V5a2 2 0 0 1 2-2h2"></path><rect x="3" y="14" width="7" height="7" rx="1"></rect></svg>"#),
++    ("photo-Grid3x3",br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75"><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M3 9h18"></path><path d="M3 15h18"></path><path d="M9 3v18"></path><path d="M15 3v18"></path></svg>"#),
++    ("photo-SquareArrowDown",br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75"><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M12 8v8"></path><path d="m8 12 4 4 4-4"></path></svg>"#),
++    ("photo-Link2",br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75"><path d="M9 17H7A5 5 0 0 1 7 7h2"></path><path d="M15 7h2a5 5 0 1 1 0 10h-2"></path><line x1="8" x2="16" y1="12" y2="12"></line></svg>"#),
++    ("photo-Merge",br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75"><path d="m8 6 4-4 4 4"></path><path d="M12 2v10.3a4 4 0 0 1-1.172 2.872L4 22"></path><path d="m20 22-5-5"></path></svg>"#),
++    ("photo-Layers",br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75"><path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z"></path><path d="M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12"></path><path d="M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17"></path></svg>"#),
++    ("photo-Lock",br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>"#),
++    ("photo-Eye",br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"></path><circle cx="12" cy="12" r="3"></circle></svg>"#),
++    ("photo-EyeOff",br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75"><path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"></path><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"></path><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"></path><path d="m2 2 20 20"></path></svg>"#),
++    ("photo-FolderPlus",br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75"><path d="M12 10v6"></path><path d="M9 13h6"></path><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"></path></svg>"#),
++    ("photo-SquarePlus",br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75"><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M8 12h8"></path><path d="M12 8v8"></path></svg>"#),
++    ("photo-Frame",br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75"><line x1="22" x2="2" y1="6" y2="6"></line><line x1="22" x2="2" y1="18" y2="18"></line><line x1="6" x2="6" y1="2" y2="22"></line><line x1="18" x2="18" y1="2" y2="22"></line></svg>"#),
++    ("photo-FileOutput",br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75"><path d="M14 2v5a1 1 0 001 1h5"></path><path d="M4 9.344V4a2 2 0 012-2h8a2.4 2.4 0 011.706.706l3.588 3.588A2.4 2.4 0 0120 8v12a2 2 0 01-2 2H6a2 2 0 01-1.821-1.172"></path><path d="m7 12-3 3"></path><path d="m7 18-3-3h8"></path></svg>"#),
++    ("photo-RectangleCircle",br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75"><path d="M14 4v16H3a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z"></path><circle cx="14" cy="12" r="8"></circle></svg>"#),
++    ("photo-Sparkles",br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75"><path d="M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z"></path><path d="M20 2v4"></path><path d="M22 4h-4"></path><circle cx="4" cy="20" r="2"></circle></svg>"#),
++    ("photo-Type",br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75"><path d="M12 4v16"></path><path d="M4 7V5a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v2"></path><path d="M9 20h6"></path></svg>"#),
++]);
++
++pub(super) fn icon(command: &str) -> Option<IconSpec<'static>> {
++    let key = match command {
++        "layer.properties" | "layer.layerProperties" | "layer.layerContentOptions" | MASK_OPTIONS => "photo-SlidersHorizontal",
++        "layer.layerStyle.blendingOptions" => "photo-Blend",
++        "layer.duplicate" | "layer.smartObjects.newSmartObjectViaCopy" | "layer.copyCSS" | "layer.copyShapeAttributes" | "layer.layerStyle.copyLayerStyle" => {
++            "photo-Copy"
++        }
++        "layer.delete" | "layer.layerMask.delete" | "layer.vectorMask.delete" => "photo-Trash2",
++        "layer.smartObjects.editContents" | RENAME => "photo-SquarePen",
++        "layer.smartObjects.replaceContents" | "layer.smartObjects.relinkToFile" => "photo-Replace",
++        s if s.starts_with("layer.rasterize.") => "photo-Grid3x3",
++        "layer.createClippingMask" | "layer.releaseClippingMask" => "photo-SquareArrowDown",
++        "layer.linkLayers" | "layer.selectLinkedLayers" | "layer.smartObjects.convertToLinked" => "photo-Link2",
++        "layer.mergeDown" | "layer.mergeVisible" | "layer.mergeGroup" | "layer.mergeLayers" => "photo-Merge",
++        "layer.flattenImage" | "layer.smartObjects.convertToLayers" => "photo-Layers",
++        "layer.lockLayers" => "photo-Lock",
++        "layer.showLayers" => "photo-Eye",
++        "layer.hideLayers" | "layer.layerStyle.hideAllEffects" => "photo-EyeOff",
++        "layer.new.groupFromLayers" | "layer.new.group" => "photo-FolderPlus",
++        "layer.new.layer" | "layer.new.layerFromBackground" | "layer.layerStyle.createLayer" => "photo-SquarePlus",
++        "layer.frame.convert" | "layer.new.frameFromLayers" | "layer.new.artboard" | "layer.new.artboardFromGroup" | "layer.new.artboardFromLayers" => {
++            "photo-Frame"
++        }
++        "layer.quickExportAsPng" | "layer.exportAs" | "layer.smartObjects.exportContents" => "photo-FileOutput",
++        s if s.starts_with("layer.layerMask.") || s.starts_with("layer.vectorMask.") => "photo-RectangleCircle",
++        s if s.starts_with("layer.layerStyle.") => "photo-Sparkles",
++        s if s.starts_with("type.") => "photo-Type",
++        _ => return None,
++    };
++    Some(IconSpec::svg(IconId::new(key)))
++}
 diff --git a/crates/ui-egui/src/panels/photo_ui.rs b/crates/ui-egui/src/panels/photo_ui.rs
 new file mode 100644
-index 0000000..43cd23f
+index 0000000..3d4e5b3
 --- /dev/null
 +++ b/crates/ui-egui/src/panels/photo_ui.rs
-@@ -0,0 +1,263 @@
+@@ -0,0 +1,433 @@
 +//! Work System interface controls. Document pixels and fonts never pass through this module.
 +use crate::theme::{Tokens, medium};
 +use egui::{Align2, Color32, FontId, Rect, Response, Sense, Ui, pos2, vec2};
@@ -1701,15 +2889,78 @@ index 0000000..43cd23f
 +    "Pentagon",
 +    "PaintbrushVertical",
 +    "Tangent",
++    "ZoomOut",
++    "Layers",
++    "ImagePlus",
++    "SlidersHorizontal",
++    "X",
++    "FilePlus",
++    "RotateCcw",
++    "FolderInput",
++    "SquareArrowDown",
++    "SquareSplitHorizontal",
 +];
++
++/// A guest-only theme for the suite's own list, menu and selection components.
++/// Do not install it in the raster, color management or document text engines.
++pub fn interface_theme() -> std::sync::Arc<craft::theme::ThemeDef> {
++    use craft::theme::{ColorToken::*, Rgba, ThemeDef, builtins};
++    use std::sync::{Arc, LazyLock};
++    static THEME: LazyLock<Arc<ThemeDef>> = LazyLock::new(|| {
++        let mut theme = builtins().iter().find(|t| t.id.as_str() == "craft.pro").unwrap_or(&builtins()[0]).clone();
++        theme.shape = None;
++        for (dark, pins) in [(false, &mut theme.pins.light), (true, &mut theme.pins.dark)] {
++            let tone = |light, night| {
++                let n = if dark { night } else { light };
++                Rgba::rgb(n, n, n)
++            };
++            let bg = tone(255, 10);
++            let fg = tone(0, 255);
++            let hover = tone(245, 23);
++            let line = tone(242, 22);
++            for (key, color) in [
++                (SurfacePanel, bg),
++                (SurfaceChrome, bg),
++                (SurfaceRaised, bg),
++                (SurfaceSunken, hover),
++                (SurfaceControl, tone(255, 21)),
++                (TextNormal, fg),
++                (TextMuted, tone(115, 163)),
++                (TextDisabled, tone(128, 132)),
++                (TextOnSelected, fg),
++                (LineDivider, line),
++                (LineBorder, line),
++                (LineFrame, line),
++                (LineMark, fg),
++                (LineControlEdge, tone(229, 64)),
++                (LineFocus, tone(212, 64)),
++                (StateHover, hover),
++                (StateSelected, hover),
++                (StateSelectedHover, hover),
++                (OverlayHandleFill, bg),
++                (OverlayHandleStroke, fg),
++            ] {
++                pins.refs.remove(&key);
++                pins.colors.insert(key, color);
++            }
++        }
++        Arc::new(theme)
++    });
++    Arc::clone(&THEME)
++}
++
++pub(super) fn coverage(name: &str) -> Option<&'static [u8]> {
++    const DATA: &[u8] = include_bytes!(concat!(env!("WS_PHOTO_FONT_DIR"), "lucide.alpha"));
++    let at = GLYPHS.iter().position(|&key| key == name)? * 1024;
++    DATA.get(at..at + 1024)
++}
 +
 +// Keep the texture handles on this canvas. A glyph is uploaded only on first use.
 +pub fn glyph(ui: &Ui, name: &str, center: egui::Pos2, size: f32, ink: Color32) {
-+    const DATA: &[u8] = include_bytes!(concat!(env!("WS_PHOTO_FONT_DIR"), "lucide.alpha"));
-+    let Some(index) = GLYPHS.iter().position(|&key| key == name) else { return };
-+    let id = egui::Id::unique(("photo-glyph", index));
++    let Some(data) = coverage(name) else { return };
++    let id = egui::Id::unique(("photo-glyph", name));
 +    let tex = ui.ctx().data(|d| d.get_temp::<egui::TextureHandle>(id)).unwrap_or_else(|| {
-+        let pixels = DATA[index * 1024..(index + 1) * 1024].iter().map(|&alpha| Color32::from_white_alpha(alpha)).collect();
++        let pixels = data.iter().map(|&alpha| Color32::from_white_alpha(alpha)).collect();
 +        let tex = ui.ctx().load_texture(format!("photo-{name}"), egui::ColorImage::new([32, 32], pixels), egui::TextureOptions::LINEAR);
 +        ui.ctx().data_mut(|d| d.insert_temp(id, tex.clone()));
 +        tex
@@ -1751,17 +3002,73 @@ index 0000000..43cd23f
 +    glyph(ui, name, r.center(), 16., Tokens::get(ui.ctx()).text_dim);
 +    resp.on_hover_text(label)
 +}
++// Use the same choice rows for the tool options, blend modes and footer pickers.
++// The anchor is measured in guest points, so flipping also works inside the narrow drawer.
++pub fn menu<'a>(trigger: &Response, width: f32) -> egui::Popup<'a> {
++    let t = Tokens::get(&trigger.ctx);
++    let frame = egui::Frame::NONE.inner_margin(3.).fill(t.card).corner_radius(10.).stroke((1., t.separator)).shadow(egui::epaint::Shadow {
++        offset: [0, 4],
++        blur: 6,
++        spread: 0,
++        color: t.text.gamma_multiply(0.10),
++    });
++    egui::Popup::menu(trigger).frame(frame).width(width).gap(4.)
++}
++
++pub fn menu_body(ui: &mut Ui, width: f32) {
++    ui.set_width((width - 8.).min(ui.ctx().content_rect().width() - 24.).max(1.));
++    ui.spacing_mut().item_spacing.y = 0.;
++}
++
++pub fn menu_row(ui: &mut Ui, label: &str, check: Option<bool>, enabled: bool) -> Response {
++    let t = Tokens::get(ui.ctx());
++    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.), if enabled { Sense::click() } else { Sense::hover() });
++    resp.widget_info(|| egui::WidgetInfo::selected(egui::accesskit::Role::MenuItem, enabled, check == Some(true), label));
++    if enabled && (resp.hovered() || resp.has_focus()) {
++        ui.painter().rect_filled(r, 8., t.hover);
++    }
++    if resp.gained_focus() {
++        resp.scroll_to_me(None);
++    }
++    let ink = if enabled { t.text } else { t.text.gamma_multiply(0.5) };
++    let mut label_rect = r.shrink2(vec2(6., 0.));
++    if let Some(checked) = check {
++        if checked {
++            glyph(ui, "Check", label_rect.right_center() - vec2(8., 0.), 16., ink);
++        }
++        label_rect.max.x -= 22.;
++    }
++    text(ui, label_rect, label, FontId::proportional(14.), ink);
++    resp
++}
++
++pub fn rule(ui: &mut Ui) {
++    let r = row(ui, 9.);
++    ui.painter().hline(r.expand(4.).x_range(), r.center().y, (1., Tokens::get(ui.ctx()).separator));
++}
++
++pub fn focus_ring(ui: &Ui, rect: Rect) {
++    let ring = Color32::from_gray(if Tokens::get(ui.ctx()).dark { 64 } else { 212 });
++    ui.painter().rect_stroke(rect.expand(3.), 11., (3., ring), egui::StrokeKind::Inside);
++}
 +pub fn input(ui: &Ui, r: Rect, focus: bool) {
 +    let t = Tokens::get(ui.ctx());
 +    ui.painter().rect_filled(r, 8., t.field);
-+    ui.painter().rect_stroke(r, 8., (1., if focus { t.text_dim } else { t.field_border }), egui::StrokeKind::Inside);
++    ui.painter().rect_stroke(r, 8., (1., t.field_border), egui::StrokeKind::Inside);
++    if focus {
++        focus_ring(ui, r);
++    }
 +}
 +pub fn select(ui: &Ui, r: Rect, label: &str, value: &str) -> Response {
 +    let t = Tokens::get(ui.ctx());
 +    let resp = ui.interact(r, ui.make_persistent_id(("photo-select", label)), Sense::click());
 +    resp.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::ComboBox, ui.is_enabled(), label));
-+    input(ui, r, resp.has_focus());
-+    if resp.hovered() {
++    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
++    input(ui, r, false);
++    if open || resp.has_focus() {
++        focus_ring(ui, r);
++    }
++    if !open && resp.hovered() {
 +        ui.painter().rect_filled(r.shrink(1.), 7., t.hover);
 +    }
 +    text(ui, Rect::from_min_max(r.min + vec2(9., 0.), r.max - vec2(25., 0.)), value, FontId::proportional(14.), t.text);
@@ -1783,7 +3090,7 @@ index 0000000..43cd23f
 +    input(ui, r, draft.is_some());
 +    let font = FontId::proportional(14.);
 +    let prefix = ui.painter().text(r.left_center() + vec2(9., 0.), Align2::LEFT_CENTER, label, font.clone(), t.text_dim);
-+    let inner = Rect::from_min_max(pos2(prefix.right() + 6., r.top() + 2.), r.max - vec2(4., 2.));
++    let inner = Rect::from_min_max(pos2(prefix.right() + 6., r.top() + 2.), r.max - vec2(if unit == "%" { 2. } else { 4. }, 2.));
 +    if !inner.is_positive() {
 +        return None;
 +    }
@@ -1823,7 +3130,11 @@ index 0000000..43cd23f
 +    }
 +    text(ui, value_box, &string, font, t.text);
 +    response.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::SpinButton, ui.is_enabled(), format!("{label} {string}")));
++    if response.gained_focus() {
++        response.scroll_to_me(None);
++    }
 +    if response.clicked() {
++        response.scroll_to_me(None);
 +        ui.ctx().data_mut(|d| d.insert_temp(id, Draft { initial: value, value: display }));
 +        ui.ctx().memory_mut(|m| m.request_focus(id));
 +    }
@@ -1834,14 +3145,12 @@ index 0000000..43cd23f
 +    response.on_hover_cursor(egui::CursorIcon::ResizeHorizontal).on_hover_text(string);
 +    None
 +}
-+pub fn compact(ui: &Ui) -> bool {
-+    ui.ctx().content_rect().height() <= 784.
-+}
++pub const INSET: f32 = 16.;
++pub const ROW_GAP: f32 = 10.;
 +pub fn divider(ui: &mut Ui) {
-+    let gap = if compact(ui) { 4. } else { 8. };
-+    let line = row(ui, 9.);
-+    ui.painter().hline(line.expand(16.).x_range(), line.center().y, (1., Tokens::get(ui.ctx()).separator));
-+    ui.spacing_mut().item_spacing.y = gap;
++    // The layout already leaves one row gap above and below the rule.
++    let line = row(ui, 1. + 2. * (INSET - ROW_GAP));
++    ui.painter().hline(line.expand(INSET).x_range(), line.center().y, (1., Tokens::get(ui.ctx()).separator));
 +}
 +
 +// The suite tree owns rename, multiselect, reveal, mask targets, keyboard focus,
@@ -1874,11 +3183,77 @@ index 0000000..43cd23f
 +        }
 +    });
 +}
++
++pub fn check(ui: &Ui, row: Rect, label: &str, checked: bool, focused: bool) {
++    let t = Tokens::get(ui.ctx());
++    let box_rect = Rect::from_center_size(row.left_center() + vec2(8., 0.), vec2(16., 16.));
++    if checked {
++        ui.painter().rect_filled(box_rect, 4., Color32::from_gray(if t.dark { 229 } else { 23 }));
++        glyph(ui, "Check", box_rect.center(), 12., if t.dark { Color32::from_gray(23) } else { Color32::WHITE });
++    } else {
++        ui.painter().rect_stroke(box_rect, 4., (1., t.field_border), egui::StrokeKind::Inside);
++    }
++    if focused {
++        ui.painter().rect_stroke(box_rect.expand(2.), 5., (1., t.text_dim), egui::StrokeKind::Inside);
++    }
++    text(ui, Rect::from_min_max(row.min + vec2(24., 0.), row.max), label, FontId::proportional(14.), t.text);
++}
++
++/// Return pointer position and keyboard steps separately. Each native property
++/// owns its range and precision, including the origin of a bipolar control.
++pub fn slider(ui: &Ui, r: Rect, label: &str, value: f32, bipolar: bool) -> (Option<f32>, i32, Response) {
++    let t = Tokens::get(ui.ctx());
++    let response = ui.interact(r, ui.make_persistent_id(("slider", label)), Sense::click_and_drag());
++    response.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Slider, ui.is_enabled(), label));
++    let point = if response.clicked() || response.dragged() {
++        response.interact_pointer_pos().map(|at| ((at.x - r.left()) / r.width().max(1.)).clamp(0., 1.))
++    } else {
++        None
++    };
++    let step = if response.has_focus() {
++        ui.input(|i| {
++            i32::from(i.key_pressed(egui::Key::ArrowRight) || i.key_pressed(egui::Key::ArrowUp))
++                - i32::from(i.key_pressed(egui::Key::ArrowLeft) || i.key_pressed(egui::Key::ArrowDown))
++        })
++    } else {
++        0
++    };
++    let y = r.center().y;
++    let x = r.left() + point.unwrap_or(value).clamp(0., 1.) * r.width();
++    let base = if bipolar { r.center().x } else { r.left() };
++    ui.painter().rect_filled(Rect::from_center_size(r.center(), vec2(r.width(), 4.)), 2., t.canvas);
++    ui.painter().rect_filled(Rect::from_two_pos(pos2(base, y - 2.), pos2(x, y + 2.)), 2., Color32::from_gray(if t.dark { 229 } else { 23 }));
++    let center = pos2(x, y);
++    let ring = Color32::from_gray(if t.dark { 64 } else { 212 });
++    if response.has_focus() {
++        ui.painter().circle_stroke(center, 8., (2., ring));
++    }
++    ui.painter().circle_filled(center, 6., ring);
++    ui.painter().circle_filled(center, 5., Color32::WHITE);
++    (point, step, response)
++}
 diff --git a/crates/ui-egui/src/panels/properties.rs b/crates/ui-egui/src/panels/properties.rs
-index d631e62..9cba4e7 100644
+index d631e62..ace0de7 100644
 --- a/crates/ui-egui/src/panels/properties.rs
 +++ b/crates/ui-egui/src/panels/properties.rs
-@@ -91,7 +91,7 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
+@@ -57,6 +57,16 @@ fn kind_label(layer: &Layer) -> String {
+     }
+ }
+ 
++#[cfg(target_arch = "wasm32")]
++pub(super) fn hue_layer(app: &PhotocraftApp) -> bool {
++    let Some(st) = app.session.active() else { return false };
++    let Some(l) = st.active_layer.and_then(|id| st.doc.layer(id)) else { return false };
++    st.selected_layers().len() == 1
++        && matches!(&l.content, LayerContent::Adjustment(photocraft_doc::Adjustment::HueSaturation { .. }))
++        && !crate::mask_props_ui::targeted(app, l)
++        && !crate::mask_props_ui::vector_targeted(app, l)
++}
++
+ /// The Properties panel body: the document and layer properties, mask properties when a mask
+ /// thumbnail is targeted, and an adjustment layer's controls. The target (document, active layer,
+ /// mask targets, the layer the panel was opened for) keys the inspector, so a field's typing or
+@@ -91,7 +101,7 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
          _ => Body::Layer,
      };
      let adjustment = shown == Body::Layer && layer.is_some_and(|l| matches!(l.content, LayerContent::Adjustment(_)));
@@ -1887,7 +3262,7 @@ index d631e62..9cba4e7 100644
      // The Document properties are headed by the document, as production's panel is.
      inspector = match layer {
          Some(l) if shown != Body::Document => {
-@@ -99,7 +99,7 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
+@@ -99,7 +109,7 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
          }
          _ => inspector.header(tl!("Document")).icon(IconSpec::svg(IconId::new("file"))),
      };
@@ -1896,7 +3271,7 @@ index d631e62..9cba4e7 100644
          if selected > 1 && matches!(shown, Body::Document | Body::Layer) {
              crate::layer_props_ui::combine_shapes(app, ui);
          }
-@@ -119,7 +119,47 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
+@@ -119,7 +129,59 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
              Body::Document => document_body(app, ui, selected),
              Body::Layer => layer_body(app, ui, layer, components),
          }
@@ -1908,15 +3283,26 @@ index d631e62..9cba4e7 100644
 +    {
 +        // Keep the complete inspector scrollable, including the tool group on short panes.
 +        let _ = inspector;
++        use super::photo_ui::{INSET, ROW_GAP};
 +        egui::ScrollArea::vertical().id_salt(("photo-properties", target)).auto_shrink([false, false]).show(ui, |ui| {
 +            // Freeze the offered width before any field or toolbar measures itself.
 +            // A long title or a popup trigger must not widen the next section.
-+            let width = (ui.available_width().min(ui.clip_rect().width()) - 32.).max(1.);
++            ui.add_space(INSET);
++            let width = (ui.available_width().min(ui.clip_rect().width()) - 2. * INSET).max(1.);
 +            let mut rect = ui.available_rect_before_wrap();
-+            rect.min.x += 16.;
++            rect.min.x += INSET;
 +            rect.max.x = rect.left() + width;
 +            ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-+                ui.spacing_mut().item_spacing.y = if super::photo_ui::compact(ui) { 4. } else { 8. };
++                ui.spacing_mut().item_spacing.y = ROW_GAP;
++                if adjustment
++                    && hue_layer(app)
++                    && let Some(l) = layer
++                {
++                    super::work_system::info_row(ui, &l.name, &kind_label(l), true);
++                    content(app, ui);
++                    ui.add_space(INSET - ROW_GAP);
++                    return;
++                }
 +                if super::options_bar::move_settings_visible(app) {
 +                    ui.scope(|ui| {
 +                        ui.set_width(width);
@@ -1939,12 +3325,23 @@ index d631e62..9cba4e7 100644
 +                    ui.set_width(width);
 +                    content(app, ui);
 +                });
++                ui.add_space(INSET - ROW_GAP);
 +            });
 +        });
 +    }
      adjustment
  }
  
+@@ -150,6 +212,9 @@ fn layer_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, compone
+ /// visibility, delete) the reference application ends them with (#18411).
+ fn adjustment_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj: &photocraft_doc::Adjustment) {
+     crate::adjust_editors::layer_editor(app, ui, id, adj);
++    #[cfg(target_arch = "wasm32")]
++    super::photo_ui::divider(ui);
++    #[cfg(not(target_arch = "wasm32"))]
+     ui.add_space(6.0);
+     super::adjustment_bottom_row::row(app, ui, id, adj);
+ }
 diff --git a/crates/ui-egui/src/panels/toolbar.rs b/crates/ui-egui/src/panels/toolbar.rs
 index d3d4fcb..e5d5cde 100644
 --- a/crates/ui-egui/src/panels/toolbar.rs
@@ -2167,10 +3564,10 @@ index d3d4fcb..e5d5cde 100644
 +}
 diff --git a/crates/ui-egui/src/panels/work_system.rs b/crates/ui-egui/src/panels/work_system.rs
 new file mode 100644
-index 0000000..7411059
+index 0000000..2c7d1c7
 --- /dev/null
 +++ b/crates/ui-egui/src/panels/work_system.rs
-@@ -0,0 +1,611 @@
+@@ -0,0 +1,614 @@
 +//! One Work System guest owns one canvas. Keep document commands inside this instance:
 +//! only the header's fixed command ids cross the wasm boundary, never command parameters.
 +use super::{PhotocraftApp, photo_ui as pc, registry, toolbar};
@@ -2518,10 +3915,9 @@ index 0000000..7411059
 +    header.max.y = (header.top() + 44.0).min(body.bottom());
 +    body.min.y = header.bottom();
 +    ui.painter().hline(header.x_range(), header.bottom() - 0.5, (1.0, t.separator));
-+    let compact = header.width() < 270.;
-+    let padding = if compact { 6. } else { 8. };
-+    let mut strip = region(ui, "tabs", header.shrink2(vec2(8., 0.)));
-+    strip.spacing_mut().item_spacing.x = 2.;
++    // A long localized label can scroll. Neither hover nor selection adds a fill.
++    let mut strip = region(ui, "tabs", Rect::from_min_max(header.min + vec2(16., 0.), header.max));
++    strip.spacing_mut().item_spacing.x = 16.;
 +    egui::ScrollArea::horizontal().id_salt("labels").auto_shrink([false, false]).show(&mut strip, |ui| {
 +        ui.horizontal_centered(|ui| {
 +            for (index, id) in ids.iter().enumerate() {
@@ -2529,7 +3925,7 @@ index 0000000..7411059
 +                let label = (panel.label)();
 +                let font = crate::theme::medium(14.);
 +                let width = ui.painter().layout_no_wrap(label.clone(), font.clone(), t.text).size().x.ceil();
-+                let (r, resp) = ui.allocate_exact_size(vec2(width + 2. * padding, 28.), egui::Sense::click());
++                let (r, resp) = ui.allocate_exact_size(vec2(width, header.height() - 1.), egui::Sense::click());
 +                if resp.clicked() {
 +                    selected = index;
 +                }
@@ -2538,13 +3934,12 @@ index 0000000..7411059
 +                }
 +                let active = index == selected;
 +                resp.widget_info(|| egui::WidgetInfo::selected(egui::accesskit::Role::Tab, ui.is_enabled(), active, &label));
-+                if active || resp.hovered() {
-+                    ui.painter().rect_filled(r, 8., t.hover);
++                if active {
++                    let line = Rect::from_min_max(pos2(r.left(), header.bottom() - 3.), pos2(r.right(), header.bottom() - 1.));
++                    ui.painter().rect_filled(line, 0., t.text);
 +                }
-+                if resp.has_focus() {
-+                    ui.painter().rect_stroke(r, 8., (1., t.text_dim), egui::StrokeKind::Inside);
-+                }
-+                ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, &label, font, if active { t.text } else { t.text_dim });
++                let ink = if active || resp.hovered() || resp.has_focus() { t.text } else { t.text_dim };
++                ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, &label, font, ink);
 +                resp.context_menu(|ui| {
 +                    if *id == "layers" {
 +                        super::layers::extra_controls(app, ui);
@@ -2560,12 +3955,8 @@ index 0000000..7411059
 +    if body.is_positive() {
 +        let id = ids[selected];
 +        let mut inner = body;
-+        if id != "layers" {
-+            if id == "properties" {
-+                inner.min.y += if pc::compact(ui) { 8. } else { 12. };
-+            } else {
-+                inner = inner.shrink2(vec2(16., 12.));
-+            }
++        if !matches!(id, "layers" | "properties" | "history") {
++            inner = inner.shrink2(vec2(16., 12.));
 +        }
 +        if inner.is_positive() {
 +            let mut panel = region(ui, id, inner);
@@ -2586,18 +3977,26 @@ index 0000000..7411059
 +    let (upper, lower) = GUEST.with_borrow(|g| (g.upper, g.lower));
 +    let mut rect = rect;
 +    rect.min.x += 1.;
-+    let short = pc::compact(ui);
-+    let mut desired = if short { 366. } else { 414. };
++    // The inspector consumes only the sections it shows. Reserve a usable, independently
++    // scrollable layer stack below it, even when the selected object has a long source path.
++    let section = |heights: &[f32]| 2. * pc::INSET + heights.iter().sum::<f32>() + pc::ROW_GAP * (heights.len() - 1) as f32;
++    let mut desired = 44. + section(&[20., 28., 20., 28.]) + 1. + section(&[20., 20., 28.]) + 1. + section(&[20., 28., 28.]);
 +    if upper == 0 && super::options_bar::move_settings_visible(app) {
 +        let source = active_smart(app).and_then(|id| GUEST.with_borrow(|g| g.editable.then(|| g.sources.iter().any(|row| row.0 == id))));
 +        if source != Some(true) {
-+            desired -= if short { 24. } else { 28. };
++            desired -= pc::ROW_GAP + 20.;
 +        }
 +        if source.is_none() {
-+            desired -= if short { 32. } else { 36. };
++            desired -= pc::ROW_GAP + 28.;
 +        }
 +    }
-+    let split = rect.top() + f32::min(desired, rect.height() - (rect.height() * 0.65).min(361.));
++    if UPPER[upper] == "properties" && super::properties::hue_layer(app) {
++        desired = 44. + section(&[20., 28., 28.]) + 1. + section(&[28., 28., 28., 20.]) + 1. + section(&[28.]);
++    }
++    if UPPER[upper] == "history" {
++        desired = 44. + super::history::list_height(app);
++    }
++    let split = rect.top() + desired.min(rect.height() - (rect.height() * 0.60).min(352.));
 +    let upper = tabs(app, &mut region(ui, "upper", Rect::from_min_max(rect.min, pos2(rect.right(), split))), &UPPER, upper);
 +    ui.painter().hline(rect.x_range(), split, (1.0, t.separator));
 +    let lower = tabs(app, &mut region(ui, "lower", Rect::from_min_max(pos2(rect.left(), split + 1.0), rect.max)), &LOWER, lower);
@@ -2691,9 +4090,10 @@ index 0000000..7411059
 +        pc::glyph(ui, "ChevronDown", zoom.right_center() - vec2(12., 0.), 16., t.text_dim);
 +        let percent = crate::canvas::active_view(app).map_or_else(String::new, |v| format!("{:.1}%", v.zoom * 100.));
 +        let fit = fit.on_hover_text(percent);
-+        egui::Popup::menu(&fit).show(|ui| {
++        pc::menu(&fit, 256.).show(|ui| {
++            pc::menu_body(ui, 256.);
 +            for (name, id) in [(tl!("Fit on screen"), "view.fitOnScreen"), ("100%", "view.actualPixels"), (tl!("Navigator"), "window.panel.navigator")] {
-+                if ui.button(name).clicked() {
++                if pc::menu_row(ui, name, None, true).clicked() {
 +                    crate::shortcut_dispatch::dispatch(app, ui.ctx(), id);
 +                    ui.close();
 +                }
@@ -2829,7 +4229,7 @@ index 62d3e8b..9dcf573 100644
      add("Inter-Medium", bundled(photocraft_text::fonts::INTER_MEDIUM.as_slice()), std::slice::from_ref(&medium));
      add("Inter-SemiBold", bundled(photocraft_text::fonts::INTER_SEMIBOLD.as_slice()), std::slice::from_ref(&semibold));
 diff --git a/crates/ui-egui/src/tools/place_action_bar.rs b/crates/ui-egui/src/tools/place_action_bar.rs
-index 027b7ed..486727b 100644
+index 027b7ed..3e67dfe 100644
 --- a/crates/ui-egui/src/tools/place_action_bar.rs
 +++ b/crates/ui-egui/src/tools/place_action_bar.rs
 @@ -15,13 +15,20 @@
@@ -2853,7 +4253,31 @@ index 027b7ed..486727b 100644
  use craft::ui::primitives::IconSpec;
  use serde_json::json;
  
-@@ -122,21 +129,138 @@ pub fn draw(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) {
+@@ -47,7 +54,12 @@ fn wanted(app: &PhotocraftApp) -> bool {
+         return false;
+     }
+     if app.dialog_open() {
++        #[cfg(not(target_arch = "wasm32"))]
+         return false;
++        #[cfg(target_arch = "wasm32")]
++        if crate::dialogs::gaussian::active(app).is_none() {
++            return false;
++        }
+     }
+     if app.ui.transform.is_some() {
+         return false;
+@@ -71,6 +83,10 @@ fn wanted(app: &PhotocraftApp) -> bool {
+         return false;
+     }
+ 
++    #[cfg(target_arch = "wasm32")]
++    if matches!(&layer.content, photocraft_doc::LayerContent::Adjustment(_)) {
++        return true;
++    }
+     is_image_layer(st, active_id)
+ }
+ 
+@@ -122,21 +138,147 @@ pub fn draw(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) {
      // Another layer or document is a new context: an unpinned bar goes back to automatic placement.
      let context = crate::state::TaskBarContext::Image { doc: st.doc.id.0, layer: active_id.0 };
      app.ui.enter_task_bar_context(context);
@@ -2898,7 +4322,12 @@ index 027b7ed..486727b 100644
 +    let Some(layer) = st.doc.layer(id) else { return };
 +    let empty = matches!(layer.content, photocraft_doc::LayerContent::Raster(_)) && !st.doc.is_background(id) && bounds(&st.doc, layer).is_empty();
 +    let available = st.doc.mode != photocraft_doc::ColorMode::Indexed && !empty;
-+    let enabled = [available, available && can_remove_background(app), available && !st.doc.is_background(id)];
++    let adjustment = matches!(&layer.content, photocraft_doc::LayerContent::Adjustment(_));
++    let enabled = [
++        available && (!adjustment || crate::menus::is_enabled(app, "select.subject")),
++        available && !adjustment && can_remove_background(app),
++        available && !st.doc.is_background(id) && (!adjustment || crate::menus::is_enabled(app, "edit.freeTransform")),
++    ];
 +    let Some(view) =
 +        craft::ui::canvas::canvas_space(&craft::ui::runtime::env::Env::of(ui).view()).map(|space| space.view).or_else(|| crate::canvas::active_view(app))
 +    else {
@@ -2923,6 +4352,9 @@ index 027b7ed..486727b 100644
 +    let bar = Rect::from_min_size(top, size);
 +    let mut next = ui.new_child(egui::UiBuilder::new().id_salt("photo-image-actions").max_rect(bar));
 +    let ui = &mut next;
++    if app.dialog_open() {
++        ui.disable();
++    }
 +    ui.shrink_clip_rect(area);
 +    let drag = ui.interact(bar, ui.make_persistent_id("move-task-bar"), egui::Sense::click_and_drag());
 +    let remember = |at: egui::Pos2, p: &mut craft::ui::canvas_controls::TaskBarPlace| {
@@ -2954,9 +4386,10 @@ index 027b7ed..486727b 100644
 +        }
 +    };
 +    drag.context_menu(&mut menu);
-+    ui.painter().rect_filled(bar.translate(vec2(0., 1.)).expand(2.), 12., egui::Color32::from_black_alpha(9));
-+    ui.painter().rect_filled(bar.expand(1.), 11., t.separator);
-+    ui.painter().rect_filled(bar, 10., if t.dark { egui::Color32::from_gray(23) } else { t.card });
++    let shadow = egui::epaint::Shadow { offset: [0, 1], blur: 3, spread: 0, color: t.text.gamma_multiply(0.10) };
++    ui.painter().add(shadow.as_shape(bar, 10.));
++    ui.painter().rect_filled(bar.expand(1.), 11., t.text.gamma_multiply(0.05));
++    ui.painter().rect_filled(bar, 10., t.card);
 +    let mut x = bar.left() + 4.;
 +    let mut chosen = None;
 +    for i in 0..3 {
@@ -3004,7 +4437,7 @@ index 027b7ed..486727b 100644
  }
  
  // ── contents ─────────────────────────────────────────────────────────────────
-@@ -150,10 +274,12 @@ pub fn draw(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) {
+@@ -150,10 +292,12 @@ pub fn draw(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) {
  /// 5. The ••• menu (More Properties, separator, Hide/Reset/Pin)
  ///
  /// For an empty pixel layer, "Add from device" shows as a text button.
@@ -3017,7 +4450,7 @@ index 027b7ed..486727b 100644
      let set_active = |app: &mut PhotocraftApp| {
          if let Some(id) = target_layer {
              app.session.set_active_layer(Some(id));
-@@ -167,6 +293,7 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>,
+@@ -167,6 +311,7 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>,
      let is_empty_pixel =
          matches!(layer.content, photocraft_doc::LayerContent::Raster(_)) && !st.doc.is_background(active_id) && bounds(&st.doc, layer).is_empty();
  
