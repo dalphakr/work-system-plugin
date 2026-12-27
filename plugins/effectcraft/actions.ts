@@ -115,6 +115,7 @@ function picker(
   const ui = dialog("Project media");
   const type = ui.select("File type");
   const choice = ui.select("Project file");
+  choice.dataset.workSystemFile = "";
   const target = ui.select("Destination");
   if (!replace) target.add(new Option("Add to composition", ""));
   const allowed = () => access.source() === source && access.editable();
@@ -132,6 +133,7 @@ function picker(
     );
     rememberChoice(space, "effectcraft.mediaType", type.value);
   });
+  add.dataset.workSystemConfirmFile = "";
   if (replace) add.textContent = "Replace footage";
   const last = preference(space, "effectcraft.mediaType");
   for (const ext of mediaExtensions)
@@ -154,10 +156,13 @@ function picker(
       );
       if (request !== generation || !ui.view.open) return;
       rows = items;
-      for (const row of items)
-        choice.add(
-          new Option(`${row.projectName} / ${row.path} · ${row.source}`),
+      for (const row of items) {
+        const option = new Option(
+          `${row.projectName} / ${row.path} · ${row.source}`,
         );
+        option.dataset.workSystemUri = row.resourceUri;
+        choice.add(option);
+      }
       choice.disabled = add.disabled = !items.length;
       ui.status.textContent = items.length
         ? "The composition links to this file. Its original stays in the project."

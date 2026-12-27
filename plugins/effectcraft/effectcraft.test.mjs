@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { fileActions } from "../craft-kit/menu.ts";
+import { pickerFixture } from "../craft-kit/picker-fixture.mjs";
 import { installActions } from "./actions.ts";
 import { showComments } from "./comments.ts";
 import { effectcraft, formats, previewTimes } from "./effectcraft.ts";
@@ -842,4 +843,32 @@ test("a rejected comment open drops only its own ruler subscription", async () =
   await Promise.resolve();
   assert.equal(canvas.layer.isConnected, false);
   assert.deepEqual(watches.at(-1), [[]]);
+});
+
+test("Import and Relink mark only the source file, never the footage destination", async (t) => {
+  const { host, open } = pickerFixture(t);
+  const { page, summary } = fixture();
+  summary.items.push({ type: "Video", id: 42, name: "Plate" });
+  const uri = "ws-file://demo/Main.motion";
+  const source = { path: doc.path, uri, media: {}, imported: false };
+  const space = { resourceUri: uri, notice: assert.fail };
+  const menu = installActions(page, space, {
+    source: () => source,
+    editable: () => true,
+    host,
+  });
+  t.after(() => {
+    space.resourceUri = undefined;
+    menu.refresh();
+  });
+  menu.selection(true, false, true);
+  const { target, confirm } = await open("project-media", "Add media");
+  assert.deepEqual(target.dataset, {});
+  target.value = "42";
+  target.onchange();
+  assert.equal(confirm.textContent, "Replace footage");
+  assert.equal(confirm.dataset.workSystemConfirmFile, "");
+  const relink = await open("relink", "Replace footage");
+  assert.deepEqual(relink.target.dataset, {});
+  assert.deepEqual(relink.target.options[0].dataset, {});
 });

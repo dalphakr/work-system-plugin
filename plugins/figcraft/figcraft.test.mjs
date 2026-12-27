@@ -4,6 +4,7 @@ import test from "node:test";
 import { documentResource } from "../craft-kit/file-resource.ts";
 import { loadFiles } from "../craft-kit/global-resource.ts";
 import { HostError } from "../craft-kit/host.ts";
+import { pickerFixture } from "../craft-kit/picker-fixture.mjs";
 import { figcraft, formats, isSourceSave } from "./figcraft.ts";
 
 const manifest = JSON.parse(
@@ -1002,5 +1003,35 @@ test("an existing draft for a deleted legacy file remains recoverable at the roo
   assert.equal(
     (await resource.write({ blob: data, ifMatch: null, revision: 7 })).etag,
     "recreated",
+  );
+});
+
+test("Add asset marks the source files and refreshes their exact URIs on format changes", async (t) => {
+  const { attachTools } = await import("./controls.ts");
+  const { host, open } = pickerFixture(t);
+  const tools = attachTools(
+    {
+      docInspect: async () => ({
+        id: source.id,
+        kind: "design",
+        selection: [],
+      }),
+      request: async () => {},
+    },
+    { resourceUri: "ws-file://demo/Art.figcraft", notice: assert.fail },
+    host,
+    { id: source.id, name },
+    { setWritable() {}, target: async () => undefined },
+    () => true,
+  );
+  t.after(() => tools.dispose());
+  tools.protect(false);
+  const { type, file } = await open("add-asset", "Add asset");
+  type.value = "ttf";
+  await type.onchange();
+  assert.equal(file.options[1].text, "2/A B.ttf · local");
+  assert.equal(
+    file.options[1].dataset.workSystemUri,
+    "ws-file://demo/2/A%20B.ttf",
   );
 });

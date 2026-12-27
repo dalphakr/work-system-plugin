@@ -203,6 +203,8 @@ export function attachTools(
     );
     const format = select("File type");
     const file = select("Project file");
+    file.input.dataset.workSystemFile = "";
+    confirm.dataset.workSystemConfirmFile = "";
     function updateTitle() {
       file.input.title = file.input.selectedOptions[0]?.text ?? "";
     }
@@ -239,8 +241,11 @@ export function attachTools(
         if (request !== ticket || !dialog.open || !available()) return;
         const entry = io.resourceUri;
         rows = files.filter((row) => projectAsset(entry, row.resourceUri));
-        for (const row of rows)
-          file.input.add(new Option([row.path, row.source].join(" · ")));
+        for (const row of rows) {
+          const option = new Option([row.path, row.source].join(" · "));
+          option.dataset.workSystemUri = row.resourceUri;
+          file.input.add(option);
+        }
         updateTitle();
         file.input.disabled = confirm.disabled = !rows.length;
         info(

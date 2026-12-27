@@ -102,6 +102,22 @@ if (files.length === 1) {
 
 On the next open, call `work-system/storage/read` with `{ scope: "document", key: "reference" }`. If `values.reference` is present, request `resources/read` again. The host checks current access before returning the content. Only a host selection can establish a remembered grant. A URI from a document or plugin settings cannot grant access. A different member, device, project, source, file, installation or release may require a new selection. If the asset is gone, changed or inaccessible, ask the user to relink it. Avoid guessing by file name.
 
+### Confirm a project file in a plugin dialog
+
+If your dialog lists project files itself, mark the visible native source select and the affirmative button in the same dialog. Put the exact `resourceUri` from each listing row on its option, including any percent encoding. Show the exact project-relative path in the option. You can also show `path · source`, `projectName / path · source`, or the resource URI. The label and visible text must agree and identify exactly one current row. The button label can use any language.
+
+```js
+sourceSelect.dataset.workSystemFile = ""
+confirmButton.dataset.workSystemConfirmFile = ""
+for (const row of files) {
+  const option = new Option(row.path)
+  option.dataset.workSystemUri = row.resourceUri
+  sourceSelect.add(option)
+}
+```
+
+The host uses the selected option’s `data-work-system-uri` when the user activates the enabled `data-work-system-confirm-file` button. Mark only the file source with `data-work-system-file`. Leave Cancel, type filters and replacement destinations unmarked. Disable confirmation while loading and when the list is empty. Reapply the URI to each new option when the list changes. The host still checks project access on read.
+
 ## Offer display options
 
 For a small number of on/off preferences, declare `displayOptions` under `extensions["work-system"]` in `plugin.json`. The host renders a Settings tab on the installed plugin’s details page. Each switch belongs to the current member, workspace and device.
