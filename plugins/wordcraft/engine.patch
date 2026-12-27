@@ -3885,10 +3885,10 @@ index d09db46..03c65d4 100644
      use crate::WordApp;
 diff --git a/crates/ui-egui/src/ribbon/home/embedded.rs b/crates/ui-egui/src/ribbon/home/embedded.rs
 new file mode 100644
-index 0000000..16e3b19
+index 0000000..e979605
 --- /dev/null
 +++ b/crates/ui-egui/src/ribbon/home/embedded.rs
-@@ -0,0 +1,451 @@
+@@ -0,0 +1,495 @@
 +//! The embedded Home tab uses the document's live state, command board and
 +//! native split menus. Keep the selection bar independent of the ribbon.
 +use super::*;
@@ -4128,11 +4128,37 @@ index 0000000..16e3b19
 +    );
 +}
 +
++// Home needs a complete type specimen, while the full native gallery crops
++// the beginning of a longer line. Resolve the document's actual run properties
++// without carrying paragraph margins, numbering or tabs into the sample.
++fn style_tile_image(doc: &wordcraft_doc::Document, style: &str, scale: f32) -> Option<egui::ColorImage> {
++    let character = doc.styles.get(style).is_some_and(|s| s.kind == wordcraft_doc::StyleKind::Character);
++    let mut props = doc.styles.para_style_props(if character { "Normal" } else { style }).1;
++    if character {
++        for base in doc.styles.chain(style) {
++            props.overlay(&base.chr);
++        }
++    }
++    let normal = doc.styles.resolve_char(Some("Normal"), &Default::default());
++    let large = props.size.is_some_and(|size| size > normal.size);
++    let (letters, size) = if large { ("AaBb", 16.) } else { ("AaBbCc", 14.) };
++    props.size = Some(size);
++    props.size_cs = Some(size);
++    props.position = Some(0.);
++    props.style = None;
++
++    // Allow for expanded tracking and stretched faces before measuring the ink.
++    let stretch = props.scale.unwrap_or(100.).clamp(100., 600.) / 100.;
++    let spacing = props.spacing.unwrap_or(0.).clamp(0., 100.);
++    let width = 220. * stretch + letters.len() as f32 * spacing;
++    crate::previews::font_sample(letters, &props, None, (width, 44., scale), wordcraft_doc::Rgb::WHITE, false)
++}
++
 +// Cache only the visible samples. Font, style, theme, and scale changes
 +// invalidate them, while typing in an unrelated paragraph does not.
 +fn sample(b: &mut Band<'_>, r: Rect, index: usize, style: &str, revision: craft::ui::primitives::textures::Revision) {
 +    let ui = &*b.ui;
-+    let scale = ui.ctx().pixels_per_point();
++    let scale = ui.ctx().pixels_per_point().max(2.);
 +    let slot = ui.scope_id().with(("home-sample", index));
 +    let key = slot.with((style, revision, scale.to_bits()));
 +    let cached = ui.data(|d| d.get_temp::<(egui::Id, egui::TextureHandle)>(slot));
@@ -4141,12 +4167,21 @@ index 0000000..16e3b19
 +    } else {
 +        // Render with the native style resolver. Convert its paper to transparent
 +        // ink so the same sample sits on hover, selection and dark backgrounds.
-+        let mut img = crate::ribbon::galleries::style_tile_image(&b.app.session.doc, style, scale, false, false);
++        let Some(mut img) = style_tile_image(&b.app.session.doc, style, scale) else { return };
 +        let dark = b.app.ui_is_dark();
-+        for c in &mut img.pixels {
++        let [width, height] = img.size;
++        let (mut left, mut top, mut right, mut bottom) = (width, height, 0, 0);
++        for (i, c) in img.pixels.iter_mut().enumerate() {
 +            let [red, green, blue, a] = c.to_srgba_unmultiplied();
 +            let coverage = 255 - red.min(green).min(blue);
 +            let alpha = ((a as u16 * coverage as u16) / 255) as u8;
++            if alpha > 0 {
++                let (x, y) = (i % width, i / width);
++                left = left.min(x);
++                top = top.min(y);
++                right = right.max(x + 1);
++                bottom = bottom.max(y + 1);
++            }
 +            if dark {
 +                *c = Color32::from_white_alpha(alpha);
 +            } else if coverage == 0 {
@@ -4157,12 +4192,21 @@ index 0000000..16e3b19
 +                *c = Color32::from_rgba_unmultiplied(channel(red), channel(green), channel(blue), alpha);
 +            }
 +        }
++        // Remove only blank paper. Keep every pixel of the last glyph, including
++        // italic overhang and antialiasing, before fitting the complete sample.
++        let img = if right > left && bottom > top {
++            img.region_by_pixels([left, top], [right - left, bottom - top])
++        } else {
++            egui::ColorImage::filled([1, 1], Color32::TRANSPARENT)
++        };
 +        let handle = ui.ctx().load_texture("Home style", img, egui::TextureOptions::LINEAR);
 +        ui.data_mut(|d| d.insert_temp(slot, (key, handle.clone())));
 +        handle
 +    };
-+    let dest = Rect::from_min_size(r.min + vec2(7., 9.), texture.size_vec2() / scale);
-+    let clip = Rect::from_min_size(r.min + vec2(6., 4.), vec2(60., 27.));
++    let clip = Rect::from_center_size(r.center_top() + vec2(0., 20.), vec2(r.width() - 12., 20.));
++    let size = texture.size_vec2() / scale;
++    let fit = (clip.width() / size.x).min(clip.height() / size.y).min(1.);
++    let dest = Rect::from_center_size(clip.center(), size * fit);
 +    ui.painter_at(clip).image(texture.id(), dest, Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)), Color32::WHITE);
 +}
 +fn styles(b: &mut Band<'_>, width: f32, current: Option<&str>, count: usize) {
