@@ -5771,10 +5771,10 @@ index d3d4fcb..6986ea2 100644
 +}
 diff --git a/crates/ui-egui/src/panels/work_system.rs b/crates/ui-egui/src/panels/work_system.rs
 new file mode 100644
-index 0000000..f550a88
+index 0000000..cd33ce9
 --- /dev/null
 +++ b/crates/ui-egui/src/panels/work_system.rs
-@@ -0,0 +1,627 @@
+@@ -0,0 +1,639 @@
 +//! One Work System guest owns one canvas. Keep document commands inside this instance:
 +//! only the header's fixed command ids cross the wasm boundary, never command parameters.
 +use super::{PhotocraftApp, photo_ui as pc, registry, toolbar};
@@ -6386,6 +6386,11 @@ index 0000000..f550a88
 +        room.max.y = bottom.top();
 +    }
 +    crate::canvas::document_area(app, &mut region(ui, "document", room));
++    // A shell measurement can run this body again with a hidden Ui. Floating
++    // windows create an independent layer and would consume the same press twice.
++    if ui.is_sizing_pass() || !ui.is_visible() || craft::ui::runtime::measure::active(ui.ctx()) {
++        return;
++    }
 +    if narrow && drawer {
 +        let mut open = true;
 +        egui::Window::new(tl!("Inspector"))
@@ -6394,7 +6399,14 @@ index 0000000..f550a88
 +            .fixed_pos(pos2((room.right() - 304.0).max(room.left()), room.top()))
 +            .fixed_size(vec2((room.width() - 16.0).clamp(120.0, 288.0), (room.height() - 48.0).max(80.0)))
 +            .collapsible(false)
-+            .show(ui.ctx(), |ui| inspector(app, ui));
++            .show(ui.ctx(), |ui| {
++                // The tab bodies use child UIs at explicit coordinates. Reserve the
++                // same extent in the window so the wheel reaches the body below its title.
++                ui.set_min_size(ui.available_size());
++                if !ui.is_sizing_pass() {
++                    inspector(app, ui);
++                }
++            });
 +        if !open {
 +            GUEST.with_borrow_mut(|g| g.drawer = false);
 +        }
@@ -6678,6 +6690,82 @@ index 027b7ed..3e67dfe 100644
      if is_empty_pixel {
          // Variant: For an empty pixel layer, Add from device should show as a text button.
          if Button::new(tl!("Add from device")).icon(IconSpec::svg(IconId::new("image"))).show(ui).clicked() {
+diff --git a/crates/ui-egui/src/tools/retouch_ui/bar/heal.rs b/crates/ui-egui/src/tools/retouch_ui/bar/heal.rs
+index b308add..66534ac 100644
+--- a/crates/ui-egui/src/tools/retouch_ui/bar/heal.rs
++++ b/crates/ui-egui/src/tools/retouch_ui/bar/heal.rs
+@@ -59,15 +59,30 @@ pub(super) fn string_entries(items: &[(&str, &str)]) -> Vec<Entry<String>> {
+     items.iter().map(|(value, label)| Entry::new((*value).to_owned(), (*label).to_owned())).collect()
+ }
+ 
+-/// A radio group over a string option, laid out on one line so the options bar does not clip the choices (#16337).
+-fn radios(ui: &mut egui::Ui, label: &str, value: Bind<'_, String>, items: &[(&str, &str)]) {
+-    RadioGroup::new(label.to_owned(), value).show(ui, |ui, _| {
+-        Row::new().show(ui, |ui, _| {
+-            for (v, l) in items {
+-                Radio::new((*v).to_owned()).label((*l).to_owned()).show(ui);
+-            }
++/// Keep the binding and keyboard scope on the group. In a scrolling web bar a
++/// Field clips its entire body when either edge is out of view. Place its caption
++/// on the same line as a separate label so each radio and its text are admitted
++/// or omitted together, independently of the other choices.
++fn radios(ui: &mut egui::Ui, label: &str, caption: bool, mut value: Bind<'_, String>, items: &[(&str, &str)]) {
++    let mut choices = |ui: &mut egui::Ui| {
++        RadioGroup::new(label.to_owned(), value.reborrowed()).show(ui, |ui, _| {
++            Row::new().show(ui, |ui, _| {
++                for (v, l) in items {
++                    Radio::new((*v).to_owned()).label((*l).to_owned()).show(ui);
++                }
++            });
+         });
+-    });
++    };
++    if caption {
++        #[cfg(not(target_arch = "wasm32"))]
++        {
++            Field::new(label.to_owned()).show(ui, |ui, _| choices(ui));
++            return;
++        }
++        #[cfg(target_arch = "wasm32")]
++        Text::new(format!("{label}:")).role(TypeRole::Label).shade(Shade::Muted).show(ui);
++    }
++    choices(ui);
+ }
+ 
+ /// The first alert of two cells, both of which have been shown.
+@@ -179,7 +194,7 @@ pub(super) fn patch(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeA
+         check(ui, tl!("Sample All Layers"), sample_all, true, None);
+         first(structure, color)
+     } else {
+-        radios(ui, tl!("Patch"), bind_tracked!(app.ui.tool_options => patch_mode), &[("source", tl!("Source")), ("destination", tl!("Destination"))]);
++        radios(ui, tl!("Patch"), false, bind_tracked!(app.ui.tool_options => patch_mode), &[("source", tl!("Source")), ("destination", tl!("Destination"))]);
+         check(ui, tl!("Transparent"), bind_tracked!(app.ui.tool_options => patch_transparent), true, Some(tl!("Use transparency when blending patch")));
+         let diffusion = bind_tracked!(app.ui.tool_options => patch_diffusion);
+         number(tl!("Diffusion"), diffusion, 1.0..=7.0).whole().popup_slider().tooltip(tl!("Adjust the degree of diffusion")).show(ui).out_of_range
+@@ -211,15 +226,14 @@ pub(super) fn content_aware_move(ui: &mut egui::Ui, app: &mut PhotocraftApp) ->
+ 
+ /// Spot Healing's options.
+ pub(super) fn spot_healing(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeAlert> {
+-    let (mut spot_type, sample_all) = bind_tracked!(app.ui.tool_options => spot_type, sample_all.spot_healing);
+-    Field::new(tl!("Type")).show(ui, |ui, _| {
+-        radios(
+-            ui,
+-            tl!("Type"),
+-            spot_type.reborrowed(),
+-            &[("contentAware", tl!("Content-Aware")), ("createTexture", tl!("Create Texture")), ("proximityMatch", tl!("Proximity Match"))],
+-        );
+-    });
++    let (spot_type, sample_all) = bind_tracked!(app.ui.tool_options => spot_type, sample_all.spot_healing);
++    radios(
++        ui,
++        tl!("Type"),
++        true,
++        spot_type,
++        &[("contentAware", tl!("Content-Aware")), ("createTexture", tl!("Create Texture")), ("proximityMatch", tl!("Proximity Match"))],
++    );
+     Divider::vertical().show(ui);
+     check(ui, tl!("Sample All Layers"), sample_all, true, None);
+     None
 diff --git a/crates/ui-egui/src/tools/vector_ui/paths_panel.rs b/crates/ui-egui/src/tools/vector_ui/paths_panel.rs
 index a7c036a..fffb43e 100644
 --- a/crates/ui-egui/src/tools/vector_ui/paths_panel.rs
