@@ -6,7 +6,7 @@ Animate layers, composite scenes and render motion graphics with keyframes and e
 
 **Source** · Adapted from [EffectCraft 0.26.0](https://github.com/storytold/effectcraft/tree/c9339144c4ed1c5fc58292273b1c2c81c6116b58) ([repository](https://github.com/storytold/effectcraft)). This plugin keeps the `effectcraft` package ID for existing workspaces, links and skills. The Work System plugin icon is original artwork.
 
-[EffectCraft](https://getartcraft.com/apps/effectcraft) is the open-source motion graphics and visual effects editor in the [ArtCraft](https://getartcraft.com/) family. Composite footage, animate text and shapes, edit keyframes and expressions, set up 3D cameras and lights, and render a frame or a movie. Plugin **0.4.0** runs a Work System build of the [EffectCraft 0.26.0 web engine](https://github.com/storytold/effectcraft/releases/tag/v0.26.0) inside the Work System file screen. The editor and its fonts are bundled in the package.
+[EffectCraft](https://getartcraft.com/apps/effectcraft) is the open-source motion graphics and visual effects editor in the [ArtCraft](https://getartcraft.com/) family. Composite footage, animate text and shapes, edit keyframes and expressions, set up 3D cameras and lights, and render a frame or a movie. Plugin **0.5.0** runs a Work System build of the [EffectCraft 0.26.0 web engine](https://github.com/storytold/effectcraft/releases/tag/v0.26.0) inside the Work System file screen. The editor and its fonts are bundled in the package.
 
 ## Install
 
@@ -14,7 +14,7 @@ Open **Custom Apps → Add plugin → Browse plugins** in Work System. Find **Mo
 
 For a manual installation, download `effectcraft.zip` from the [community plugin releases](https://github.com/dalphakr/work-system-plugin/releases). Choose **Custom Apps → Add plugin → Package** and select the unopened ZIP.
 
-Open a project file or use **Open with → Motion** for a shared extension. The Motion entry in Custom Apps lists compositions and interchange documents. Opening a media file directly creates a read-only composition for inspection.
+In Project Files choose **New from template → Motion project** to create a `.motion` folder. Open a project file or use **Open with → Motion** for a shared extension. The Motion entry in Custom Apps lists compositions and interchange documents. Opening a media file directly creates a read-only composition for inspection.
 
 Use a Work System version with packaged WebAssembly, project file access and export support. The screen requires WebGPU or WebGL 2.
 
@@ -22,14 +22,28 @@ Use a Work System version with packaged WebAssembly, project file access and exp
 
 | Use | Extensions |
 | --- | --- |
-| Save edits to the linked project | `.ecproj` (JSON), `.ecprojx` (XML) |
-| Inspect imported projects and templates | `.aep`, `.aepx`, `.ectemplate`, `.lottie` |
+| Create and edit a Motion project | `.motion` folder containing `project.ecproj` |
+| Continue editing a single project | `.ecproj` (JSON), `.ecprojx` (XML) |
+| Save supported changes directly to an After Effects project | `.aep` (RIFX), `.aepx` (XML) |
+| Inspect imported projects and templates | `.ectemplate`, `.lottie` |
 | Inspect imported timelines | `.fcpxml`, `.otio`, `.edl`, `.aaf`, `.omf` |
 | Link or inspect images and graphics | `.png`, `.jpg`, `.jpeg`, `.tif`, `.tiff`, `.gif`, `.webp`, `.bmp`, `.tga`, `.exr`, `.hdr`, `.dpx`, `.cin`, `.svg`, `.psd`, `.psb`, `.pcraft`, `.pdf`, `.ai`, `.eps`, `.vectorcraft` |
 | Link or inspect video | `.mp4`, `.mov`, `.webm`, `.m4v`, `.mkv`, `.avi`, `.mxf` |
 | Link or inspect audio and models | `.wav`, `.aif`, `.aiff`, `.mp3`, `.flac`, `.glb`, `.gltf`, `.obj`, `.stl`, `.fbx` |
 
-An empty native file starts a blank project. Work System saves the first edit and subsequent changes using the original format, file revision and conflict checks. A trial serialization guards against data loss. Projects that need repair, identify a newer writer, or contain fields that would be dropped open read-only when the engine can read them. The After Effects importer may reject unsupported content. Container, codec, font and embedded-resource support depends on the engine.
+A new Motion project opens a five-second, 1920 × 1080 composition at 30 fps. The folder is one document in Work System. Its editable member is `project.ecproj`. Keep the folder and its relative media paths together. Empty legacy single-file projects start blank. Work System saves the first edit and subsequent changes using the original format, file revision and conflict checks. A trial serialization guards against data loss. Projects that need repair, identify a newer writer, or contain fields that would be dropped open read-only when the engine can read them. The After Effects importer may reject unsupported content. Container, codec, font and embedded-resource support depends on the engine.
+
+## Edit an After Effects original
+
+Motion reads the original project into the editor and keeps the original bytes for saving. Changes go to the same file and revision. For verified layouts, Motion can update the following existing records.
+
+- Composition background colors on the 8-bit grid, motion blur and work area boundaries on the source time base.
+- Layer visibility, audio, solo, lock, shy, effects and motion blur switches.
+- Existing 2D opacity, rotation, scale and position values. Key times and easing must stay unchanged. Keyed position requires translating the entire path by the same amount.
+
+Only the affected bytes or XML hex digits change. Unknown records, metadata, padding, footage paths, effects and expressions remain in place. Existing After Effects links are preserved without fetching external files. Missing media, unavailable fonts, color settings and unsupported effects can affect what you see.
+
+The writer recognizes specific 25.x and 26.x binary layouts and a 26.x XML layout. Other layouts can open read-only. Damaged or unmappable content may prevent opening. Default properties with no stored value, expression-driven transforms, key insertion, renaming and structural changes are outside the supported write set. If any change is unsupported, the whole save stops. Undo that change to continue saving the original, or use **Export → EffectCraft project** to keep an independent editor copy. For new layers, complex effects and render queue settings, start with a Motion project. Independent file readers and the bundled engine were used for verification. Reopening these changes in Adobe After Effects remains unverified.
 
 ## Edit a composition
 
@@ -43,7 +57,7 @@ Scrub the timeline or use the transport under the viewer. Search layers, toggle 
 
 In an editable native project, choose **Import** to open **Project media**, select the file type and a file from the same Work System project, then choose **Add to composition** or an existing footage item to replace. With no active composition, adding footage creates one. The native Import menu and disk drops supply session-only bytes. To keep that footage, put it in the project and use **⋮ → Tools → Relink footage…** to replace the temporary item.
 
-Native project saves keep project-relative references. When a file reopens, the plugin checks the current project listing and reads permitted files again. The plugin remembers link records and format choices on the device. The project can also resolve its relative paths without those records. The media stays in the project. If a file moves or access changes, use **⋮ → Tools → Relink footage…** to replace the affected footage. The plugin does not follow arbitrary disk paths, network URLs or dependencies inside a linked file, such as external textures. Keep relative folder layouts intact when moving a composition.
+Motion projects and legacy files keep references relative to the project file. In a `.motion` folder, a sibling media file outside the folder uses a path such as `../Plate.png`. When a file reopens, the plugin checks the current project listing and reads permitted files again. The plugin remembers link records and format choices on the device. The project can also resolve its relative paths without those records. The media stays in the project. If a file moves or access changes, use **⋮ → Tools → Relink footage…** to replace the affected footage. The plugin does not follow arbitrary disk paths, network URLs or dependencies inside a linked file, such as external textures. Keep relative folder layouts intact when moving a composition.
 
 ## Render and export
 

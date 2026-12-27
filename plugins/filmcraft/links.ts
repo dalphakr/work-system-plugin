@@ -47,8 +47,11 @@ function parts(uri: string) {
 
 // Store normal relative paths so the engine and CLI can also find
 // selected workspace media. Work System URIs stay in member-local metadata.
+export function projectMember(uri: string) {
+  return /\.video$/i.test(uri) ? `${uri}/timeline.fcproj` : uri;
+}
 export function relativePath(documentUri: string, mediaUri: string) {
-  const document = parts(documentUri);
+  const document = parts(projectMember(documentUri));
   const source = parts(mediaUri);
   if (!document || !source || document.project !== source.project) return;
   const folder = document.path.slice(0, -1);

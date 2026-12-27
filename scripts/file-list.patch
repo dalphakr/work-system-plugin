@@ -1,8 +1,7 @@
 diff --git a/packages/ui/src/screens/plugin/plugin-files-screen.tsx b/packages/ui/src/screens/plugin/plugin-files-screen.tsx
-index 4b16c6f..1f2d266 100644
 --- a/packages/ui/src/screens/plugin/plugin-files-screen.tsx
 +++ b/packages/ui/src/screens/plugin/plugin-files-screen.tsx
-@@ -10,14 +10,7 @@ import {
+@@ -10,14 +10,7 @@
    EmptyTitle,
  } from "@work-system/ui/components/ui/empty";
  import { Input } from "@work-system/ui/components/ui/input";
@@ -18,34 +17,7 @@ index 4b16c6f..1f2d266 100644
  import { Skeleton } from "@work-system/ui/components/ui/skeleton";
  import { cn } from "@work-system/ui/lib/utils";
  import {
-@@ -41,7 +34,8 @@ import {
-   useSyncExternalStore,
- } from "react";
- 
--export type PluginFilesKind = "markdown" | "media" | "pdf";
-+/** "document" lists every extension it queries, for plugins with their own file types. */
-+export type PluginFilesKind = "markdown" | "media" | "pdf" | "document";
- 
- export interface PluginFileLocation {
-   type: "file";
-@@ -114,6 +108,8 @@ export type PluginFilesContent =
- 
- export interface PluginFilesScreenProps extends FileActions {
-   kind: PluginFilesKind;
-+  /** The empty list's title, such as "No spreadsheets yet". */
-+  emptyTitle?: string;
-   /** The host mounts PluginTabHeader outside the iframe. Standalone tabs can slot it here. */
-   header?: ReactNode;
-   narrow?: boolean;
-@@ -126,6 +122,7 @@ export interface PluginFilesScreenProps extends FileActions {
- const noQueries: readonly PluginFilesQueryResult[] = [];
- 
- function belongsTo(kind: PluginFilesKind, extension: string) {
-+  if (kind === "document") return true;
-   const format = fileFormatOf(`file.${extension}`);
-   return kind === "media"
-     ? format === "image" || format === "video" || format === "audio"
-@@ -244,6 +241,13 @@ const modifiedTime = new Intl.DateTimeFormat("en-US", {
+@@ -248,6 +241,13 @@
    minute: "2-digit",
  });
  
@@ -59,16 +31,16 @@ index 4b16c6f..1f2d266 100644
  function useFileThumbnail({ file, grant }: ReadableRow) {
    const initial = file.thumbnail?.url;
    const [result, setResult] = useState<{
-@@ -346,7 +350,7 @@ function FileRowMedia({
+@@ -350,7 +350,7 @@
      <ItemMedia
        variant="icon"
        className={
--        format === "markdown" || format === "pdf" ? "size-7" : "size-10"
+-        format === "video" || format === "audio" ? "size-10" : "size-7"
 +        format === "video" || format === "audio" ? "size-10" : "size-4"
        }
      >
        {format === "video" ? (
-@@ -361,11 +365,16 @@ function FileRowMedia({
+@@ -365,11 +365,16 @@
  function FileRow({
    file,
    grant,
@@ -87,7 +59,7 @@ index 4b16c6f..1f2d266 100644
    const parent =
      file.path.split("/").slice(0, -1).join("/") || file.projectName;
    const [openFailed, setOpenFailed] = useState(false);
-@@ -399,124 +408,111 @@ function FileRow({
+@@ -403,124 +408,111 @@
    }
  
    return (
@@ -307,30 +279,7 @@ index 4b16c6f..1f2d266 100644
        {file.thumbnail &&
          preview.url === null &&
          fileFormatOf(file.path) === "image" && (
-@@ -542,11 +538,13 @@ const emptyTitles: Record<PluginFilesKind, string> = {
-   markdown: "No Markdown files yet",
-   media: "No media files yet",
-   pdf: "No PDF files yet",
-+  document: "No files yet",
- };
- 
- /** The built-in plugins' Global lists (PA-15). File navigation goes through PB-11. */
- export function PluginFilesScreen({
-   kind,
-+  emptyTitle,
-   header,
-   narrow = false,
-   content,
-@@ -641,7 +639,7 @@ export function PluginFilesScreen({
-                   <EmptyTitle className="break-words">
-                     {projects.length > 0
-                       ? `No files match "${query}"`
--                      : emptyTitles[kind]}
-+                      : (emptyTitle ?? emptyTitles[kind])}
-                   </EmptyTitle>
-                 </EmptyHeader>
-               </Empty>
-@@ -653,12 +651,12 @@ export function PluginFilesScreen({
+@@ -659,12 +651,12 @@
                className="flex flex-col gap-1"
              >
                <h2
@@ -345,7 +294,7 @@ index 4b16c6f..1f2d266 100644
                  {project.files.map(({ file, grant }) => (
                    <FileRow
                      key={JSON.stringify([
-@@ -668,7 +666,6 @@ export function PluginFilesScreen({
+@@ -674,7 +666,6 @@
                      ])}
                      file={file}
                      grant={grant}

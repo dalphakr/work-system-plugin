@@ -10,6 +10,7 @@ import {
   assertLinkedPath,
   bindHost,
   canSaveOpened,
+  matchesLinkedFile,
   monitor,
   observe,
   openProject,
@@ -239,7 +240,7 @@ export const effectcraft: CraftAdapter = {
   },
   async print(page, name) {
     const { activeComp, time, path } = await project(page);
-    if (path !== null && path !== `/${name}`)
+    if (path !== null && path !== `/${name}` && !matchesLinkedFile(name, path))
       throw Error("Return to the linked project before printing.");
     if (activeComp === null)
       throw Error("Open a composition to print a frame.");

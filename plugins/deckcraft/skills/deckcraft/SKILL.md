@@ -3,7 +3,7 @@ name: deckcraft
 description: Read, edit, render and export Slides and PowerPoint presentations in the Work System workspace. Use for slides, speaker notes, shapes, charts, animation, slide shows and handouts.
 ---
 
-# Slides 0.20.0
+# Slides 0.5.0 (DeckCraft CLI 0.20.0)
 
 Run the pinned headless engine with Node. Set CLI to the absolute path of `scripts/deckcraft-cli.mjs` beside this skill. The first run downloads the platform release from storytold/deckcraft on GitHub and verifies its published SHA-256. Subsequent runs use the verified local cache. The editor works offline independently of the CLI.
 
@@ -30,13 +30,13 @@ node "$CLI" info "$TMP/Talk.pptx"
 node "$CLI" render "$TMP/Talk.pptx" --slide 0 --scale 1 "$TMP/check.png"
 ```
 
-Inspect the edited slides again, check text, notes, media and layout, and check the original has not changed since reading. If the trial matches the requested edit, apply the verified bytes to the same authorized workspace file for Work System review. Keep unrelated changes intact. Report affected slides and verification. Stop on repair warnings, dropped slides or media, unexpected conversion, concurrent change or fidelity loss. Do not overwrite in those cases.
+Inspect the edited slides again, check text, notes, media and layout, and check the original has not changed since reading. The upstream CLI regenerates Office packages. For an existing PowerPoint file, prefer the Slides editor's source-preserving save. Never replace an original with unverified CLI output. Compare package parts, relationship targets, master and layout data, inline extensions, run properties, linked media and embedded files with the original. If the only verified result is a separate copy, keep it separate and report the limitation. Report affected slides and verification. Stop on repair warnings, dropped slides or media, unexpected conversion, concurrent change or fidelity loss. Do not overwrite in those cases.
 
-Use .deckcraft, .pptx, .potx and .ppsx for edits. Treat .slidecraft, .ppt, .pot, .pps and .txt, .md, .rtf outlines as imports. Convert to a new file only if requested. Macro-enabled and password-protected decks are unsupported.
+Keep the source format when editing .pptx, .potx, .ppsx and existing .deckcraft files. Editing a template changes that template. Treat .slidecraft, .ppt, .pot, .pps and .txt, .md, .rtf outlines as imports. Convert to a new file only if requested. Macro-enabled and password-protected decks are unsupported.
 
 ## Create and present
 
-With no input, `run` starts a presentation with a title slide. For a requested new deck, inspect the blank layout and fill its placeholders by ID. Use points for shape coordinates. Select a slide before applying shape commands. For example, this adds a callout to the second slide of an existing presentation.
+Create new presentations as .pptx by default. Use a new path and a .pptx suffix with `--save`. With no input, `run` starts a presentation with a title slide. For a requested new deck, inspect the blank layout and fill its placeholders by ID. Use points for shape coordinates. Select a slide before applying shape commands. For example, this adds a callout to the second slide of an existing presentation.
 
 ```sh
 node "$CLI" run --cmd 'slide.inspect={"index":0}' --print

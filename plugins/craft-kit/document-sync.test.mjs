@@ -51,6 +51,7 @@ function fixture(t, options = {}) {
       },
       capture: async (force) => {
         if (busy && !force) throw new Busy();
+        if (options.capture) return options.capture(sync, shown);
         // The app posts its save before the bytes come back.
         sync.appSaved();
         return shown;
@@ -397,4 +398,85 @@ test("a separate engine output keeps the linked document pending until its own c
   assert.equal(await f.sync.flush(true), true);
   assert.equal(f.writes.length, 1);
   assert.equal(f.writes[0].blob, "changed");
+});
+
+test("a failed mapping stays dirty when the engine clears its flag first", async (t) => {
+  let fail = true;
+  const f = fixture(t, {
+    capture: async (sync, blob) => {
+      sync.appDirty(false);
+      sync.appSaved();
+      if (fail) throw new Error("Unmapped edit");
+      return blob;
+    },
+  });
+  await f.sync.load();
+  f.edit("mapped");
+  assert.equal(await f.sync.flush(true), false);
+  assert.equal(f.state().problem, "save-failed");
+  assert.equal(f.state().dirty, true);
+  assert.equal(f.writes.length, 0);
+  assert.ok(f.editing.every((e) => e.dirty));
+  fail = false;
+  assert.equal(await f.sync.flush(true), true);
+  assert.deepEqual(f.writes, [{ blob: "mapped", ifMatch: "e1", revision: 5 }]);
+  assert.equal(f.state().dirty, false);
+});
+
+test("an engine save during mapping cannot acknowledge the newer revision", async (t) => {
+  const f = fixture(t, {
+    capture: async (sync, blob) => {
+      sync.appSaved();
+      if (blob === "first") {
+        f.edit("next");
+        sync.appSaved();
+        f.appClean();
+      }
+      return blob;
+    },
+  });
+  await f.sync.load();
+  f.edit("first");
+  assert.equal(await f.sync.flush(), true);
+  assert.deepEqual(f.writes, [
+    { blob: "first", revision: 5, ifMatch: "e1" },
+    { blob: "next", revision: 6, ifMatch: "e2w" },
+  ]);
+});
+
+test("a revoked grant or a separate output cannot commit a mapped save", async (t) => {
+  for (const separate of [false, true]) {
+    const f = fixture(t, {
+      capture: async (sync, blob) => {
+        sync.appSaved(!separate);
+        if (!separate) sync.setWritable(false);
+        return blob;
+      },
+    });
+    await f.sync.load();
+    f.edit("pending");
+    assert.equal(await f.sync.flush(), false);
+    assert.equal(f.writes.length, 0);
+  }
+});
+
+test("an engine that fails before the event cannot clear a pending edit afterward", async (t) => {
+  let fail = true;
+  const f = fixture(t, {
+    capture: async (sync, blob) => {
+      if (fail) throw new Error("No save message");
+      sync.appSaved();
+      return blob;
+    },
+  });
+  await f.sync.load();
+  f.edit("recoverable");
+  assert.equal(await f.sync.flush(), false);
+  f.appClean();
+  assert.equal(f.sync.dirty, true);
+  fail = false;
+  assert.equal(await f.sync.flush(), true);
+  assert.deepEqual(f.writes, [
+    { blob: "recoverable", revision: 5, ifMatch: "e1" },
+  ]);
 });

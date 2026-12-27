@@ -18,9 +18,13 @@ const imports = new Map([
 ]);
 
 export const projects: Record<string, CraftFormat> = {
+  motion: { save: "app", folderMember: "project.ecproj" },
   ecproj: { save: "app" },
   ecprojx: { save: "app" },
   ...Object.fromEntries(Array.from(imports.keys(), (ext) => [ext, {}])),
+  // Only the original record patcher may supply these save bytes.
+  aep: { save: "app" },
+  aepx: { save: "app" },
 };
 
 // File.list only exposes declared extensions. Open these inputs in their

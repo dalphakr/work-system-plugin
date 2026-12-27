@@ -31,7 +31,15 @@ const { zip } = await buildCraftPlugin({
       ".zip",
     sha256: "0ae1cc078775c692fcdb1f034367024d56f41cd143d9e47086f1b63796f07e4e",
   },
-  copy: ["plugin.json", "assets", "skills", "README.md", "licenses", "docs"],
+  copy: [
+    "plugin.json",
+    "templates",
+    "assets",
+    "skills",
+    "README.md",
+    "licenses",
+    "docs",
+  ],
   // Only redirect the pinned engine's storage import. The opaque guest has
   // no localStorage. Its settings are supplied before WebAssembly starts.
   transformFiles(files) {

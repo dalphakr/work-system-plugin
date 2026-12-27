@@ -9,28 +9,28 @@ Open a plugin’s README for features, usage, compatibility and licensing. ZIP l
 | Plugin | Description | Download |
 | --- | --- | --- |
 | [Design](./figcraft/README.md) | Design interfaces, draw on boards and present prototypes. Link images and fonts from the project. | [ZIP](https://github.com/dalphakr/work-system-plugin/releases/latest/download/figcraft.zip) |
-| [Vector](./vectorcraft/README.md) | Edit vector artwork and artboards. Open illustrations and export SVG, PNG and PDF. | [ZIP](https://github.com/dalphakr/work-system-plugin/releases/latest/download/vectorcraft.zip) |
+| [Vector](./vectorcraft/README.md) | Create PDF-compatible Illustrator artwork. Edit supported AI and EPS files, draw paths and manage artboards. | [ZIP](https://github.com/dalphakr/work-system-plugin/releases/latest/download/vectorcraft.zip) |
 
 ## Documents
 
 | Plugin | Description | Download |
 | --- | --- | --- |
 | [Slides](./deckcraft/README.md) | Edit PowerPoint presentations, arrange slides and speaker notes, present a deck or export a PDF. | [ZIP](https://github.com/dalphakr/work-system-plugin/releases/latest/download/deckcraft.zip) |
-| [Sheet](./gridcraft/README.md) | Edit Excel workbooks and CSV files. Work with formulas, tables, charts and multiple sheets. | [ZIP](https://github.com/dalphakr/work-system-plugin/releases/latest/download/gridcraft.zip) |
-| [PDF Editor](./pdfcraft/README.md) | Annotate, sign, search and edit PDFs. Organize pages and recognize text with offline OCR. | [ZIP](https://github.com/dalphakr/work-system-plugin/releases/latest/download/pdfcraft.zip) |
+| [Sheet](./gridcraft/README.md) | Create .xlsx workbooks and edit spreadsheet cells, formulas, tables and charts. Open Excel templates, CSV and TSV files. | [ZIP](https://github.com/dalphakr/work-system-plugin/releases/latest/download/gridcraft.zip) |
+| [PDF Editor](./pdfcraft/README.md) | Create and edit PDFs, fill forms, organize pages and recognize text offline. Signed and repaired originals open read-only. | [ZIP](https://github.com/dalphakr/work-system-plugin/releases/latest/download/pdfcraft.zip) |
 | [Docs](./wordcraft/README.md) | Write and review Word, OpenDocument and RTF documents. Track changes, add images and export PDFs. | [ZIP](https://github.com/dalphakr/work-system-plugin/releases/latest/download/wordcraft.zip) |
 
 ## Engineering
 
 | Plugin | Description | Download |
 | --- | --- | --- |
-| [CAD](./cadcraft/README.md) | View and edit 2D DXF drawings, inspect SHX fonts and export drawing sheets. | [ZIP](https://github.com/dalphakr/work-system-plugin/releases/latest/download/cadcraft.zip) |
+| [CAD](./cadcraft/README.md) | Create metric DXF drawings, edit 2D geometry, view DWG drawings and inspect SHX fonts. | [ZIP](https://github.com/dalphakr/work-system-plugin/releases/latest/download/cadcraft.zip) |
 
 ## Photography
 
 | Plugin | Description | Download |
 | --- | --- | --- |
-| [Darkroom](./lightcraft/README.md) | Develop camera raw files and photos, compare adjustments and save reusable presets. | [ZIP](https://github.com/dalphakr/work-system-plugin/releases/latest/download/lightcraft.zip) |
+| [Darkroom](./lightcraft/README.md) | Develop camera RAW photos, edit supported Lightroom and Camera Raw XMP settings, and keep the original image intact. | [ZIP](https://github.com/dalphakr/work-system-plugin/releases/latest/download/lightcraft.zip) |
 | [Photo](./photocraft/README.md) | Edit layered images, retouch photos and place project images as Smart Objects. | [ZIP](https://github.com/dalphakr/work-system-plugin/releases/latest/download/photocraft.zip) |
 
 ## Video
@@ -38,4 +38,4 @@ Open a plugin’s README for features, usage, compatibility and licensing. ZIP l
 | Plugin | Description | Download |
 | --- | --- | --- |
 | [Motion](./effectcraft/README.md) | Animate layers, composite scenes and render motion graphics with keyframes and effects. | [ZIP](https://github.com/dalphakr/work-system-plugin/releases/latest/download/effectcraft.zip) |
-| [Video](./filmcraft/README.md) | Edit video, audio and subtitles on a timeline. Render in the background and create proxies. | [ZIP](https://github.com/dalphakr/work-system-plugin/releases/latest/download/filmcraft.zip) |
+| [Video](./filmcraft/README.md) | Edit Video projects and make supported timeline edits in Premiere Pro, FCPXML and OpenTimelineIO files. | [ZIP](https://github.com/dalphakr/work-system-plugin/releases/latest/download/filmcraft.zip) |

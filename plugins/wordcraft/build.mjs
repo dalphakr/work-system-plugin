@@ -74,7 +74,15 @@ const { zip } = await buildCraftPlugin({
       ".zip",
     sha256: "56bb1f196094694004d5439115df44375d40f852d810f1506e2b443fa4451b3f",
   },
-  copy: ["plugin.json", "assets", "skills", "licenses", "README.md", "docs"],
+  copy: [
+    "plugin.json",
+    "assets",
+    "templates",
+    "skills",
+    "licenses",
+    "README.md",
+    "docs",
+  ],
   transformFiles: patchGlue,
   licenses: {
     "LICENSE-MIT": "wordcraft-LICENSE-MIT.txt",

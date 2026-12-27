@@ -6,11 +6,13 @@ import { parseJob } from "./background.ts";
 import { availableCommands, editingActions } from "./commands.ts";
 import { threadBindings, visiblePins } from "./comments.ts";
 import { contactTimes, filmcraft } from "./filmcraft.ts";
+import { openTimeline } from "./foreign.ts";
 import { digest, MediaLinks, mapPaths, relativePath } from "./links.ts";
 import { movie } from "./mp4.ts";
 import { savedProject } from "./project.ts";
 import { jobName, outputName, prepareJob } from "./queue.ts";
 import { matchesFrameTime, outputDimension } from "./render.ts";
+import { sourceBytes } from "./source.ts";
 
 const ticks = 254016000000;
 function example() {
@@ -80,10 +82,15 @@ test("the File and Preview screens accept the same native project extension as t
     Object.keys(filmcraft.formats),
   );
   for (const type of ["preview", "file"]) {
-    assert.deepEqual(screens.find((s) => s.type === type).extensions, [
-      "fcproj",
-    ]);
+    assert.deepEqual(
+      screens.find((s) => s.type === type).extensions,
+      Object.keys(filmcraft.formats),
+    );
   }
+  assert.deepEqual(
+    fileTypes.filter((t) => t.preferred).map((t) => t.extension),
+    ["video", "prproj"],
+  );
   assert.equal(filmcraft.formats.fcproj.save, "app");
   assert.ok(screens.some((s) => s.type === "global"));
   await assert.rejects(filmcraft.encode({}, "mp4"));
@@ -1128,4 +1135,249 @@ test("ruler bubbles honor the active epoch, reject synthetic clicks and disappea
   filmcraft.comments(preview, places, open);
   assert.equal(layers.length, 2);
   assert.deepEqual(opened, []);
+});
+
+test("Video creation uses an empty sequence in the exact folder member", async () => {
+  const manifest = JSON.parse(
+    await readFile(new URL("./plugin.json", import.meta.url), "utf8"),
+  );
+  const types = manifest.extensions["work-system"].fileTypes;
+  const created = types.filter((t) => t.template);
+  assert.equal(created.length, 1);
+  const [video] = created;
+  assert.equal(video.kind, "folder");
+  assert.equal(video.extension, "video");
+  assert.equal(video.preferred, true);
+  assert.deepEqual(video.required, [filmcraft.formats.video.folderMember]);
+  const text = await readFile(
+    new URL(`./${video.template}/${video.required[0]}`, import.meta.url),
+    "utf8",
+  );
+  const { project, view } = JSON.parse(text);
+  const seq = project.items[view.active_sequence].kind.Sequence;
+  assert.equal(Object.keys(project.items).length, 1);
+  assert.equal(seq.video_tracks.length, 3);
+  assert.equal(seq.audio_tracks.length, 3);
+  assert.equal(seq.markers.length, 0);
+  assert.ok(
+    [...seq.video_tracks, ...seq.audio_tracks].every(
+      (t) => !t.items.length && !t.transitions.length,
+    ),
+  );
+  assert.doesNotMatch(text, /ws-file:|file:\/\/|\/Users|[A-Z]:\\\\|author|@/i);
+  assert.equal(
+    relativePath(
+      "ws-file://p/Cuts/Scene.video",
+      "ws-file://p/Footage/Scene.mp4",
+    ),
+    "../../Footage/Scene.mp4",
+  );
+  assert.equal(
+    relativePath(
+      "ws-file://p/Cuts/Scene.video",
+      "ws-file://p/Cuts/Scene.video/Media/A.wav",
+    ),
+    "Media/A.wav",
+  );
+});
+
+function sampleTimeline() {
+  const rt = (value) => ({ OTIO_SCHEMA: "RationalTime.1", rate: 24, value });
+  const range = (start, duration) => ({
+    OTIO_SCHEMA: "TimeRange.1",
+    start_time: rt(start),
+    duration: rt(duration),
+  });
+  const clip = (name, start, duration) => ({
+    OTIO_SCHEMA: "Clip.1",
+    name,
+    media_reference: {
+      OTIO_SCHEMA: "ExternalReference.1",
+      available_range: range(0, 50),
+      target_url: "file:///offline.mov",
+    },
+    source_range: range(start, duration),
+  });
+  return JSON.stringify(
+    {
+      OTIO_SCHEMA: "Timeline.1",
+      name: "Sequence",
+      metadata: { opaque: "untouched" },
+      tracks: {
+        OTIO_SCHEMA: "Stack.1",
+        children: [
+          {
+            OTIO_SCHEMA: "Track.1",
+            kind: "Video",
+            name: "V1",
+            children: [
+              clip("Left", 2, 20),
+              clip("Right", 6, 10),
+              { OTIO_SCHEMA: "Gap.1", source_range: range(0, 9) },
+            ],
+          },
+        ],
+      },
+    },
+    null,
+    2,
+  ).replace('"untouched"', "9007199254740993");
+}
+async function sampleSource(text = sampleTimeline()) {
+  const seed = await readFile(
+    new URL("./template/timeline.fcproj", import.meta.url),
+    "utf8",
+  );
+  return openTimeline("Edit.otio", new TextEncoder().encode(text), seed);
+}
+function sampleEdit(initial, edit) {
+  const doc = JSON.parse(initial);
+  edit(doc.project.items[1].kind.Sequence.video_tracks[0]);
+  return JSON.stringify(doc);
+}
+test("OTIO rolling edits preserve source bytes, unknown integers, clip handles, gaps, undo and retry", async () => {
+  const src = await sampleSource();
+  const step = 254016000000 / 24;
+  const roll = (d) =>
+    sampleEdit(src.initial, ({ items: [a, b] }) => {
+      a.duration += step * d;
+      b.start += step * d;
+      b.duration -= step * d;
+      b.source_in += step * d;
+    });
+  const save = async (data) =>
+    new TextDecoder().decode(await src.save(src.initial, data));
+  assert.equal(await save(src.initial), sampleTimeline());
+  const first = await save(roll(1));
+  assert.equal(await save(roll(1)), first);
+  assert.equal(
+    first,
+    sampleTimeline()
+      .replace('"value": 20', '"value": 21')
+      .replace('"value": 6', '"value": 7')
+      .replace('"value": 10', '"value": 9'),
+  );
+  const twice = await save(roll(2));
+  const reopened = await sampleSource(twice);
+  const { items } = JSON.parse(reopened.initial).project.items[1].kind.Sequence
+    .video_tracks[0];
+  assert.equal(items[1].start, 22 * step);
+  assert.equal(await save(src.initial), sampleTimeline());
+});
+test("Unsafe edits and ambiguous JSON cannot produce replacement bytes", async () => {
+  const src = await sampleSource();
+  const step = 254016000000 / 24;
+  for (const edit of [
+    (t) => {
+      t.items[1].duration -= step;
+    },
+    (t) => {
+      t.items[0].duration -= step;
+    },
+    (t) => {
+      t.items[0].source_in += step / 2;
+    },
+    (t) => {
+      t.items[1].source_in += 60 * step;
+    },
+    (t) => {
+      t.items[0].effects.push({ effect: "blur" });
+    },
+    (t) => {
+      t.items[0].link = 44;
+    },
+    (t) => {
+      t.items.reverse();
+    },
+    (t) => {
+      t.items.pop();
+    },
+    (t) => {
+      t.locked = true;
+    },
+  ])
+    await assert.rejects(src.save(src.initial, sampleEdit(src.initial, edit)));
+  await assert.rejects(
+    sampleSource(
+      sampleTimeline().replace(
+        '"name": "V1"',
+        '"name":"Duplicate","name":"V1"',
+      ),
+    ),
+  );
+  await assert.rejects(
+    sampleSource(sampleTimeline().replace('"Clip.1"', '"Stack.1"')),
+  );
+});
+test("Premiere preserves the gzip header, detects truncation and returns the exact original on no-op", async () => {
+  const start = new TextEncoder().encode("<PremiereData/>");
+  const zipped = new Uint8Array(
+    await new Response(
+      new Blob([start]).stream().pipeThrough(new CompressionStream("gzip")),
+    ).arrayBuffer(),
+  );
+  zipped[9] = 10;
+  const src = await sourceBytes(zipped, true);
+  assert.deepEqual(await src.encode(src.text), zipped);
+  const changed = await src.encode("<PremiereData>edited</PremiereData>");
+  assert.deepEqual(changed.slice(0, 10), zipped.slice(0, 10));
+  assert.equal(
+    (await sourceBytes(changed, true)).text,
+    "<PremiereData>edited</PremiereData>",
+  );
+  await assert.rejects(sourceBytes(zipped.slice(0, -1), true));
+  await assert.rejects(
+    sourceBytes(new Uint8Array([...zipped, ...zipped]), true),
+  );
+});
+
+test("Background render pins the saved timeline inside a Video folder", async (t) => {
+  const root = "ws-file://qa/Scene.video";
+  const project = new File(
+    [JSON.stringify({ project: { items: {} } })],
+    "timeline.fcproj",
+  );
+  const reads = [];
+  const host = {
+    resourceUri: root,
+    flush: async () => true,
+    async projectFile(uri) {
+      reads.push(uri);
+      assert.equal(uri, `${root}/timeline.fcproj`);
+      return project;
+    },
+  };
+  globalThis.window = { workSystemCraft: host };
+  t.after(() => {
+    delete globalThis.window;
+  });
+  const source = {
+    name: "Scene.video",
+    links: new MediaLinks(host),
+    snapshot: await digest(project),
+    path: "/projects/private/Scene.fcproj",
+  };
+  const page = {
+    docInspect: async () => ({
+      path: source.path,
+      revision: 1,
+      dirty: false,
+      activeSequence: 1,
+      root: { children: [] },
+    }),
+    execute: async () => [],
+  };
+  const prepare = () =>
+    prepareJob(
+      page,
+      source,
+      { task: "render", format: "mov", item: 1, scale: 1, output: "Scene.mov" },
+      () => true,
+      () => {},
+    );
+  const job = await prepare();
+  assert.equal(await job.project.text(), await project.text());
+  assert.deepEqual(reads, [`${root}/timeline.fcproj`]);
+  source.snapshot = "stale";
+  await assert.rejects(prepare, /project changed/);
 });

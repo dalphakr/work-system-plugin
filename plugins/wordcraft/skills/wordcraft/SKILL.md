@@ -1,11 +1,13 @@
 ---
 name: wordcraft
-description: Read and edit Word documents (.docx, .docm, .dotx, .dotm), OpenDocument text (.odt, .ott, .fodt) and RTF files in the workspace in Docs with the WordCraft engine. Word 97-2003 files (.doc, .dot) are read-only. Use it to read a document's text or structure, or to change its text, formatting, styles, tables, comments or tracked changes.
+description: Inspect Word documents and templates (.docx, .docm, .dotx, .dotm), including text, tables, formatting, comments and revisions. Use linked Docs for source-preserving Word edits. Read and edit OpenDocument text (.odt, .ott, .fodt) and RTF. Word 97-2003 files (.doc, .dot) are read-only.
 ---
 
 # Working with documents in Docs
 
-This skill reads and edits the workspace's documents with the same engine (WordCraft 0.21.0) the member sees in the Docs screen, so the text, layout and saved file match what the screen shows.
+Docs 0.5.0 creates ordinary `.docx` project files. For a new project document use **Docs document** in Project Files. Keep the existing file type and resource identity when editing.
+
+The standalone WordCraft 0.21.0 CLI reads Word packages but does not run the linked editor’s source-preserving writer or Work System’s conditional save. Use the linked Docs editor for Word edits. If only the CLI is available, inspect existing Word files without overwriting them. Never use conversion or a renamed file to bypass a protected or failed save.
 
 ## Running it
 
@@ -31,10 +33,10 @@ Read `info` first and then only what the task needs. `inspect` numbers the body'
 
 ## Editing
 
-`run` opens the file, runs commands in order and saves with `--save`. Saving to the file it opened changes that file. If a command fails, `run` stops and writes nothing.
+For editable OpenDocument or RTF files, `run` opens the file, runs commands in order and saves with `--save`. Saving to the file it opened changes that file. If a command fails, `run` stops and writes nothing.
 
 ```sh
-wordcraft-cli run --file report.docx --author "Agent"   --cmd 'select.text={"text":"Draft"}'   --cmd 'text.insert={"text":"Final"}'   --cmd 'caret.docEnd'   --cmd 'text.newParagraph'   --cmd 'text.insert={"text":"Approved on 19 December."}'   --save report.docx
+wordcraft-cli run --file report.odt --author "Agent"   --cmd 'select.text={"text":"Draft"}'   --cmd 'text.insert={"text":"Final"}'   --cmd 'caret.docEnd'   --cmd 'text.newParagraph'   --cmd 'text.insert={"text":"Approved on 19 December."}'   --save report.odt
 ```
 
 - The commands are the Docs ribbon's, with the same ids the app uses. `wordcraft-cli commands` lists each one with its label, location and shortcut, and `wordcraft-cli commands --json` adds its parameters. Search that list for the command you need and use its parameters exactly as given.
@@ -48,14 +50,15 @@ wordcraft-cli run --file report.docx --author "Agent"   --cmd 'select.text={"tex
 
 ## File types
 
-- .docx, .docm, .dotx, .dotm, .odt, .ott, .fodt and .rtf are saved back in their own format.
+- Linked .docx, .docm, .dotx and .dotm allow edits that the editor can map back to the source package. Signed, restricted and damaged documents can be read-only. If an edit cannot be verified, leave the original in place and report the failed operation.
+- .odt, .ott, .fodt and .rtf are saved back in their own format.
 - .doc and .dot are read-only, here and in the Docs screen. If the member wants to edit one, make a .docx beside it with `wordcraft-cli convert old.doc old.docx` and say so.
 - `convert` also makes PDF, Markdown, HTML or plain text copies (`wordcraft-cli convert report.docx /tmp/report.pdf`). Those formats don't keep everything, so never save them over the document. Make a copy only when the member asks for one.
 - A password-protected file needs `--password-file PATH` or the `WORDCRAFT_PASSWORD` environment variable. The Docs screen can't open such a file.
 
 ## In Work System
 
-- Save the result to the same file. Work System records the change for the member to review, so don't make copies or backups.
+- Use the linked save for Word files. Preserve the project path and honor conflicts. Work System records the change for the member to review.
 - If the member has the file open in the Docs screen, your save reaches it as an outside change. Without unsaved edits the screen shows the new version. With unsaved edits the member chooses to overwrite or reload.
 - While the file is open, the context tells you its name, pages, words, the caret's page, the selected text or the caret's paragraph with its style, the headings, and whether Track Changes is on. Read anything else with the CLI.
 - Work System comments in a Docs file point at the text that was selected, shown in quotes, such as “shared studio”. To find that text, use `select.text` with the quoted words, or search the output of `text`. A comment whose text is gone is shown as Outdated.

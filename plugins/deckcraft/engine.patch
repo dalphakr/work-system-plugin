@@ -1,3 +1,102 @@
+diff --git a/apps/deckcraft-web/src/host.rs b/apps/deckcraft-web/src/host.rs
+index d264b13..f7cad92 100644
+--- a/apps/deckcraft-web/src/host.rs
++++ b/apps/deckcraft-web/src/host.rs
+@@ -20,7 +20,7 @@
+ //!   - Save: `false`. It writes the opened file under its own name and format (a .pptx stays a
+ //!     .pptx), as the desktop app does. A name the parent never sent (an untitled presentation, an
+ //!     outline, a file sent without a name, a repaired copy of a damaged file, a file the user
+-//!     picked or dropped) is a new file: `true`, as for Save As, named `<title>.deckcraft` as
++//!     picked or dropped) is a new file: `true`, as for Save As, named `<title>.pptx` as
+ //!     Save suggests on the desktop.
+ //!   - Save As (File › Save As as .pptx or .deckcraft, Ctrl+Shift+S): `true`. The presentation is
+ //!     now that file; the next Save sends its name with `false`.
+diff --git a/apps/deckcraft-web/src/web.rs b/apps/deckcraft-web/src/web.rs
+index 86e5e65..1c40c3a 100644
+--- a/apps/deckcraft-web/src/web.rs
++++ b/apps/deckcraft-web/src/web.rs
+@@ -4,7 +4,7 @@ use deckcraft_engine::Session;
+ use deckcraft_ui_egui::{Inbox, InboxEvent, InboxFile, Services, SlideApp};
+ use wasm_bindgen::JsCast as _;
+ 
+-const PRESENTATION_EXTS: &[&str] = &["deckcraft", "pptx", "potx", "ppsx", "ppt", "pot", "pps", "txt", "md"];
++const PRESENTATION_EXTS: &[&str] = &["pptx", "deckcraft", "potx", "ppsx", "ppt", "pot", "pps", "txt", "md"];
+ const PICTURE_EXTS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff"];
+ const AUDIO_EXTS: &[&str] = &["wav", "mp3", "m4a", "aac", "flac", "ogg", "opus", "aif", "aiff"];
+ const VIDEO_EXTS: &[&str] = &["mp4", "m4v", "mov", "webm"];
+diff --git a/crates/engine/src/cmd/file.rs b/crates/engine/src/cmd/file.rs
+index cdf1acf..5ada3b4 100644
+--- a/crates/engine/src/cmd/file.rs
++++ b/crates/engine/src/cmd/file.rs
+@@ -372,7 +372,8 @@ pub fn save_bytes(doc: &Presentation, format: &str) -> Result<Vec<u8>> {
+         "pdf" => deckcraft_pdf::export(doc, &Default::default()).map_err(|e| EngineError::Other(e.to_string())),
+         "gif" => gif_bytes(doc, &Value::Null),
+         "png" | "jpeg" | "jpg" => Err(EngineError::Other("saving a presentation as a single image isn't supported; use file.export".into())),
+-        _ => deckcraft_format::save(doc).map_err(|e| EngineError::Other(e.to_string())),
++        "deckcraft" => deckcraft_format::save(doc).map_err(|e| EngineError::Other(e.to_string())),
++        _ => Err(EngineError::Other("Unsupported presentation format".into())),
+     }
+ }
+ 
+@@ -456,11 +457,11 @@ pub fn pdf_bytes(doc: &Presentation, p: &Value) -> Result<Vec<u8>> {
+ }
+ 
+ /// The output extensions [`format_for_path`] maps to a writer of that format.
+-pub const WRITABLE_EXTENSIONS: &[&str] = &["deckcraft", "pptx", "potx", "ppsx", "pdf", "png", "jpg", "jpeg", "gif", "txt", "md", "rtf"];
++pub const WRITABLE_EXTENSIONS: &[&str] = &["pptx", "deckcraft", "potx", "ppsx", "pdf", "png", "jpg", "jpeg", "gif", "txt", "md", "rtf"];
+ 
+ /// The format a file named `path` is written in, or `None` when its extension names no format
+ /// DeckCraft writes (`.odp`, `.svg`, no extension …): [`format_for_path`] would save
+-/// those as native `.deckcraft` bytes under the wrong name.
++/// those as PowerPoint bytes under the wrong name.
+ pub fn writable_format_for_path(path: &str) -> Option<&'static str> {
+     let ext = std::path::Path::new(path).extension()?.to_str()?.to_ascii_lowercase();
+     WRITABLE_EXTENSIONS.contains(&ext.as_str()).then(|| format_for_path(path))
+@@ -491,8 +492,10 @@ pub fn format_for_path(path: &str) -> &'static str {
+         "outline"
+     } else if l.ends_with(".rtf") {
+         "rtf"
+-    } else {
++    } else if l.ends_with(".deckcraft") {
+         "deckcraft"
++    } else {
++        "pptx"
+     }
+ }
+ 
+@@ -523,7 +526,10 @@ fn save(s: &mut Session, p: &Value) -> Result<Value> {
+         s.ui_requests.push(crate::UiRequest::PickFile { purpose: "saveAs".into() });
+         return Ok(json!({"needsPath": true}));
+     };
+-    let format = str_param(p, "format").unwrap_or(format_for_path(&path));
++    let format = writable_format_for_path(&path).ok_or_else(|| bad("file.save", "unsupported file extension"))?;
++    if str_param(p, "format").is_some_and(|f| f != format) {
++        return Err(bad("file.save", "the format must match the file extension"));
++    }
+     let bytes = save_bytes(&s.doc()?.doc, format)?;
+     write_file(&path, &bytes)?;
+     mark_saved(s, Some(path.clone()))?;
+@@ -539,7 +545,7 @@ fn save_as(s: &mut Session, p: &Value) -> Result<Value> {
+ }
+ 
+ fn save_bytes_cmd(s: &mut Session, p: &Value) -> Result<Value> {
+-    let format = str_param(p, "format").unwrap_or("deckcraft");
++    let format = str_param(p, "format").unwrap_or("pptx");
+     let bytes = save_bytes(&s.doc()?.doc, format)?;
+     Ok(json!({"data": base64_encode(&bytes), "bytes": bytes.len()}))
+ }
+@@ -610,7 +616,10 @@ fn color_at(s: &mut Session, p: &Value) -> Result<Value> {
+ 
+ fn export(s: &mut Session, p: &Value) -> Result<Value> {
+     let path = str_param(p, "path").ok_or_else(|| bad("file.export", "missing `path`"))?.to_string();
+-    let format = str_param(p, "format").unwrap_or(format_for_path(&path)).to_string();
++    let format = str_param(p, "format")
++        .or_else(|| writable_format_for_path(&path))
++        .ok_or_else(|| bad("file.export", "unsupported file extension"))?
++        .to_string();
+     let st = s.doc()?;
+     let scale = finite_scale(f64_or(p, "scale", 2.0));
+     let transparent = bool_or(p, "transparentBackground", false);
 diff --git a/crates/ui-egui/src/app.rs b/crates/ui-egui/src/app.rs
 index 845f591..9b62c1e 100644
 --- a/crates/ui-egui/src/app.rs
@@ -81,7 +180,7 @@ index 845f591..9b62c1e 100644
          toast::note_missing_fonts(self);
          toast::show(self, &ctx);
 diff --git a/crates/ui-egui/src/app/commands.rs b/crates/ui-egui/src/app/commands.rs
-index e5c43af..7d270b9 100644
+index e5c43af..ab1534a 100644
 --- a/crates/ui-egui/src/app/commands.rs
 +++ b/crates/ui-egui/src/app/commands.rs
 @@ -28,6 +28,23 @@ impl SlideApp {
@@ -108,8 +207,17 @@ index e5c43af..7d270b9 100644
          match &r {
              // Copy and Cut from the ribbon, menus, the slide's context menu or the control channel
              // put the text on the system clipboard, as Ctrl+C and Ctrl+X do (#431).
+@@ -247,7 +264,7 @@ impl SlideApp {
+             "app.insertAudioDialog" => self.pick_and_insert("audio", "insert.audio"),
+             "app.reuseSlidesDialog" => self.pick_and_reuse(p.get("keepFormatting").and_then(Value::as_bool).unwrap_or(false)),
+             "app.insertVideoDialog" => self.pick_and_insert("video", "insert.video"),
+-            "app.saveAsDialog" => self.save_as_dialog("deckcraft"),
++            "app.saveAsDialog" => self.save_as_dialog("pptx"),
+             "app.exportDialog" => self.dialog = Some(dialogs::Dialog::new("export")),
+             "app.pasteSpecial" => self.dialog = Some(dialogs::Dialog::new("pasteSpecial")),
+             "app.browseThemeDialog" => {
 diff --git a/crates/ui-egui/src/app/files.rs b/crates/ui-egui/src/app/files.rs
-index 5d2d49d..ccfb89b 100644
+index 5d2d49d..d2d1dda 100644
 --- a/crates/ui-egui/src/app/files.rs
 +++ b/crates/ui-egui/src/app/files.rs
 @@ -243,7 +243,7 @@ impl SlideApp {
@@ -121,6 +229,41 @@ index 5d2d49d..ccfb89b 100644
          match (bytes, self.services.download.as_mut()) {
              (Ok(b), Some(dl)) => {
                  dl(name, &b);
+@@ -456,7 +456,7 @@ impl SlideApp {
+ 
+     pub fn save_as_dialog(&mut self, format: &str) {
+         let name = self.session.active().map(|d| d.title()).unwrap_or_else(|| "Presentation".into());
+-        let ext = if format == "pptx" { "pptx" } else { "deckcraft" };
++        let ext = if format == "deckcraft" { "deckcraft" } else { "pptx" };
+         let suggested = format!("{name}.{ext}");
+         if let Some(pick) = self.services.pick_save.as_mut() {
+             if let Some(path) = pick(&suggested) {
+@@ -506,14 +506,14 @@ impl SlideApp {
+                 Err(e) => self.set_status(e.to_string()),
+             }
+         } else {
+-            self.save_as_dialog("deckcraft");
++            self.save_as_dialog("pptx");
+         }
+     }
+ 
+     /// Saves to the page that keeps the files ([`Services::host_save`](crate::Services::host_save)).
+     /// Save (`ext` `None`) writes the presentation's own file (the one the page sent, or the
+     /// last one saved there) in that file's format, as the desktop app does; a presentation with
+-    /// no file of its own is a new `.deckcraft` file, the name Save suggests on the desktop. Save
++    /// no file of its own is a new `.pptx` file, the name Save suggests on the desktop. Save
+     /// As (`pptx`, `deckcraft`) is a new file named after the presentation. Once the page has the
+     /// bytes, the presentation is saved and that name is its file. Returns the name, or why it
+     /// wasn't saved (also shown in the status bar).
+@@ -523,7 +523,7 @@ impl SlideApp {
+         let own = d.path.as_deref().and_then(|p| std::path::Path::new(p).file_name()).map(|n| n.to_string_lossy().to_string());
+         let (name, save_as) = match (ext, own) {
+             (None, Some(own)) => (own, false),
+-            (ext, _) => (format!("{}.{}", d.title(), ext.unwrap_or("deckcraft")), true),
++            (ext, _) => (format!("{}.{}", d.title(), ext.unwrap_or("pptx")), true),
+         };
+         let saved = save_bytes(&d.doc, format_for_path(&name)).map_err(|e| e.to_string()).and_then(|bytes| {
+             let host = self.services.host_save.as_mut().ok_or("no page to save to")?;
 @@ -571,6 +571,24 @@ impl SlideApp {
              return;
          }
@@ -146,6 +289,15 @@ index 5d2d49d..ccfb89b 100644
          if let Some(opened) = self.session.active().map(|d| d.uid)
              && let Some(i) = self.session.documents().iter().position(|d| Some(d.uid) == blank)
          {
+@@ -603,7 +621,7 @@ impl SlideApp {
+                 UiRequest::Message { text } => self.set_status(text),
+                 UiRequest::PickFile { purpose } => {
+                     if purpose == "saveAs" {
+-                        self.save_as_dialog("deckcraft");
++                        self.save_as_dialog("pptx");
+                     }
+                 }
+                 UiRequest::Media { action, shape, ms } => {
 @@ -703,6 +721,11 @@ impl SlideApp {
                  return;
              }
@@ -242,7 +394,7 @@ index 8146697..3f33518 100644
      let mut out = Outcome::default();
      let (top, bottom) = entries(has_doc);
 diff --git a/crates/ui-egui/src/backstage/files.rs b/crates/ui-egui/src/backstage/files.rs
-index 4b7cec6..b832bec 100644
+index 4b7cec6..c46bf64 100644
 --- a/crates/ui-egui/src/backstage/files.rs
 +++ b/crates/ui-egui/src/backstage/files.rs
 @@ -29,20 +29,39 @@ fn tile(ui: &mut Ui, label: &str, theme: Option<&deckcraft_model::Theme>, big: b
@@ -259,9 +411,9 @@ index 4b7cec6..b832bec 100644
 +            return;
 +        }
 +        if let Some(deck) = session.active() {
-+            let bytes = deckcraft_engine::cmd::file::save_bytes(&deck.doc, "deckcraft");
-+            let same = app.session.active().and_then(|d| d.path.as_deref()).is_some_and(|p| p.eq_ignore_ascii_case("New presentation.deckcraft"));
-+            app.download(if same { "New presentation copy.deckcraft" } else { "New presentation.deckcraft" }, bytes);
++            let bytes = deckcraft_engine::cmd::file::save_bytes(&deck.doc, "pptx");
++            let same = app.session.active().and_then(|d| d.path.as_deref()).is_some_and(|p| p.eq_ignore_ascii_case("New presentation.pptx"));
++            app.download(if same { "New presentation copy.pptx" } else { "New presentation.pptx" }, bytes);
 +        }
 +    } else {
 +        let _ = app.run("file.new", params);
@@ -591,6 +743,57 @@ index bcbc260..b015ffb 100644
      if ui.checkbox(&mut dark, "Dark appearance").changed() {
          let _ = app.run("view.dark", json!({"on": dark}));
      }
+diff --git a/crates/ui-egui/src/host_save_tests.rs b/crates/ui-egui/src/host_save_tests.rs
+index 78fad53..d9f5dbf 100644
+--- a/crates/ui-egui/src/host_save_tests.rs
++++ b/crates/ui-egui/src/host_save_tests.rs
+@@ -87,7 +87,7 @@ fn host_saves_go_back_to_the_opened_file() {
+ #[test]
+ fn host_save_of_an_untitled_presentation_is_save_as() {
+     let (mut app, got) = host_app(false);
+-    let name = format!("{}.deckcraft", app.session.active().unwrap().title());
++    let name = format!("{}.pptx", app.session.active().unwrap().title());
+     edit(&mut app);
+     app.save();
+     edit(&mut app);
+@@ -102,7 +102,7 @@ fn a_file_the_page_never_sent_saves_as_a_new_file() {
+     let (mut app, got) = host_app(false);
+     app.open_or_insert_bytes("dropped.pptx", &pptx(1));
+     app.save();
+-    assert_eq!(calls(&got), [("dropped.deckcraft".to_string(), true)]);
++    assert_eq!(calls(&got), [("dropped.pptx".to_string(), true)]);
+ }
+ 
+ /// Exports and Print are copies: named after the presentation, not a new file, and the
+@@ -167,10 +167,10 @@ fn palette_save_goes_to_the_page() {
+ }
+ 
+ /// A file the page sent without a name, or with a name that isn't a presentation's, has no file
+-/// of its own: Save is a new `.deckcraft`, never an overwrite of an invented `Presentation.pptx`.
++/// of its own: Save is a new `.pptx`, never an overwrite of an invented `Presentation.pptx`.
+ #[test]
+ fn a_file_sent_without_a_presentation_name_saves_as_a_new_file() {
+-    for (name, saved) in [(None, "Presentation.deckcraft"), (Some("Talk"), "Talk.deckcraft")] {
++    for (name, saved) in [(None, "Presentation.pptx"), (Some("Talk"), "Talk.pptx")] {
+         let (mut app, got) = host_app(false);
+         app.open_from_host(name, &pptx(2));
+         assert_eq!(app.session.documents().len(), 1, "{name:?}");
+@@ -191,7 +191,7 @@ fn an_outline_from_the_page_opens_as_a_new_presentation() {
+     assert_eq!(app.session.active().unwrap().doc.slides.len(), 3);
+     assert_eq!(path(&app), None);
+     app.save();
+-    assert_eq!(calls(&got), [("notes.deckcraft".to_string(), true)]);
++    assert_eq!(calls(&got), [("notes.pptx".to_string(), true)]);
+ }
+ 
+ /// A damaged file from the page opens as an untitled "(Repaired)" copy, so Save is a new file
+@@ -209,5 +209,5 @@ fn a_damaged_file_from_the_page_saves_as_a_new_repaired_file() {
+     assert_eq!(path(&app), None);
+     assert!(app.session.active().unwrap().title().ends_with("(Repaired)"));
+     app.save();
+-    assert_eq!(calls(&got), [("talk (Repaired).deckcraft".to_string(), true)]);
++    assert_eq!(calls(&got), [("talk (Repaired).pptx".to_string(), true)]);
+ }
 diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
 index f866144..11f2546 100644
 --- a/crates/ui-egui/src/lib.rs
@@ -1112,6 +1315,19 @@ index c67f1c8..c892ad5 100644
                  kind = k;
                  picked.clear();
              }
+diff --git a/crates/ui-egui/src/services.rs b/crates/ui-egui/src/services.rs
+index fd45ea1..cf947f1 100644
+--- a/crates/ui-egui/src/services.rs
++++ b/crates/ui-egui/src/services.rs
+@@ -57,7 +57,7 @@ pub struct Services {
+     /// presentation to that page instead of downloading it, with whether it is a new file
+     /// ([`HostSaveFn`]). Save writes a presentation the page sent back under its own name and
+     /// format, as the desktop app writes back to the file it opened; a presentation the page
+-    /// never sent (an untitled one, a repaired copy) goes as a new `.deckcraft` file, as Save
++    /// never sent (an untitled one, a repaired copy) goes as a new `.pptx` file, as Save
+     /// suggests on the desktop. Save As (.pptx or .deckcraft) is always a new file. Either way the
+     /// presentation is then that file, and the next Save goes to it. Exports and Print still go
+     /// through `download`, which the host also points at the page: they are copies.
 diff --git a/crates/ui-egui/src/state.rs b/crates/ui-egui/src/state.rs
 index e7b1c05..0a70900 100644
 --- a/crates/ui-egui/src/state.rs

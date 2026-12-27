@@ -6,6 +6,7 @@ const version = "0.22.1";
 const { zip } = await buildCraftPlugin({
   root: new URL(".", import.meta.url),
   id: "cadcraft",
+  copy: ["plugin.json", "assets", "skills", "templates"],
   title: "CAD",
   release: {
     url:

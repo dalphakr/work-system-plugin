@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 // Use a separate pinned checkout, never modify the developer's application.
 const root = fileURLToPath(new URL("../", import.meta.url));
 const checkout = resolve(root, ".work-system");
-const revision = "afc9b416d74ead52df4f8e80c2d86d0e42d2e4c9";
+const revision = "dcede6dd8d685e17f1bc880dda708ee1eee643d7";
 const patch = resolve(root, "scripts/file-list.patch");
 const stamp = resolve(checkout, ".plugins-version");
 const version =

@@ -1,4 +1,5 @@
 {
   "category": "Engineering",
-  "conditional": ["dxf"]
+  "conditional": ["dxf"],
+  "editable": []
 }

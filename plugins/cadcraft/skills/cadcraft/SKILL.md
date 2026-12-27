@@ -1,11 +1,11 @@
 ---
 name: cadcraft
-description: Read, check and edit 2D CAD drawings (.dxf, and .dwg/.dwt through conversion) in the workspace in CAD with the CADCraft engine. Use it to list layers, objects, text, external references and fonts, render a drawing to PNG, draw or change objects, write a block or a copy as a new file, or answer comments on a drawing.
+description: Inspect and check DXF, DWG and DWT drawings. Prepare DXF geometry and requested outputs with the CADCraft engine. Use it to list layers, objects, text, external references and fonts, render a drawing to PNG, draw or change objects, write a block or a copy as a new file, or answer comments on a drawing.
 ---
 
 # CAD drawings
 
-This skill runs cadcraft-cli 0.22.1, the headless build of the CADCraft release whose web engine the plugin's screens run. What it reads, draws and saves is what members see in the CAD screen.
+This skill runs cadcraft-cli 0.22.1, the headless build of the CADCraft release whose web engine the plugin's screens run. The screen has additional linked DXF preservation checks and a read-only DWG viewer. The CLI has a different write path.
 
 ## Running it
 
@@ -35,14 +35,14 @@ The first run downloads cadcraft-cli 0.22.1 from the storytold/cadcraft GitHub r
 
 ## Editing
 
-`run` opens the drawing, runs the steps in order and writes `--save`. Saving over the file it opened needs `--in-place`. When a step fails the run stops with exit 1 and writes nothing.
+`run` opens the drawing, runs the steps in order and writes `--save`. Validate edits on a scratch drawing first. Never use `--in-place` on the project original. When a step fails the run stops with exit 1 and writes nothing.
 
 ```sh
 cadcraft-cli run plan.dxf \
   --cmd 'layer.new {"name":"NOTES","color":"red","current":true}' \
   --cmd 'line {"points":[[0,0],[1000,0],[1000,500]]}' \
   --cmd 'properties.set {"handles":["{last}"],"lineweight":0.35}' \
-  --save plan.dxf --in-place
+  --save /tmp/plan-edited.dxf
 ```
 
 - Commands are the ones behind CAD's menus and command line. Find them and their JSON parameters with `cadcraft-cli commands <word>` (for example `commands circle`). Check a command's `params` before using it rather than guessing names.
@@ -66,9 +66,9 @@ The CADCraft screen can't write WBLOCK files (its web engine builds them and dis
 
 ## Files and what saving keeps
 
-- A DXF is saved as DXF at its own version when that is 2000 to 2018. An R12 or older DXF, or one with no header, comes back as DXF 2000 or 2018. The CAD screen doesn't save such files, so ask the member before writing one, and write the result next to it (`plan-2018.dxf`) unless they want the original replaced.
-- Before the first edit of a drawing made in another program, run `cadcraft-cli roundtrip plan.dxf --same-format --out /tmp/plan-report` and read `report.md`. If `info` shows `skipped` records or `readNotes`, or the report shows anything lost or changed, tell the member what would be lost before saving over the file. The screen doesn't save such a file either.
-- DWG and DWT: the CAD screen can't open them (the web build reads and writes DXF only), but this CLI can. `info`, `entities` and `convert plan.dwg /tmp/plan.png` read them. Saving DWG is far less complete than DXF in CADCraft 0.22.1, so don't save over a DWG. When the member wants to work on it in Work System, `convert plan.dwg plan.dxf` makes a DXF beside it, after the round-trip check above.
+- For a new drawing use **Project Files → CAD drawing**. The starter is a single DXF 2018 file in millimeters. Do not use a zero-byte placeholder. The screen edits supported DXF 2000 through 2018 drawings in their original version and text or binary encoding.
+- For third-party drawings, check `info` and `cadcraft-cli roundtrip plan.dxf --same-format --out /tmp/plan-report`. Even a clean report cannot verify every header, custom object or reactor. Never replace a linked drawing with a CLI serialization. Use the screen’s conditional write path for supported edits. If the requested change cannot be applied safely, leave the source untouched and report the limitation and affected handles.
+- DWG opens for viewing in the screen. Some objects can be missing. DWT is CLI-only. Use `info` and `entities` for inspection. Never overwrite DWG or DWT, rename a DXF to another format or present a conversion as a native edit.
 - PDF, SVG and PNG outputs (`convert`, `--export`) are pictures of the drawing. Make them only when asked, next to the drawing.
 
 ## External references, images and fonts
@@ -79,7 +79,7 @@ The CADCraft screen can't write WBLOCK files (its web engine builds them and dis
 
 ## In Work System
 
-- Write the result to the drawing itself. Work System records the change for the member's review, so don't make copies or backups.
+- Keep the original project path and respect current access, revisions and conflicts. Only create a separate project file if the member requests one.
 - When a member has the drawing open in the CAD screen, your save reaches the screen as an outside change. Without unsaved edits there it shows the new drawing; with them the member picks which to keep.
 - With the drawing open, the Agent context has the file, the space or layout shown, object counts, extents, layers, the current layer, a command in progress, up to 20 selected objects with handles, layers and geometry, and the fonts, xrefs and images the screen did or didn't load. Read anything else with the CLI.
 - Use **⋮ → Export → Drawing version (.dxf)** for a converted drawing, **⋮ → Save a copy** for the stored bytes and **Tools → Plot and publish** for plotted files. **Print** sends a PDF to system printing. The original stays linked at its own DXF version. Find the remaining CAD commands under **Tools → All commands**.

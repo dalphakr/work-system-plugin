@@ -30,7 +30,7 @@ const save = {
 
 test("only native files have a save target, and both screens match the manifest", () => {
   assert.equal(manifest.name, figcraft.id);
-  assert.equal(manifest.version, "0.4.0");
+  assert.equal(manifest.version, "0.5.0");
   const ws = manifest.extensions["work-system"];
   assert.deepEqual(
     ws.fileTypes
@@ -43,6 +43,23 @@ test("only native files have a save target, and both screens match the manifest"
   assert.equal(folders.length, 1);
   const [folder] = folders;
   assert.equal(folder.extension, "figcraft");
+  assert.equal(folder.template, "template");
+  assert.deepEqual(
+    ws.fileTypes.filter((t) => t.preferred).map((t) => [t.kind, t.extension]),
+    [
+      ["folder", "figcraft"],
+      ["file", "figcraft"],
+    ],
+  );
+  assert.equal(
+    JSON.parse(readFileSync(new URL("package.json", import.meta.url))).version,
+    manifest.version,
+  );
+  assert.deepEqual(
+    JSON.parse(readFileSync(new URL("directory.json", import.meta.url)))
+      .editable,
+    ["figcraft"],
+  );
   assert.deepEqual(folder.required, [formats.figcraft.folderMember]);
   assert.deepEqual(
     readFileSync(
@@ -149,7 +166,9 @@ async function engine(
       const pendingOpens = state.pending;
       if (state.pending) {
         state.pending = 0;
-        state.list = [source];
+        state.list = [
+          { ...source, id: (state.list.at(-1)?.id ?? source.id - 1) + 1 },
+        ];
       }
       return {
         pendingOpens,
@@ -287,6 +306,28 @@ test("only a branch of the linked document can share its native archive", async 
   state.list.push({ id: 10, index: 2, active: false });
   await assert.rejects(figcraft.save(page), /linked design/);
   assert.equal(calls.filter(([key]) => key === "file.save").length, 1);
+});
+
+test("an asynchronous preservation check cannot cross a reload or write revocation", async (t) => {
+  const { page, open } = await engine(t);
+  await open();
+  const capture = () =>
+    figcraft.transformSave(page, name, new Uint8Array(archive));
+  assert.deepEqual(Buffer.from(await capture()), archive);
+  await assert.rejects(
+    figcraft.transformSave(page, "another.figcraft", archive),
+    /changed/,
+  );
+  const pending = capture();
+  figcraft.readOnly(true);
+  t.after(() => figcraft.readOnly(false));
+  await assert.rejects(pending, /changed/);
+  figcraft.readOnly(false);
+  const second = capture();
+  const reload = open();
+  await assert.rejects(second, /changed/);
+  await reload;
+  assert.deepEqual(Buffer.from(await capture()), archive);
 });
 
 test("a revoked write grant blocks the save event and prevents new saves", async (t) => {
@@ -476,6 +517,43 @@ test("storage failure preserves a placed copy and late asset requests cannot edi
   assert.deepEqual(state.ops, ["image.place"]);
 });
 
+test("a forgotten link cannot return during a project read", async () => {
+  const { links, item, state, workspace } = await imageFixture();
+  await links.place(8, item, true);
+  let finish;
+  workspace.projectFile = () =>
+    new Promise((resolve) => {
+      finish = resolve;
+    });
+  const pending = links.refresh(8);
+  await links.unlink();
+  finish(new File(["changed"], item.name));
+  assert.deepEqual(await pending, { updated: 0, skipped: 1 });
+  assert.deepEqual(state.ops, ["image.place"]);
+  assert.deepEqual(state.stored, { images: [], fonts: [] });
+});
+
+test("assets and restored references use only a live same-project path", async () => {
+  const { projectAsset } = await import("./assets.ts");
+  const owner = "ws-file://test/Art.figcraft";
+  assert.equal(
+    projectAsset(owner, "ws-file://test/Images/One%20two.png"),
+    true,
+  );
+  for (const uri of [
+    owner,
+    `${owner}/document.figcraft`,
+    "ws-file://other/p.png",
+    "ws-file://test/../p.png",
+    "ws-file://test/x%2Fy.png",
+    "ws-file://test/x.png?ref=a",
+    "ws-file://test/x.png#h",
+    "ws-file://u@test/a.png",
+    "https://test/a.png",
+  ]) {
+    assert.equal(projectAsset(owner, uri), false, uri);
+  }
+});
 test("a stale image selection cannot be relinked over a newer layer", async () => {
   const { links, item, state } = await imageFixture();
   const target = await links.target(8, [3]);
@@ -686,7 +764,7 @@ test("a board preview renders all visible content without any editing action or 
 
 const root = "ws-file://club/Designs/Current%20version.figcraft";
 const member = formats.figcraft.folderMember;
-const child = root + "/" + member;
+const child = `${root}/${member}`;
 const entry = { path: member, uri: child, etag: "listing-stamp" };
 const data = archive.toString("base64");
 function listing(rows = [entry], uri = root) {
@@ -705,7 +783,7 @@ test("a folder binds one member for recovery, conditional writes, updates and co
       if (params.uri === root)
         return listing([
           entry,
-          { path: "assets/a.png", uri: root + "/assets/a.png" },
+          { path: "assets/a.png", uri: `${root}/assets/a.png` },
         ]);
       assert.equal(params.uri, child);
       switch (method) {
@@ -740,7 +818,7 @@ test("a folder binds one member for recovery, conditional writes, updates and co
   assert.deepEqual(original, { blob: data, etag: "member-stamp", revision: 5 });
   assert.deepEqual(draft, { blob: data, ifMatch: original.etag, revision: 6 });
   assert.ok(resource.matches(root) && resource.matches(child));
-  assert.equal(resource.matches(root + "/assets/a.png"), false);
+  assert.equal(resource.matches(`${root}/assets/a.png`), false);
   await resource.keepDraft(draft);
   const result = await resource.write(draft);
   assert.deepEqual(result, { etag: "next-stamp", revision: 6 });
@@ -797,7 +875,7 @@ test("a legacy native document reads once and stays on the same URI", async () =
 });
 
 test("folder previews pin the child to the same ref and never request drafts", async () => {
-  const query = "?ref=" + "b".repeat(40);
+  const query = `?ref=${"b".repeat(40)}`;
   const seen = [];
   const resource = documentResource(
     {
@@ -820,9 +898,9 @@ test("a missing, duplicate or redirected member never falls back to a blank desi
   for (const rows of [
     [],
     [entry, entry],
-    [{ ...entry, path: "assets/" + member }],
-    [{ ...entry, uri: "ws-file://elsewhere/" + member }],
-    [{ ...entry, uri: child + "?ref=" + "a".repeat(40) }],
+    [{ ...entry, path: `assets/${member}` }],
+    [{ ...entry, uri: `ws-file://elsewhere/${member}` }],
+    [{ ...entry, uri: `${child}?ref=${"a".repeat(40)}` }],
   ]) {
     const calls = [];
     const resource = documentResource(
@@ -854,13 +932,13 @@ test("Global shows a folder once, preserves its root location and keeps standalo
       projectIdentifier: "club",
       name: path.split("/").at(-1),
       kind,
-      resourceUri: "ws-file://club/" + path,
+      resourceUri: `ws-file://club/${path}`,
       modifiedAt: "2026-12-27T00:00:00Z",
     };
   }
   const folder = row("folder", "Draft.figcraft");
   const legacy = row("file", "Archive.FIGCRAFT");
-  const payload = row("file", folder.path + "/" + member);
+  const payload = row("file", `${folder.path}/${member}`);
   const host = {
     async request(method, { name, input }) {
       assert.equal(method, "work-system/command");

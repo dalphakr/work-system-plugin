@@ -7,6 +7,7 @@ import { z } from "zod";
 import { bundle, type PhotoDocument } from "./bundle.ts";
 import type { Editor } from "./editor.ts";
 import { originalImage, type Size } from "./image.ts";
+import { isPhotoshop, photoshopPreview } from "./photoshop.ts";
 import manifest from "./plugin.json" with { type: "json" };
 import type { ProjectHost } from "./workspace.ts";
 
@@ -19,7 +20,7 @@ declare global {
 export const formats: Record<string, CraftFormat> = Object.fromEntries(
   manifest.extensions["work-system"].fileTypes.map(({ extension }) => [
     extension,
-    extension === "pcraft" ? { save: "app" } : {},
+    ["psd", "psb", "pcraft"].includes(extension) ? { save: "app" } : {},
   ]),
 );
 const anchor = z.strictObject({
@@ -99,6 +100,7 @@ export const photocraft: CraftAdapter = {
   query: () => "",
   async preview({ name, bytes, signal }) {
     signal.throwIfAborted();
+    if (isPhotoshop(name)) return photoshopPreview(name, bytes);
     if (/\.pcraft$/i.test(name)) {
       try {
         return bundle(bytes).preview();

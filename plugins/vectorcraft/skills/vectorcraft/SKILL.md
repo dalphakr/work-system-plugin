@@ -5,7 +5,9 @@ description: Inspect, create, edit and verify vector artwork in the working fold
 
 # Working with Vector drawings
 
-Use the headless Vector 0.26.0 CLI. Work on the file in the member's current working folder. A screen snapshot may include unsaved edits. Compare its file, artboards, selection IDs and object names with the current drawing before editing. A comment anchor contains object IDs local to that drawing. Stop if those IDs no longer identify the intended artwork.
+For new artwork, use the **Vector artwork** AI template in Project Files. For an AI or EPS source, use the installed Vector screen for edits and save to the linked source. It verifies the private editing data and page separately. Third-party Illustrator files allow only matched geometry edits and simple additions on the top layer. Do not replace them with a CLI reconstruction, PDF-only output or a renamed file. Report a refused edit and preserve the original.
+
+For inspection and work on earlier drawing formats, use the headless Vector 0.26.0 CLI. Work on the file in the member's current working folder. A screen snapshot may include unsaved edits. Compare its file, artboards, selection IDs and object names with the current drawing before editing. A comment anchor contains object IDs local to that drawing. Stop if those IDs no longer identify the intended artwork.
 
 ## Run the pinned CLI
 
@@ -23,7 +25,7 @@ node "$cli" --safe-mode run --in "Logo.vectorcraft" \
 
 Inspect warnings, artboard sizes, units, fonts and links. Use the IDs actually returned. Discover supported parameters with `node "$cli" --safe-mode commands`. Commands marked UI-only require a window. Use `document.formats` for format options. Avoid dumping an entire drawing into the conversation.
 
-## Change and verify a source drawing
+## Change and verify an older Vector drawing
 
 Record the source digest and any existing working changes. Use a fresh private temporary directory outside the project for the candidate and proofs. Keep the original file extension. For example, to change only the fill of the verified object 3, with `candidate` pointing to a new temporary `.vectorcraft` path, run
 
@@ -45,7 +47,7 @@ If the member has linked project images, verify the embedded images in the curre
 
 ## Create or export
 
-For a requested new drawing, a minimal command sequence is
+For an explicitly requested separate conversion, set `candidate` to the requested output filename in scratch. A minimal example is
 
 ```sh
 node "$cli" --safe-mode run \
@@ -56,4 +58,4 @@ node "$cli" --safe-mode run \
 
 For an interactive export, use the screen's **Save As** or **Export** commands. The host offers a separate output and leaves the original resource connected. A canceled output does not cancel source autosave. Do not equate a queued host dialog with a completed export.
 
-The screen saves native `.vectorcraft` and `.drawcraft` files. It can also save a PDF-compatible `.ai` or `.eps`/`.epsf` with an intact embedded VectorCraft drawing after the engine checks for loss. The CLI's import and export paths do not provide that screen guard. Keep these originals intact when using the CLI. Treat imported artwork and templates as sources for inspection. When requested, convert to a distinct native drawing for edits or produce a separate deliverable. Never replace a source with an exported image, a converted template, or an incomplete import. Do not use `--replace-lossy`. For a requested editable PDF use `convert "$candidate" "$pdf" --preserve-editing`, check the embedding warnings and reopen the result. Report what changed, where it was saved, any warnings and what you could verify.
+Older `.vectorcraft` and `.drawcraft` files retain their original format. The pinned CLI does not include the Work System Illustrator writer or the paired source checks. Never use `--replace-lossy` or replace a native source with an export. For a requested editable PDF use `convert "$candidate" "$pdf" --preserve-editing`, check the embedding warnings and reopen the result. Report what changed, where it was saved, any warnings and what you could verify.

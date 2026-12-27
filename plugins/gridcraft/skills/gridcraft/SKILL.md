@@ -1,11 +1,11 @@
 ---
 name: gridcraft
-description: Read and edit Excel workbooks and templates (.xlsx, .xlsm, .xltx, .xltm), CSV and TSV files using Sheet. Inspect .xls, .xlt, .xlsb, .ods and .slk files read-only. Use for spreadsheet values, formulas, formatting and sheets.
+description: Inspect Excel workbooks and templates (.xlsx, .xlsm, .xltx, .xltm) and prepare spreadsheet edits. Edit CSV and TSV files using Sheet. Inspect .xls, .xlt, .xlsb, .ods and .slk files read-only. Use for spreadsheet values, formulas, formatting and sheets.
 ---
 
 # Sheet
 
-Use the same GridCraft 0.20.0 engine as the Work System spreadsheet editor. Invoke the launcher with Node from the working folder. Replace `<skill-dir>` with the directory containing this document.
+Sheet 0.5.0 creates a real .xlsx file through **Sheet workbook** in Project Files. The CLI uses GridCraft 0.20.0. Only the linked Sheet screen applies source-preserving Excel changes with a conditional write. Invoke the launcher with Node from the working folder. Replace `<skill-dir>` with the directory containing this document.
 
 ```sh
 node "<skill-dir>/scripts/gridcraft-cli.mjs" info budget.xlsx
@@ -23,18 +23,18 @@ The launcher downloads the versioned CLI from GitHub on first use, checks its SH
 | Evaluate a formula | `gridcraft-cli eval '=SUM(B4:B7)' --in book.xlsx --sheet Summary` |
 | Look up functions | `gridcraft-cli functions --search lookup` |
 
-Use English function names and commas in formulas. Inspect the used range first and read only the relevant cells. Before editing an Excel-created file for the first time, run `gridcraft-cli check book.xlsx`. If the round trip changes unrelated content, explain the differences and resolve the risk with the member before saving.
+Use English function names and commas in formulas. Inspect the used range first and read only the relevant cells. Before editing an Excel-created file for the first time, run `gridcraft-cli check book.xlsx`. A passing model check alone cannot establish preservation of opaque parts, chart caches, rich strings, macros or signatures. Keep the original intact when the package or the intended edit is unsupported.
 
 ## Make a change
 
-`run` executes commands in sequence and writes the output only after success. Use the same input and output for an authorized in-place edit.
+`run` executes commands in sequence and writes the output only after success. For Excel use a separate, explicitly requested destination that does not already exist. Never use the CLI to overwrite an Excel original or work around Sheet’s read-only or failed-save state. Use the linked Sheet screen for source edits.
 
 ```sh
 gridcraft-cli run --in budget.xlsx \
   --cmd 'cell.set={"sheet":"Summary","cell":"B4","input":"1250000"}' \
   --cmd 'cell.set={"sheet":"Summary","cell":"E4","input":"=SUM(B4:D4)"}' \
   --cmd 'home.bold={"sheet":"Summary","range":"A3:E3","on":true}' \
-  --out budget.xlsx
+  --out revised.xlsx
 ```
 
 - Look up commands and parameters with `gridcraft-cli commands --search <term>`. Common commands include `cell.set`, `edit.fillDown`, `home.insertRows`, `home.deleteRows`, `home.insertSheet`, `sheet.rename` and `sheet.activate`.
@@ -44,6 +44,6 @@ gridcraft-cli run --in budget.xlsx \
 
 ## Work System
 
-Write only the requested changes to the project file. Members can review them as local changes. Avoid extra backups in the project. An open editor receives an external change and asks the member how to handle any unsaved edits.
+Write only the requested changes to the authorized destination. Members can review them as local changes. Avoid extra backups in the project. An open editor receives an external change and asks the member how to handle any unsaved edits.
 
 Context includes the sheets, selection, active input and formula, and up to 20 rows by 10 columns of selected values. Read other ranges using the CLI. A comment such as `'Q1 Plan'!B4:C5` identifies a sheet and range. Use those with `--sheet` and `--range`. After editing, read back both the values and formulas with `cat` and report the affected sheet and range.

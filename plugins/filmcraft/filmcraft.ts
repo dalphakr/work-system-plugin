@@ -10,10 +10,12 @@ import { bin, projectItems } from "./links.ts";
 import { importingMedia } from "./media.ts";
 import {
   bindProject,
+  canSaveOpened,
   comments,
   linkedProject,
   open,
   previewFrame,
+  projectName,
   save,
   setReadOnly,
   summary,
@@ -260,7 +262,14 @@ export const filmcraft: CraftAdapter = {
   background,
   title: "Video",
   emptyTitle: "No Video projects yet",
-  formats: { fcproj: { save: "app" } },
+  formats: {
+    video: { folderMember: "timeline.fcproj", save: "app" },
+    prproj: { save: "app" },
+    fcpxml: { save: "app" },
+    otio: { save: "app" },
+    fcproj: { save: "app" },
+  },
+  canSaveOpened,
   query() {
     return "?empty&fresh&norecover";
   },
@@ -275,12 +284,17 @@ export const filmcraft: CraftAdapter = {
   save,
   async preview({ name, bytes, engine, signal }) {
     signal.throwIfAborted();
-    if (!bytes.length || !/^[^/\\\0]+\.fcproj$/i.test(name))
+    if (!bytes.length || !projectName.test(name))
       throw Error("Video preview unavailable.");
     const page = await engine();
     signal.throwIfAborted();
     const doc = summary.parse(await linkedProject(page));
-    if (!doc.path?.endsWith(`/${name}`) || doc.activeSequence === null)
+    if (
+      !doc.path?.endsWith(
+        `/${name.replace(/\.(video|prproj|otio|fcpxml)$/i, ".fcproj")}`,
+      ) ||
+      doc.activeSequence === null
+    )
       throw Error("No active sequence to preview.");
     const seq = await inspectSequence(page, doc.activeSequence);
     signal.throwIfAborted();
@@ -321,7 +335,7 @@ export const filmcraft: CraftAdapter = {
   },
   readOnly: setReadOnly,
   async encode() {
-    throw new Error("Only native .fcproj saves are supported.");
+    throw new Error("Video verifies source bytes during save.");
   },
   async holdsSave() {
     return false;
@@ -479,6 +493,12 @@ export const filmcraft: CraftAdapter = {
     const lines = [
       `${structured.file} is open in Video with ${items.length} project items.`,
     ];
+    if (/\.(prproj|fcpxml|otio)$/i.test(name)) {
+      structured.sourceEditing = "timing-only";
+      lines.push(
+        "Source-preserving cut edits only. Media and effects are offline. Do not overwrite this file with an engine export.",
+      );
+    }
     if (doc.activeSequence !== null) {
       const seq = await inspectSequence(page, doc.activeSequence);
       const time = seq.playhead ?? 0;

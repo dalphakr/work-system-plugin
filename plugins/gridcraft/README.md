@@ -1,18 +1,20 @@
 # Sheet for Work System
 
-Edit Excel workbooks and CSV files. Work with formulas, tables, charts and multiple sheets.
+Create .xlsx workbooks and edit spreadsheet cells, formulas, tables and charts. Open Excel templates, CSV and TSV files.
 
 ![Sheet with a project file open in Work System](docs/editor.png)
 
 **Source** · Adapted from [GridCraft 0.20.0](https://github.com/storytold/gridcraft/tree/fc9fd456b70041e7beced6d295085b83349c3ea3) ([repository](https://github.com/storytold/gridcraft)). This plugin keeps the `gridcraft` package ID for existing workspaces, links and skills. The Work System plugin icon is original artwork.
 
-Sheet 0.4.0 brings [ArtCraft](https://getartcraft.com/) spreadsheets to a Work System file tab. It runs the [GridCraft 0.20.0 web engine](https://github.com/storytold/gridcraft/releases/tag/v0.20.0) locally inside the sandboxed screen. The package includes WebAssembly and needs a web view with WebGL 2 or WebGPU. Editing in the tab does not require a network download of the engine.
+Sheet 0.5.0 brings [ArtCraft](https://getartcraft.com/) spreadsheets to a Work System file tab. It runs the [GridCraft 0.20.0 web engine](https://github.com/storytold/gridcraft/releases/tag/v0.20.0) locally inside the sandboxed screen. The package includes WebAssembly and needs a web view with WebGL 2 or WebGPU. Editing in the tab does not require a network download of the engine.
 
 ## Install
 
 In **Custom Apps → Add plugin → Browse plugins**, search for **Sheet**, choose **Install**, review the screens and skill, then choose **Add**.
 
 For manual installation, get [gridcraft.zip](https://github.com/dalphakr/work-system-plugin/releases/latest/download/gridcraft.zip) and select the unopened ZIP under **Custom Apps → Add plugin → Package**.
+
+In Project Files, create a **Sheet workbook** to start with a blank .xlsx file. It contains one visible worksheet from the moment it is created. Sheet is a preferred handler for .xlsx. Existing explicit choices still apply.
 
 Open Sheet from Custom Apps to browse spreadsheets, or use **Open with → Sheet** on a project file.
 
@@ -28,7 +30,8 @@ Work System saves edits to writable project files and handles conflicts. Comment
 
 | Action | Formats and scope |
 | --- | --- |
-| Open and save in place | Excel workbooks and templates (.xlsx, .xlsm, .xltx, .xltm), .csv and .tsv |
+| Open and save in place | CSV and TSV |
+| Save in place after file and change checks | Excel workbooks and templates (.xlsx, .xlsm, .xltx, .xltm) |
 | Open for reading | .xls, .xlt, .xlsb, .ods and .slk |
 | Export the workbook | .xlsx, .xlsm, .xltx, .xltm or Sheet workbook JSON |
 | Export the active sheet | CSV, TSV or HTML |
@@ -47,6 +50,14 @@ In a writable Excel workbook or template, select the anchor cell and choose **In
 ## Review an attachment
 
 In the thread preview, read the sheet and switch between visible worksheets with the bottom tabs or the arrow keys. The preview has no editing or file commands. To edit, work on a copy in a project.
+
+## Excel source saves
+
+Sheet keeps the original workbook package in memory while editing. Each save compares the current cells with the engine’s first reading of that file. It writes changes back to the same project resource with a revision check. This keeps unrelated document properties, styles, rich text, images, unknown parts and relationships in the original. Plain number edits update formula results and direct chart range caches. Editing a string replaces that cell’s text with plain text. Editing a formula can invalidate the optional calculation chain.
+
+The blank starter and workbooks the engine can reproduce exactly allow broader edits. For externally authored workbooks, changing sheet structure, complex styles, shared or array formulas, or indirect chart references may prevent a save. Check the save status. If a change cannot be preserved, undo it or use a separate export for the current view. An export can omit features the engine does not represent.
+
+Signed packages, mismatched file types and unsupported package layouts cannot be overwritten. Password-protected files may fail to open. On eligible .xlsm and .xltm files, source edits retain the original VBA project as opaque data. Sheet does not validate VBA behavior or run VBA to refresh formulas. The CLI and separate exports use the engine’s own writer and do not have these source-save checks.
 
 ## Format limits
 

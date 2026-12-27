@@ -1,5 +1,6 @@
 import type { CraftPage } from "@work-system/craft-plugin-kit/types";
 import { z } from "zod";
+import { CameraSession, findCameraFile, unpaired } from "./camera-session.ts";
 import { CatalogState, projectLink } from "./catalog.ts";
 import { allowExport, notice } from "./output.ts";
 import { canvas, publish } from "./page-events.ts";
@@ -120,6 +121,58 @@ export class LightSession {
   private lastDirty = false;
   private saved = "";
   private timer?: ReturnType<typeof setTimeout>;
+  private cameraTimer?: ReturnType<typeof setTimeout>;
+  private camera?: CameraSession;
+  cameraFile = false;
+  get legacySidecar() {
+    return (
+      !this.cameraFile &&
+      this.name.toLowerCase().endsWith(".xmp") &&
+      !!this.recipes
+    );
+  }
+  get cameraEditable() {
+    return this.camera?.link.writable === true;
+  }
+  async saveCamera() {
+    clearTimeout(this.cameraTimer);
+    const camera = this.camera;
+    const photo = this.photo;
+    if (!camera || !photo || this.dragging) return false;
+    const active = () =>
+      this.camera === camera &&
+      !this.protectedView &&
+      !this.opening &&
+      !this.switching &&
+      window.workSystemCraft.resourceUri === camera.link.uri;
+    const ok = await camera.save(async () => {
+      const row = (await photos(this.page)).find((p) => p.id === photo.id);
+      if (
+        !row ||
+        row.path !== photo.path ||
+        row.copyOf !== null ||
+        row.previewOnly
+      )
+        throw new Error("The linked RAW photo changed.");
+      return settings(this.page, photo.id);
+    }, active);
+    if (this.camera === camera && !camera.link.writable) this.protect(true);
+    return ok;
+  }
+  private async refreshCamera() {
+    const camera = this.camera;
+    if (!camera || this.protectedView || this.opening) return;
+    try {
+      await camera.refresh();
+    } catch {
+      if (this.camera === camera) {
+        this.protect(true);
+        notice(
+          "The photo, sidecar or access changed. Reopen the file before saving.",
+        );
+      }
+    }
+  }
 
   constructor(
     readonly page: CraftPage,
@@ -194,6 +247,10 @@ export class LightSession {
     for (const type of ["pointerup", "pointercancel", "blur"])
       window.addEventListener(type, finish, true);
     window.addEventListener("pagehide", () => void this.saveLocal());
+    window.addEventListener("focus", () => void this.refreshCamera());
+    window.addEventListener("blur", () => {
+      if (this.cameraEditable) void this.saveCamera();
+    });
     for (const type of [
       "keyup",
       "input",
@@ -253,7 +310,8 @@ export class LightSession {
     if (!this.workspace || !(this.recipes || this.catalog)) return;
     await this.page.execute("workSystem.document", {
       generation: this.document,
-      name: this.name,
+      name: this.camera?.link.name ?? this.name,
+      companion: this.cameraEditable,
       presets: this.recipes?.items.map((item) => item.name || item.id) || [],
       index: this.index,
       bound: this.id,
@@ -265,8 +323,12 @@ export class LightSession {
 
   protect(active: boolean) {
     const previous = this.protectedView;
+    if (active && !this.opening && !previous) this.camera?.link.invalidate();
     this.protectedView =
-      active || this.preview || !(this.recipes || this.catalog);
+      (this.cameraFile && !this.cameraEditable) ||
+      active ||
+      this.preview ||
+      !(this.recipes || this.catalog);
     allowExport(this.name, !this.opening && !this.protectedView);
     setProtected(this.protectedView);
     if (previous !== this.protectedView && !this.opening)
@@ -278,6 +340,11 @@ export class LightSession {
   private changed() {
     if (this.opening || this.protectedView || this.switching) return;
     clearTimeout(this.timer);
+    if (this.cameraEditable) {
+      clearTimeout(this.cameraTimer);
+      if (!this.dragging)
+        this.cameraTimer = setTimeout(() => void this.saveCamera(), 850);
+    }
     this.timer = setTimeout(() => {
       if (this.recipes) void this.inspect().catch(() => this.report(true));
       void this.saveLocal();
@@ -312,6 +379,10 @@ export class LightSession {
   // neutral reference only for recipes. No delete command can reach a disk.
   async open(name: string, bytes: Uint8Array, recipes?: Recipes) {
     ++this.document;
+    clearTimeout(this.cameraTimer);
+    this.camera?.link.invalidate();
+    this.camera = undefined;
+    this.cameraFile = false;
     this.opening = true;
     allowExport(name, false);
     this.catalog?.dispose();
@@ -344,6 +415,24 @@ export class LightSession {
         this.catalog = new CatalogState(page, io);
         await this.catalog.load();
       }
+      const pair = recipes
+        ? undefined
+        : await findCameraFile(
+            this.host,
+            name,
+            bytes,
+            this.preview,
+            this.catalog?.hasLocalDevelop ?? false,
+          );
+      if (pair) {
+        this.cameraFile = true;
+      } else if (!recipes && name.toLowerCase().endsWith(".xmp")) {
+        this.cameraFile = true;
+        this.catalog?.dispose();
+        this.catalog = undefined;
+        recipes = await unpaired(page, bytes);
+        this.recipes = recipes;
+      }
       const existing = await photos(page);
       const keep = recipes ? this.sample?.id : undefined;
       const ids = existing
@@ -361,13 +450,19 @@ export class LightSession {
         .parse(await page.execute("albums.list"));
       if (albums.length)
         await page.execute("album.delete", { ids: albums.map((a) => a.id) });
-      if (!recipes) this.photo = await importPhoto(page, name, bytes);
+      if (!recipes)
+        this.photo = await importPhoto(
+          page,
+          pair?.raw ?? name,
+          pair?.image ?? bytes,
+        );
       if (this.catalog && this.host) {
         await this.catalog.reconnect(
           this.host,
           this.types,
           this.photo,
           (name, data) => importPhoto(page, name, data),
+          !!pair,
         );
       }
       if (recipes) {
@@ -391,7 +486,14 @@ export class LightSession {
           this.onSelect(selected);
         }
       } else if (this.photo) {
-        await focus(page, this.catalog?.active ?? this.photo.id);
+        const id = this.photo.id;
+        await focus(page, pair ? id : (this.catalog?.active ?? id));
+        if (pair) {
+          if (this.photo.previewOnly) pair.link.invalidate();
+          this.camera = await CameraSession.open(page, id, pair, () =>
+            settings(page, id),
+          );
+        }
         if (this.catalog) libraryTools(page, this.workspace, this.choosePhoto);
         else if (!this.preview) photoTools(this.photo, page);
       }
@@ -514,7 +616,7 @@ export class LightSession {
 
   async save() {
     const doc = this.recipes;
-    if (!doc || this.protectedView || this.opening)
+    if (this.cameraFile || !doc || this.protectedView || this.opening)
       throw new Error("The linked file is read-only.");
     const { token, values } = await this.snapshot();
     if (this.recipes !== doc || this.opening || this.protectedView)

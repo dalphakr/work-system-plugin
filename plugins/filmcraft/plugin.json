@@ -1,7 +1,7 @@
 {
   "name": "filmcraft",
-  "version": "0.4.0",
-  "description": "Edit video, audio and subtitles on a timeline. Render in the background and create proxies.",
+  "version": "0.5.0",
+  "description": "Edit Video projects and make supported timeline edits in Premiere Pro, FCPXML and OpenTimelineIO files.",
   "interface": {
     "displayName": "Video",
     "composerIcon": "./assets/icon.svg"
@@ -10,7 +10,35 @@
     "work-system": {
       "fileTypes": [
         {
-          "name": "Video Project",
+          "name": "Video project",
+          "kind": "folder",
+          "extension": "video",
+          "preferred": true,
+          "icon": "assets/icon.svg",
+          "template": "template",
+          "required": ["timeline.fcproj"]
+        },
+        {
+          "name": "Premiere Pro project",
+          "kind": "file",
+          "extension": "prproj",
+          "preferred": true,
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "Final Cut Pro XML",
+          "kind": "file",
+          "extension": "fcpxml",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "OpenTimelineIO timeline",
+          "kind": "file",
+          "extension": "otio",
+          "icon": "assets/icon.svg"
+        },
+        {
+          "name": "FilmCraft project",
           "kind": "file",
           "extension": "fcproj",
           "icon": "assets/icon.svg"
@@ -19,12 +47,12 @@
       "screens": [
         {
           "type": "file",
-          "extensions": ["fcproj"],
+          "extensions": ["video", "prproj", "fcpxml", "otio", "fcproj"],
           "resource": "file.html"
         },
         {
           "type": "preview",
-          "extensions": ["fcproj"],
+          "extensions": ["video", "prproj", "fcpxml", "otio", "fcproj"],
           "resource": "file.html"
         },
         {

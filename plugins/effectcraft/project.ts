@@ -4,6 +4,7 @@ import type {
 } from "@work-system/craft-plugin-kit/types";
 import { z } from "zod";
 import { installActions } from "./actions.ts";
+import { bindAfterEffects } from "./aep.ts";
 import { showComments, type WatchTimeline } from "./comments.ts";
 import { importCommand, importDocument } from "./formats.ts";
 import { connectMedia, type ProjectMedia } from "./media.ts";
@@ -37,7 +38,14 @@ type Files = {
   removeStored(path: string): boolean;
   saveToBrowser(path?: string): Promise<unknown>;
 };
+type NativeProject = {
+  patch: ReturnType<typeof bindAfterEffects>;
+  report: string;
+};
 type Link = {
+  name: string;
+  native?: NativeProject;
+  failedToken?: string;
   page: CraftPage;
   media?: ProjectMedia;
   uri?: string;
@@ -120,9 +128,9 @@ export function nativeOutput(name: string, body: Blob | undefined) {
   const source = link;
   if (!source || preview) return true;
   if (
-    source.path === `/${name}` &&
+    source.path.split("/").at(-1) === name &&
     !source.imported &&
-    /\.ecprojx?$/i.test(name)
+    /\.(?:ecprojx?|motion)$/i.test(name)
   ) {
     if (!source.saving && !protectedView && !source.reason) {
       source.dirty = true;
@@ -152,7 +160,13 @@ export function nativeOutput(name: string, body: Blob | undefined) {
   return true;
 }
 export function canSaveOpened(name: string) {
-  return !!link && link.path === `/${name}` && !link.imported && !link.reason;
+  return !!link && link.name === name && !link.imported && !link.reason;
+}
+
+export function matchesLinkedFile(name: string, path: string | null) {
+  return (
+    !!link && link.name === name && (link.imported ? null : link.path) === path
+  );
 }
 
 export function protectionReason() {
@@ -214,8 +228,8 @@ export function bindFiles(table: Files, element: HTMLCanvasElement) {
 }
 
 export function checkSource(name: string, bytes: Uint8Array) {
-  if (!/^[^/\\\0]+\.ecprojx?$/i.test(name))
-    throw Error("Expected an Motion project file.");
+  if (!/^[^/\\\0]+\.(?:ecprojx?|motion)$/i.test(name))
+    throw Error("Expected a Motion project file.");
   const xml = name.toLowerCase().endsWith(".ecprojx");
   const head = new TextDecoder().decode(bytes.subarray(0, 1024)).trimStart();
   if (
@@ -293,7 +307,11 @@ export async function observe(page: CraftPage) {
     }
     document.getElementById?.("effectcraft-detached")?.remove();
     const dirty = (!source.imported && doc.dirty) || doc.token !== source.token;
-    if (dirty !== source.dirty) {
+    if (
+      dirty !== source.dirty ||
+      (source.native && source.failedToken && source.failedToken !== doc.token)
+    ) {
+      source.failedToken = undefined;
       source.dirty = dirty;
       emit("dirty", { dirty });
     }
@@ -344,6 +362,114 @@ async function checkRepresentation(
   }
 }
 
+const reportSchema = z.object({
+  imported: z.record(z.string(), z.number()),
+  losses: z.array(z.object({ category: z.string(), count: z.number() })),
+  missingFootage: z.array(z.string()),
+  missingFonts: z.array(z.string()),
+  aeVersion: z.object({
+    fileVersion: z.string(),
+    savedBy: z.string(),
+    tested: z.boolean(),
+  }),
+});
+const analysis = z.object({ report: reportSchema });
+async function analyze(page: CraftPage, path: string) {
+  return analysis.parse(
+    await page.execute("file.importAep", {
+      path,
+      dryRun: true,
+      applySettings: true,
+    }),
+  ).report;
+}
+
+async function openAfterEffects(
+  page: CraftPage,
+  path: string,
+  bytes: Uint8Array,
+) {
+  const xml = /\.aepx$/i.test(path);
+  await page.execute("file.newProject");
+  const report = await analyze(page, path);
+  // A missing effect or unsupported color space may affect the display.
+  // Never let such a projection replace any part of the original except
+  // explicitly mapped fields. Do not permit skipped layers or repaired input.
+  const limited = report.losses.length > 0;
+  if (
+    report.losses.some(
+      ({ category }) => !["project_settings", "effects"].includes(category),
+    )
+  )
+    throw Error("Motion could not safely map this After Effects project.");
+  const result = analysis
+    .extend({ comps: z.array(z.number().int().positive()) })
+    .parse(
+      await page.execute("file.importAep", {
+        path,
+        applySettings: true,
+        ...(limited ? { allowLosses: true } : {}),
+      }),
+    );
+  if (JSON.stringify(result.report) !== JSON.stringify(report))
+    throw Error("The After Effects project changed during opening.");
+  if (preview) return {};
+  const projection = `/.work-system/${crypto.randomUUID()}.ecproj`;
+  // This in-memory path gives the editor a clean state, a real document
+  // identity and an undo boundary. No project JSON leaves through a native save.
+  await page.execute("edit.purgeUndo");
+  const snapshot = saved.parse(await files.saveToBrowser(projection));
+  const original = files.readFile(projection);
+  if (
+    snapshot.path !== projection ||
+    !original ||
+    snapshot.bytes !== original.length
+  )
+    throw Error("Motion could not verify the open project.");
+  try {
+    const patch = bindAfterEffects(bytes, xml, result.comps, original);
+    if (!report.aeVersion.tested) throw Error("Unsupported project version.");
+    const warning =
+      limited || report.missingFootage.length || report.missingFonts.length
+        ? " Some effects, colors, fonts or footage may display differently."
+        : "";
+    window.workSystemCraft?.notice(
+      "After Effects saves are limited to supported composition settings, layer switches and existing transform values." +
+        warning,
+    );
+    return { projection, native: { patch, report: JSON.stringify(report) } };
+  } catch {
+    return {
+      projection,
+      reason: "Motion cannot verify the After Effects records in this project.",
+    };
+  }
+}
+
+async function nativeBytes(
+  source: Link,
+  native: NativeProject,
+  encoded: Uint8Array,
+) {
+  const path = `/.work-system/${crypto.randomUUID()}.${source.name.split(".").at(-1)}`;
+  try {
+    const output = native.patch(encoded);
+    files.workerFile(path, output);
+    const report = await analyze(source.page, path);
+    if (JSON.stringify(report) !== native.report)
+      throw Error("After Effects records changed unexpectedly.");
+    return output;
+  } catch (error) {
+    if (source === link)
+      window.workSystemCraft?.notice(
+        "Motion could not preserve this edit in the original After Effects file. Undo the unsupported change or export a project copy.",
+      );
+    throw error;
+  } finally {
+    files.removeStored(path);
+  }
+}
+
 export async function openProject(
   page: CraftPage,
   name: string,
@@ -360,6 +486,8 @@ export async function openProject(
   if (!command && (bytes.length || !/\.ecprojx?$/i.test(name)))
     checkSource(name, bytes);
   const path = `/${name}`;
+  let activePath = path;
+  let native: NativeProject | undefined;
   link?.media?.close();
   if (link) files.removeStored(link.path);
   link = undefined;
@@ -377,7 +505,13 @@ export async function openProject(
     const prepared =
       !command && media && bytes.length ? media.prepare(bytes) : bytes;
     files.workerFile(path, prepared);
-    if (command) {
+    if (command === "file.importAep") {
+      const opened = await openAfterEffects(page, path, bytes);
+      native = opened.native;
+      reason = opened.reason;
+      activePath = opened.projection ?? path;
+      if (opened.projection) files.removeStored(path);
+    } else if (command) {
       await importDocument(page, command, path);
       if (command === "file.import") media?.registerSource(path, name);
     } else if (!bytes.length) {
@@ -412,15 +546,18 @@ export async function openProject(
       }
     }
     const doc = await current(page);
-    if (command ? doc.path !== null : doc.path !== path || doc.dirty)
+    const imported = !!command && activePath === path;
+    if (imported ? doc.path !== null : doc.path !== activePath || doc.dirty)
       throw Error("Motion could not load the source cleanly.");
     link = {
       page,
-      imported: !!command,
+      imported,
+      name,
+      native,
       media,
       uri,
       reason,
-      path,
+      path: activePath,
       token: doc.token,
       dirty: false,
       saving: false,
@@ -429,6 +566,7 @@ export async function openProject(
   } catch (e) {
     media?.close();
     files.removeStored(path);
+    if (activePath !== path) files.removeStored(activePath);
     throw e;
   }
 }
@@ -441,6 +579,7 @@ export async function saveProject(page: CraftPage) {
     !source ||
     source.reason ||
     source.imported ||
+    source.page !== page ||
     source.saving
   )
     throw Error("No linked project to save.");
@@ -457,13 +596,31 @@ export async function saveProject(page: CraftPage) {
     const bytes = files.readFile(source.path);
     if (!bytes || bytes.length !== result.bytes)
       throw Error("Incomplete Motion save.");
-    const name = source.path.slice(1);
-    checkSource(name, bytes);
+    const name = source.name;
+    if (!source.native) checkSource(name, bytes);
+    const output = source.native
+      ? await nativeBytes(source, source.native, bytes)
+      : (source.media?.originalPaths(bytes) ?? bytes);
+    if (source.native) {
+      const after = await current(page);
+      if (
+        protectedView ||
+        link !== source ||
+        after.path !== source.path ||
+        after.token !== before.token ||
+        source.uri !== window.workSystemCraft?.resourceUri
+      )
+        throw Error("The linked project changed while verifying this save.");
+    }
     source.token = before.token;
     source.dirty = false;
-    const output = source.media?.originalPaths(bytes) ?? bytes;
     emit("save", { name, bytes: output.slice().buffer });
+    source.failedToken = undefined;
     emit("dirty", { dirty: false });
+  } catch (error) {
+    if (source.native && source === link)
+      source.failedToken = (await current(page)).token;
+    throw error;
   } finally {
     source.saving = false;
     actions?.refresh();

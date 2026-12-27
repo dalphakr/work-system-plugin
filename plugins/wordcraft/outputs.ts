@@ -149,6 +149,43 @@ async function closeSaved(page: CraftPage, id: number, name: string) {
   notice(`${name} was saved as a separate file and closed in this tab.`);
 }
 
+// Read the engine's initial projection without advancing its save state.
+// copy=true keeps the name, dirty flag and stamps. The matching synchronous
+// page event is private to this request and never reaches the output picker.
+let projection: { path: string; bytes?: Uint8Array } | undefined;
+let serial = 0;
+export async function initialWordBytes(
+  page: CraftPage,
+  doc: number,
+  name: string,
+) {
+  if (projection) throw new Error("Docs is still opening a document.");
+  let path: string;
+  do {
+    path = `docs-snapshot-${++serial}.${extensionOf(name)}`;
+  } while (path === name);
+  const pending: { path: string; bytes?: Uint8Array } = { path };
+  projection = pending;
+  try {
+    const receipt = z
+      .object({ downloaded: z.literal(path), bytes: z.number() })
+      .parse(
+        await page.request("engine.execute", {
+          command: "file.saveAs",
+          doc,
+          params: { path, copy: true },
+        }),
+      );
+    if (!pending.bytes || receipt.bytes !== pending.bytes.length)
+      throw new Error("Docs couldn't verify the original document.");
+    return pending.bytes;
+  } finally {
+    projection = undefined;
+  }
+}
+
+// A local recovery image for the editor if its internal window closes.
+// It never replaces the source snapshot used to authorize linked writes.
 let lastBytes: ArrayBuffer | undefined;
 let forwarded: boolean | undefined;
 let timer: ReturnType<typeof setTimeout> | undefined;
@@ -276,6 +313,15 @@ export function watchEngine(
       if (screen.preview) event.stopImmediatePropagation();
       const save = posted.safeParse(event.detail);
       if (!save.success) return;
+      if (
+        projection &&
+        !save.data.saveAs &&
+        save.data.name === projection.path
+      ) {
+        event.stopImmediatePropagation();
+        projection.bytes = new Uint8Array(save.data.bytes);
+        return;
+      }
       if (!save.data.saveAs && capturePrint(save.data.name, save.data.bytes)) {
         event.stopImmediatePropagation();
         return;

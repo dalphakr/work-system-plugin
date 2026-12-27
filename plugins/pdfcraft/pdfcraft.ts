@@ -5,6 +5,8 @@ import type {
   CraftPlace,
 } from "@work-system/craft-plugin-kit/types";
 import { z } from "zod";
+import { toBase64 } from "../craft-kit/bytes.ts";
+import { errorCode } from "../craft-kit/host.ts";
 import { setFileActions } from "../craft-kit/menu.ts";
 import { pdfActions } from "./actions.ts";
 import { OutputQueue, workspace } from "./output.ts";
@@ -52,7 +54,18 @@ const stateSchema = z.object({
   close_prompt: z.boolean(),
 });
 type State = z.output<typeof stateSchema>;
-type Source = { doc: number; name: string; snapshot: Uint8Array };
+const binding = z.object({
+  ran: z.literal("bind"),
+  doc: id,
+  protection: z.enum(["signed", "repaired", "unreadable"]).nullable(),
+});
+type Source = {
+  doc: number;
+  name: string;
+  uri: string | undefined;
+  snapshot: Uint8Array;
+  protection: z.output<typeof binding>["protection"];
+};
 const place = z.strictObject({
   page: positive,
   pages: z.array(positive).min(1).max(64).optional(),
@@ -174,7 +187,11 @@ class Bridge {
   private capture?: { result?: unknown; duplicate?: boolean };
   private forwarding?: Event;
   private deferClean = false;
-  protectedView = false;
+  hostReadOnly = false;
+  // A host permission refresh cannot lift protection on the linked PDF.
+  get protectedView() {
+    return this.hostReadOnly || this.source?.protection != null;
+  }
   private detached = false;
   private unconfirmed = false;
   private delivering?: Promise<boolean>;
@@ -670,15 +687,28 @@ class Bridge {
         s = await stateOf(page);
       }
       if (s.active) {
-        const source = { doc: s.active.doc, name, snapshot: bytes };
+        const source: Source = {
+          doc: s.active.doc,
+          name,
+          uri: workspace()?.resourceUri,
+          snapshot: bytes,
+          protection: null,
+        };
         if (!linked(s, source))
           throw new Error("PDF Editor opened a different document.");
         if (!this.preview) {
-          await page.request("ui.workspace", {
-            id: "bind",
-            doc: source.doc,
-            writable: !this.protectedView,
-          });
+          const result = binding.safeParse(
+            await page.request("ui.workspace", {
+              id: "bind",
+              doc: source.doc,
+              writable: !this.hostReadOnly,
+            }),
+          );
+          if (!result.success || result.data.doc !== source.doc)
+            throw new Error(
+              "Could not verify the linked PDF’s edit permissions.",
+            );
+          source.protection = result.data.protection;
         }
         this.source = source;
         await this.refresh();
@@ -718,8 +748,58 @@ class Bridge {
     return bytes;
   }
 
+  // A restored draft or explicit conflict overwrite can target a revision the
+  // editor never opened. Compare against the linked file, not its display name.
+  // The kit still owns the revision and If-Match. This read grants no write.
+  private async checkTarget(source: Source) {
+    const io = workspace();
+    const uri = source.uri;
+    if (!io || !uri || uri !== io.resourceUri)
+      throw new Error("The linked PDF changed.");
+    let current: Uint8Array;
+    try {
+      current = new Uint8Array(await (await io.projectFile(uri)).arrayBuffer());
+    } catch (error) {
+      // The kit can keep a draft for the old source or recreate a missing
+      // file with a create-only write. Neither replaces an existing file.
+      if (["source_changed", "not_found"].includes(errorCode(error) ?? ""))
+        return;
+      throw error;
+    }
+    if (this.source !== source || uri !== io.resourceUri || this.protectedView)
+      throw new Error("The linked PDF changed.");
+    if (
+      current.length === source.snapshot.length &&
+      current.every((byte, index) => byte === source.snapshot[index])
+    )
+      return;
+    const inspection = await this.page.request("ui.workspace", {
+      id: "check-target",
+      doc: source.doc,
+      blob: toBase64(current),
+    });
+    if (
+      !z
+        .object({ doc: z.literal(source.doc), replace: z.literal(true) })
+        .safeParse(inspection).success
+    ) {
+      io.notice(
+        "The current PDF cannot be safely overwritten. Reload it to check its protection.",
+      );
+      throw new Error("The current PDF is protected or could not be verified.");
+    }
+  }
+
   async save(page: CraftPage) {
     const source = this.source;
+    if (
+      source &&
+      !this.preview &&
+      !this.protectedView &&
+      !this.detached &&
+      !this.pending
+    )
+      await this.checkTarget(source);
     const before = await stateOf(page);
     if (
       this.preview ||
@@ -727,6 +807,8 @@ class Bridge {
       this.detached ||
       this.pending ||
       !source ||
+      source !== this.source ||
+      source.uri !== workspace()?.resourceUri ||
       this.capture ||
       !linked(before, source) ||
       blocked(before)
@@ -754,6 +836,7 @@ class Bridge {
         this.protectedView ||
         this.detached ||
         this.pending ||
+        source.uri !== workspace()?.resourceUri ||
         !linked(after, source) ||
         capture.duplicate ||
         (after.notice !== before.notice &&
@@ -847,21 +930,26 @@ export const pdfcraft: CraftAdapter = {
     }
     if (preview) await set(page, "default-mode", "read");
   },
+  canSaveOpened(name) {
+    const source = mounted?.connection.source;
+    return !!source && source.name === name && source.protection === null;
+  },
   readOnly(active) {
     if (!mounted) return;
     const { connection, page } = mounted;
-    if (connection.protectedView === active) return;
-    connection.protectedView = active;
-    if (active) connection.threads.clear();
+    if (connection.hostReadOnly === active) return;
+    connection.hostReadOnly = active;
+    const protectedView = connection.protectedView;
+    if (protectedView) connection.threads.clear();
     if (connection.source && !connection.preview) {
       void page
         .request("ui.workspace", {
           id: "permission",
           doc: connection.source.doc,
-          writable: !active,
+          writable: !protectedView,
         })
         .catch(() => {});
-      void set(page, "mode", active ? "read" : "all").catch(() => {});
+      void set(page, "mode", protectedView ? "read" : "all").catch(() => {});
     }
     connection.updateActions();
   },
@@ -957,6 +1045,7 @@ export const pdfcraft: CraftAdapter = {
     const doc = linked(state, bridge(page).source);
     if (!doc || bridge(page).separate) return null;
     const { file, view } = doc;
+    const protection = bridge(page).source?.protection;
     const selectedPages = view.selected_pages.slice(0, 64);
     const visiblePages = view.pages_on_screen.slice(0, 32).map((p) => p.page);
     const text = [
@@ -972,6 +1061,7 @@ export const pdfcraft: CraftAdapter = {
       selectedPages.length
         ? `Selected pages: ${selectedPages.join(", ")}.`
         : "",
+      protection ? `Read-only PDF (${protection}).` : "",
       file.dirty ? "Unsaved changes." : "",
     ]
       .filter(Boolean)
@@ -987,6 +1077,7 @@ export const pdfcraft: CraftAdapter = {
         selectedCount: view.selected_pages.length,
         selectedComment: view.selected_comment ?? null,
         dirty: file.dirty,
+        protection: protection ?? null,
         mode: state.mode,
         tool: state.quick_tool,
         zoomPercent: view.zoom_percent,

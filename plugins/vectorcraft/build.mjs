@@ -20,7 +20,7 @@ const { zip } = await buildCraftPlugin({
     sha256: "e02b4f871be322cf8b634d0313b03250b70da66842007a679680e0968c0fbadd",
   },
   licenses,
-  copy: ["plugin.json", "skills", "assets", "README.md", "docs"],
+  copy: ["plugin.json", "skills", "templates", "assets", "README.md", "docs"],
   async transformFiles(files) {
     // The web release has two names for each font, for UI and document text.
     // Keep both paths and the original integrity check, storing each face once.

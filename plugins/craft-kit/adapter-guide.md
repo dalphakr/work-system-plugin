@@ -17,6 +17,14 @@ Create `plugin.json` with a stable name, version, description, local icons and f
 
 Use `save: "app"` for the engine's own format, `save: { encode: format }` for an explicit same-format writer, and omit `save` for read-only imports. Implement `canSaveOpened` if a specific document can be repaired, downgraded or missing private editing data. Recompute this on every open. A document may narrow the user's existing access.
 
+### Source-preserving saves
+
+An adapter can implement `transformSave(page, name, encoded)` for the linked file. The kit passes the linked name and the bytes from the engine save or the configured encoder. Return the complete replacement as a nonempty Uint8Array. Reject an unsupported change to leave the edit pending. Save As and separate exports do not use this hook. Keep the original bytes and a model snapshot per open. Compute the complete change from that snapshot on each attempt, including undo, retries and repeated saves. An engine event or a successful transform cannot establish that the host accepted a write.
+
+For Office packages, call `openOpc(bytes)` from [opc.ts](opc.ts). Use exact names such as `word/document.xml` with `has`, `read` or `text`. Call `rewrite` with a map of changed names to UTF-8 strings, byte arrays or explicit removals (`null`). The helper validates archive structure and CRCs and copies untouched records verbatim. The adapter must validate document type, edit coverage, relationships, signatures specific to its format and all dependent changes. Refuse source edits on validation failure. The helper accepts classic single-disk stored or deflated ZIPs with up to 4,096 members, 100 MiB compressed, 64 MiB per part and 128 MiB expanded. Ambiguous paths, percent escapes, unsupported encodings, encryption, ZIP64 and signed OPC packages are rejected.
+
+A `folderMember` binds storage to the exact listed child while the adapter receives the outer name. Keep the original single-file route and use the linked name for engine events. For authorized sidecars use the separate `work-system/files/companions` and `work-system/files/writeCompanion` requests through `bindHost`. Supply the current project file URI to both. Check the observed versions with normal reads, retain the observation token, and verify the conditional write acknowledgement before refreshing the baseline. Never substitute a different target or fall back to ordinary writes.
+
 ## 3. Connect editing and collaboration
 
 - Bind each open, inspect and save to the correct document ID. Cover same-name reloads and a second app-internal window. Preserve command order during initialization. Releasing a dirty document can require waiting for an engine dialog.

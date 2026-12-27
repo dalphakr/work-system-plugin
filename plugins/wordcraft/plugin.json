@@ -1,6 +1,6 @@
 {
   "name": "wordcraft",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Write and review Word, OpenDocument and RTF documents. Track changes, add images and export PDFs.",
   "interface": {
     "displayName": "Docs",
@@ -10,7 +10,9 @@
     "work-system": {
       "fileTypes": [
         {
-          "name": "Word Document",
+          "name": "Docs document",
+          "template": "templates/Blank.docx",
+          "preferred": true,
           "kind": "file",
           "extension": "docx",
           "icon": "assets/icon.svg"

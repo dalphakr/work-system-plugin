@@ -1,3 +1,89 @@
+diff --git a/crates/io/Cargo.toml b/crates/io/Cargo.toml
+index 1dddcea..0a3c710 100644
+--- a/crates/io/Cargo.toml
++++ b/crates/io/Cargo.toml
+@@ -39,3 +39,7 @@ craft-pdf = { workspace = true, features = ["read"] }
+ # Use the same fork revision as craft-dwg so these fixtures exercise its DWG representation.
+ [target.'cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))'.dev-dependencies]
+ acadrust = { git = "https://github.com/storytold/acadrust.git", rev = "468b9d8e317755209020d5d3f2f1c8a76210c47f" }
++
++# Use the existing pinned decoder in the isolated web engine for viewing only.
++[target.'cfg(target_arch = "wasm32")'.dependencies]
++acadrust = { git = "https://github.com/storytold/acadrust.git", rev = "468b9d8e317755209020d5d3f2f1c8a76210c47f", default-features = false }
+diff --git a/crates/io/src/lib.rs b/crates/io/src/lib.rs
+index aa877bd..8dab554 100644
+--- a/crates/io/src/lib.rs
++++ b/crates/io/src/lib.rs
+@@ -120,13 +120,69 @@ thread_local! {
+     pub(crate) static CANCEL_IN_DECODE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+ }
+ 
++/// The web guest can only inspect a DWG. The native worker and the writer
++/// stay unchanged. No paths, external files or round-trip data are needed.
++#[cfg(target_arch = "wasm32")]
++fn web_dwg_view(bytes: &[u8]) -> std::result::Result<(Vec<u8>, Vec<String>), String> {
++    use std::io::{self, Cursor, Write};
++
++    const MIB: usize = 1024 * 1024;
++    struct View(Vec<u8>);
++    impl Write for View {
++        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
++            if buf.len() > 64 * MIB - self.0.len() {
++                return Err(io::Error::other("The expanded drawing exceeds the 64 MiB viewing limit."));
++            }
++            self.0.extend_from_slice(buf);
++            Ok(buf.len())
++        }
++
++        fn flush(&mut self) -> io::Result<()> {
++            Ok(())
++        }
++    }
++
++    if bytes.len() > 16 * MIB {
++        return Err("DWG viewing is limited to 16 MiB.".into());
++    }
++    if !craft_dwg::version(bytes).is_some_and(|v| craft_dwg::VERSIONS.iter().any(|(code, _)| *code == v)) {
++        return Err("Unsupported DWG version.".into());
++    }
++    let options = acadrust::DwgReadOptions::failsafe()
++        .with_max_decompressed_bytes(96 * MIB)
++        .with_max_section_bytes(48 * MIB)
++        .with_mesh_limits(250_000, 1_000_000)
++        .without_roundtrip_data();
++    let outcome = acadrust::DwgReader::from_stream_with_options(Cursor::new(bytes), options)
++        .read_with_stats()
++        .map_err(|_| "The DWG reader could not open this drawing.")?;
++    if !outcome.stats.record_stream_read {
++        return Err("The DWG object stream could not be read.".into());
++    }
++    let mut notes = Vec::new();
++    let skipped = outcome.stats.skipped_source_records;
++    if skipped > 0 {
++        notes.push(format!("{skipped} DWG records could not be displayed."));
++    } else if !outcome.stats.diagnostics.is_empty() {
++        notes.push("The DWG reader reported issues with this drawing.".into());
++    }
++    let mut view = View(Vec::new());
++    acadrust::DxfWriter::new(&outcome.document)
++        .write_to_writer(&mut view)
++        .map_err(|_| "This drawing could not be displayed within the DWG viewing limits.")?;
++    Ok((view.0, notes))
++}
++
+ /// [`read_source`] with a [`ReadControl`] ([`read_controlled`]).
+ fn read_source_with(bytes: &[u8], name: &Path, control: &ReadControl) -> Result<(Drawing, Option<Vec<u8>>)> {
+     let stop = || if control.cancelled() { Err(IoError::Cancelled) } else { Ok(()) };
+     stop()?;
+     if craft_dwg::is_dwg(bytes) {
+         control.stage(ReadStage::ConvertingDwg);
++        #[cfg(not(target_arch = "wasm32"))]
+         let decoded = craft_dwg::decode(bytes, craft_dwg::Limits::DEFAULT);
++        #[cfg(target_arch = "wasm32")]
++        let decoded = web_dwg_view(bytes);
+         #[cfg(test)]
+         if CANCEL_IN_DECODE.with(std::cell::Cell::get) {
+             control.cancel();
 diff --git a/crates/ui-egui/src/canvas.rs b/crates/ui-egui/src/canvas.rs
 index 07c8d5d..79b35c3 100644
 --- a/crates/ui-egui/src/canvas.rs

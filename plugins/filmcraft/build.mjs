@@ -10,6 +10,7 @@ const licenses = {
 };
 
 const { zip } = await buildCraftPlugin({
+  copy: ["plugin.json", "assets", "template", "skills"],
   root: new URL(".", import.meta.url),
   id: "filmcraft",
   title: "Video",

@@ -735,10 +735,10 @@ index d993f81..cd02006 100644
      ui.ctx().data_mut(|data| data.insert_temp(id.with("layer"), out.response.layer_id));
 diff --git a/crates/ui-egui/src/work_system.rs b/crates/ui-egui/src/work_system.rs
 new file mode 100644
-index 0000000..2fe6182
+index 0000000..b992e44
 --- /dev/null
 +++ b/crates/ui-egui/src/work_system.rs
-@@ -0,0 +1,705 @@
+@@ -0,0 +1,724 @@
 +//! The Work System file surface. Its per-document state lives only in this
 +//! web instance. Native panels, render jobs, commands and their dialogs remain
 +//! owned by LightCraft. The host owns selection grants and guarded file writes.
@@ -761,6 +761,7 @@ index 0000000..2fe6182
 +    bound: Option<PhotoId>,
 +    bindings: Vec<(PhotoId, usize)>,
 +    protected: bool,
++    companion: bool,
 +    reset: Option<PhotoId>,
 +    linked: Vec<PhotoId>,
 +    request: Option<String>,
@@ -779,6 +780,21 @@ index 0000000..2fe6182
 +
 +pub(crate) fn command(app: &mut LightcraftApp, id: &str, params: Value) -> Result<Value, String> {
 +    match id {
++        // Parse in memory. Never invoke the desktop writer, which adds private
++        // settings and has no knowledge of the host's companion-file identity.
++        "workSystem.cameraRaw" => {
++            use lightcraft_engine::crs::{Target, to_partial_report};
++            let packet = params["xmp"].as_str().filter(|s| s.len() <= 1_048_576).ok_or("Invalid XMP size")?;
++            let data = lightcraft_meta::parse_xmp(packet.trim_start_matches('\u{feff}')).map_err(|_| "Invalid XMP metadata")?;
++            let (target, aspect) = if let Some(id) = params["id"].as_u64() {
++                let photo = app.session.catalog.photo(PhotoId(id)).ok_or("Photo unavailable")?;
++                (Target::for_photo(photo), photo.width.max(1) as f64 / photo.height.max(1) as f64)
++            } else {
++                (Target::Any, lightcraft_engine::crs_masks::DEFAULT_ASPECT)
++            };
++            let (settings, skipped) = to_partial_report(&data.properties, Some(&data.values), target, aspect);
++            return Ok(json!({"settings":settings,"skipped":skipped,"kelvin":target==Target::RawAbsolute,"relative":target==Target::RawRelative}));
++        }
 +        "workSystem.document" => {
 +            let generation = params["generation"].as_u64().ok_or("Missing document generation")?;
 +            let presets: Vec<String> = serde_json::from_value(params["presets"].clone()).map_err(|e| e.to_string())?;
@@ -803,6 +819,7 @@ index 0000000..2fe6182
 +                ws.menu = None;
 +            }
 +            ws.name = params["name"].as_str().unwrap_or_default().to_owned();
++            ws.companion = params["companion"].as_bool().unwrap_or(false);
 +            ws.presets = presets;
 +            ws.index = index;
 +            ws.bound = params["bound"].as_u64().map(PhotoId);
@@ -960,7 +977,7 @@ index 0000000..2fe6182
 +    });
 +    let label = Rect::from_min_max(rect.min + vec2(16.0, 35.0), rect.max - vec2(8.0, 6.0));
 +    let font = t.font(12.0);
-+    if recipe && bound {
++    if (recipe && bound) || (ws.companion && active.is_some() && active == ws.bound) {
 +        // Preserve the extension even when a long stem has to collapse.
 +        let (stem, ext) = ws.name.rsplit_once('.').map_or((ws.name.as_str(), String::new()), |(s, e)| (s, format!(".{e}")));
 +        let text = if label.width() < 180.0 { "Saves to " } else { "Adjustments save to " };
@@ -1028,6 +1045,8 @@ index 0000000..2fe6182
 +    let name = if demo { "Sample photo" } else { photo.file_name.as_str() };
 +    let local = if demo {
 +        "Generated sample"
++    } else if ws.companion && Some(id) == ws.bound {
++        "Project photo"
 +    } else if ws.linked.contains(&id) || (recipe && Some(id) == ws.bound) {
 +        "Linked on this device only"
 +    } else {

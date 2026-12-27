@@ -6,6 +6,7 @@ const { zip } = await buildCraftPlugin({
   root: new URL(".", import.meta.url),
   id: "photocraft",
   title: "Photo",
+  copy: ["plugin.json", "assets", "skills", "templates"],
   release: {
     url: `https://github.com/storytold/photocraft/releases/download/v${version}/photocraft-web-${version}.zip`,
     sha256: "70021a1f6c209a2aed6f408faa65baafe6c84981c2ad9200513ebeefaa9348d8",

@@ -1,4 +1,4 @@
 {
   "category": "Documents",
-  "editable": ["deckcraft", "pptx", "potx", "ppsx"]
+  "editable": ["pptx", "deckcraft", "potx", "ppsx"]
 }

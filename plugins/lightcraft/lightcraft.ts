@@ -5,6 +5,7 @@ import type {
   Json,
 } from "@work-system/craft-plugin-kit/types";
 import { z } from "zod";
+import { rawTypes } from "./companions.ts";
 import { renderPhoto } from "./output.ts";
 import { previewPhoto } from "./preview.ts";
 import { choosePhoto, type PhotoHost } from "./project-photos.ts";
@@ -18,6 +19,7 @@ import {
   settings,
 } from "./session.ts";
 import { editsOnKey, fileCommands } from "./shortcuts.ts";
+import { legacyXmp, xmlDocument, xmlText } from "./xmp.ts";
 
 /**
  * The photo types LightCraft's web build imports (crates/engine/src/import/
@@ -36,31 +38,7 @@ export const photoTypes = [
   "psd",
   "psb",
   "jxl",
-  "dng",
-  "cr2",
-  "cr3",
-  "crw",
-  "nef",
-  "nrw",
-  "arw",
-  "sr2",
-  "srf",
-  "raf",
-  "orf",
-  "rw2",
-  "rwl",
-  "raw",
-  "pef",
-  "srw",
-  "iiq",
-  "mrw",
-  "x3f",
-  "kdc",
-  "mos",
-  "erf",
-  "3fr",
-  "fff",
-  "mef",
+  ...rawTypes,
 ] as const;
 
 export const formats: Record<string, CraftFormat> = {
@@ -192,13 +170,22 @@ export const lightcraft: CraftAdapter = {
       ? previewPhoto(result, opened.recipes?.items, signal)
       : result;
   },
+  canSaveOpened(name) {
+    // A paired XMP is committed exclusively through the companion CAS.
+    return (
+      !name.toLowerCase().endsWith(".xmp") || session?.legacySidecar === true
+    );
+  },
   localEdits(name) {
+    if (session?.name === name && session.cameraFile)
+      return session.cameraEditable;
     return (
       !!window.workSystemCraft?.remember &&
       photoTypes.some((type) => name.toLowerCase().endsWith(`.${type}`))
     );
   },
   async saveSeparate() {
+    if (session.cameraFile) return session.saveCamera();
     if (session.photo && session.local) return session.saveLocal();
     return undefined;
   },
@@ -235,11 +222,9 @@ export const lightcraft: CraftAdapter = {
       throw new Error("Unsupported Darkroom document.");
     let recipes: ReturnType<typeof presets> | undefined;
     if (ext === "lcpreset" || ext === "xmp") {
-      const text = new TextDecoder("utf-8", {
-        fatal: true,
-        ignoreBOM: true,
-      }).decode(bytes);
-      recipes = ext === "xmp" ? sidecar(text) : presets(text);
+      const text = xmlText(bytes);
+      if (ext === "lcpreset") recipes = presets(text);
+      else if (legacyXmp(xmlDocument(text))) recipes = sidecar(text);
     }
     await session.open(name, bytes, recipes);
   },

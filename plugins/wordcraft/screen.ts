@@ -12,6 +12,8 @@ export const screen: {
   name?: string;
   /** The file's latest bytes, base64 or as the engine posted them, to reopen it. */
   bytes?: string | ArrayBuffer;
+  /** Immutable source and engine snapshots for this opening only. */
+  writeWord?: (encoded: Uint8Array) => Promise<Uint8Array>;
   /** The screen is asking WordCraft for the file's bytes under this name. */
   requested?: string;
   /** The engine's active document, as last inspected. */

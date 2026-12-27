@@ -44,13 +44,21 @@ function parseUri(uri: string | undefined) {
   }
 }
 
+// The Work System link identifies the outer folder. The editor and CLI
+// interpret references relative to its project.ecproj member.
+function projectFolder(parts: string[]) {
+  return /\.motion$/i.test(parts.at(-1) ?? "")
+    ? parts.slice()
+    : parts.slice(0, -1);
+}
+
 // Only resolve project-relative paths inside the current project. Never
 // search other projects, infer a link by basename or follow a document URL.
 export function relativeUri(uri: string, reference: string) {
   const source = parseUri(uri);
   if (!source || !mediaType(reference) || /^[\\/]|[:\\\p{Cc}]/u.test(reference))
     return null;
-  const parts = source.parts.slice(0, -1);
+  const parts = projectFolder(source.parts);
   for (const part of reference.split("/")) {
     if (!part || part === ".") continue;
     if (part === "..") {
@@ -66,7 +74,7 @@ export function storedPath(source: string, uri: string) {
   if (!doc || !asset) throw Error("This project file is unavailable.");
   if (doc.project !== asset.project)
     throw Error("Choose a file from this project.");
-  const folder = doc.parts.slice(0, -1);
+  const folder = projectFolder(doc.parts);
   while (folder.length && folder[0] === asset.parts[0]) {
     folder.shift();
     asset.parts.shift();

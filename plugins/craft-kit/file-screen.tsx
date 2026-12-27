@@ -9,17 +9,18 @@ import { useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { z } from "zod";
-import { fromBase64, toBase64 } from "./bytes.ts";
+import { fromBase64 } from "./bytes.ts";
 import { type CraftPage, startCraftEngine } from "./craft-engine.ts";
 import { Busy, type DocumentState, DocumentSync } from "./document-sync.ts";
 import { EngineFailure, OpenFailure } from "./errors.ts";
-import { documentResource } from "./file-resource.ts";
+import { adapterRequestAllowed, documentResource } from "./file-resource.ts";
 import { connectHost, errorCode, HostError } from "./host.ts";
 import { hostShortcut } from "./host-keys.ts";
 import { startJob } from "./job.ts";
 import { type FileAction, fileActions, observeFileActions } from "./menu.ts";
 import { AttachmentPreview } from "./preview.ts";
 import { editsOnKey, ReadOnlyGuard, shortcutMatcher } from "./read-only.ts";
+import { sourceSave } from "./source-save.ts";
 import type { CraftAdapter, CraftStart, Json } from "./types.ts";
 import { attachWorkspace } from "./workspace.ts";
 
@@ -123,7 +124,11 @@ class CraftFileScreen {
   private markerRevision = 0;
   private switching = Promise.resolve();
   private fileKey?: (event: KeyboardEvent) => boolean;
-  private pendingSave?: (bytes: Uint8Array) => void;
+  private pendingSave?: {
+    file: LinkedFile;
+    sync: DocumentSync;
+    resolve: (bytes: Uint8Array) => void;
+  };
   private editsSinceSave = 0;
 
   constructor(private readonly adapter: CraftAdapter) {
@@ -227,15 +232,22 @@ class CraftFileScreen {
       if (!this.preview && !this.scope?.attachment) {
         this.adapter.bindHost?.({
           request: async (method, params) => {
+            const file = this.file;
             if (
               this.closed ||
-              this.scope?.attachment ||
-              (method !== "resources/read" &&
-                !(
-                  method === "work-system/command" &&
-                  "name" in params &&
-                  params.name === "customFile.list"
-                ))
+              this.preview ||
+              !adapterRequestAllowed(method, params, {
+                resourceUri: file?.resourceUri,
+                fileWorkspace: this.scope?.fileWorkspace,
+                attachment: this.scope?.attachment || file?.attachment,
+                ref: file?.ref,
+                writable:
+                  !!file &&
+                  this.hostWrites(file) &&
+                  this.state.doc?.shown === true &&
+                  !this.state.doc.reopening &&
+                  !this.state.doc.problem,
+              })
             )
               throw new Error("This file operation is unavailable.");
             return this.host.request(method, params);
@@ -296,7 +308,7 @@ class CraftFileScreen {
           if (dirty) void this.guard.check();
         },
         separateOutput: (bytes, name) => {
-          this.sync?.appSaved();
+          this.sync?.appSaved(false);
           if (
             !this.preview &&
             this.file &&
@@ -332,21 +344,22 @@ class CraftFileScreen {
    * such as JSON chosen over a lossy workbook, is not this file.
    */
   private appSaved(bytes: Uint8Array, name: string) {
-    const file = this.file;
+    const pending = this.pendingSave;
+    const file = pending?.file ?? this.file;
+    const sync = pending?.sync ?? this.sync;
     const extension = file && extensionOf(file.name);
     if (
       extension &&
       this.adapter.formats[extension]?.save === "app" &&
       extensionOf(name) !== extension
     ) {
-      this.sync?.appSaved();
+      sync?.appSaved(false);
       return;
     }
-    this.sync?.appSaved();
+    sync?.appSaved(!!pending);
     this.editsSinceSave = 0;
-    const pending = this.pendingSave;
     this.pendingSave = undefined;
-    pending?.(bytes);
+    pending?.resolve(bytes);
   }
 
   private canReadComments(file = this.file) {
@@ -482,30 +495,30 @@ class CraftFileScreen {
     const before = await adapter.inspect(page);
     if (before.busy && !force) throw new Busy();
     const saved = new Promise<Uint8Array>((resolve) => {
-      this.pendingSave = resolve;
+      this.pendingSave = { file, sync, resolve };
     });
     const asked = this.pendingSave;
-    await adapter.save(page);
-    // The app posts the save while it runs the request, unless it holds it to ask something.
     let bytes: Uint8Array | undefined;
-    while (!bytes) {
-      bytes = await Promise.race([
-        saved,
-        new Promise<undefined>((resolve) => setTimeout(resolve, 300)),
-      ]);
-      if (bytes || this.sync !== sync) break;
-      if (!(await adapter.holdsSave(page).catch(() => false))) break;
-    }
-    if (!bytes) {
+    try {
+      await adapter.save(page);
+      // The app may hold the request for a decision in its own dialog.
+      while (!bytes) {
+        bytes = await Promise.race([
+          saved,
+          new Promise<undefined>((resolve) => setTimeout(resolve, 300)),
+        ]);
+        if (bytes || this.sync !== sync) break;
+        if (!(await adapter.holdsSave(page).catch(() => false))) break;
+      }
+    } finally {
       if (this.pendingSave === asked) this.pendingSave = undefined;
-      throw new Error("The app didn't save.");
     }
+    if (!bytes) throw new Error("The app didn't save.");
     // An edit in the frame of the save can be in the app's saved state but not in the bytes.
     const after = await adapter.inspect(page);
     if (after.token !== before.token && this.editsSinceSave === 0)
       sync.appEdited();
-    if (format === "app") return toBase64(bytes);
-    return adapter.encode(page, format.encode);
+    return sourceSave(adapter, page, file.name, format, bytes);
   }
 
   private documentChanged(doc: DocumentState) {

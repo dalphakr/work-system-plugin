@@ -833,3 +833,148 @@ test("the expanded native tools replace the compact menus until Close tools", as
   assert.equal(action("table").disabled, true);
   assert.equal(action("find").disabled, false);
 });
+
+test("Docs creates one native, empty, author-free DOCX with the preferred handler", async () => {
+  const manifest = JSON.parse(
+    readFileSync(new URL("plugin.json", import.meta.url)),
+  );
+  const pkg = JSON.parse(
+    readFileSync(new URL("package.json", import.meta.url)),
+  );
+  assert.equal(pkg.version, manifest.version);
+  const types = manifest.extensions["work-system"].fileTypes;
+  const starters = types.filter((t) => t.template || t.preferred);
+  assert.deepEqual(starters, [
+    {
+      name: "Docs document",
+      template: "templates/Blank.docx",
+      preferred: true,
+      kind: "file",
+      extension: "docx",
+      icon: "assets/icon.svg",
+    },
+  ]);
+  const { openOpc } = await import("../craft-kit/opc.ts");
+  const seed = readFileSync(new URL(starters[0].template, import.meta.url));
+  const doc = await openOpc(seed);
+  assert.match(
+    await doc.text("[Content_Types].xml"),
+    /PartName="\/word\/document.xml" ContentType="application\/vnd.openxmlformats-officedocument.wordprocessingml.document.main\+xml"/,
+  );
+  assert.match(
+    await doc.text("_rels/.rels"),
+    /\/officeDocument" Target="word\/document.xml"/,
+  );
+  assert.match(
+    await doc.text("word/document.xml"),
+    /<w:body><w:p><\/w:p><w:sectPr>/,
+  );
+  assert.match(await doc.text("word/styles.xml"), /w:styleId="Normal"/);
+  assert.deepEqual([...doc.names].sort(), [
+    "[Content_Types].xml",
+    "_rels/.rels",
+    "docProps/app.xml",
+    "docProps/core.xml",
+    "word/_rels/document.xml.rels",
+    "word/document.xml",
+    "word/fontTable.xml",
+    "word/settings.xml",
+    "word/styles.xml",
+    "word/theme/theme1.xml",
+  ]);
+  for (const path of doc.names) {
+    assert.match(path, /\.(xml|rels)$/);
+    assert.doesNotMatch(
+      await doc.text(path),
+      /lastModifiedBy|dc:creator|TargetMode="External"|vbaProject|w:author|<w:t[ >]|<dcterms:(modified|created)/i,
+    );
+  }
+});
+
+test("Word projection never reaches Save, Save As or the host output queue", async () => {
+  const { initialWordBytes } = await import("./outputs.ts");
+  const before = lastExport();
+  const sent = kitSaw.length;
+  const page = {
+    async request(method, { command, doc, params }) {
+      assert.equal(method, "engine.execute");
+      assert.equal(command, "file.saveAs");
+      assert.equal(doc, 7);
+      assert.equal(params.copy, true);
+      assert.match(params.path, /\.docx$/);
+      post(params.path, false);
+      return { downloaded: params.path, bytes: 4 };
+    },
+  };
+  const bytes = await initialWordBytes(page, 7, "draft.docx");
+  assert.equal(bytes.length, 4);
+  assert.equal(kitSaw.length, sent);
+  assert.equal(lastExport(), before);
+  await assert.rejects(
+    initialWordBytes({ request: async () => ({}) }, 7, "draft.docx"),
+  );
+});
+
+test("Word rejects an unverified source and a stale capture, leaving ODT independent", async () => {
+  const { screen } = await import("./screen.ts");
+  const page = fakePage("Draft.docx");
+  await wordcraft.open(page, "Draft.docx", "UEs=");
+  assert.equal(wordcraft.canSaveOpened("Draft.docx"), false);
+  const bytes = new Uint8Array([1, 2]);
+  await assert.rejects(wordcraft.transformSave(page, "Draft.docx", bytes));
+  screen.writeWord = async () => new Uint8Array([3, 4]);
+  assert.equal(wordcraft.canSaveOpened("Draft.docx"), true);
+  assert.equal(wordcraft.canSaveOpened("Other.docx"), false);
+  await assert.rejects(
+    wordcraft.transformSave(fakePage("Draft.docx"), "Draft.docx", bytes),
+  );
+  assert.deepEqual(
+    await wordcraft.transformSave(page, "Draft.docx", bytes),
+    new Uint8Array([3, 4]),
+  );
+  const stale = wordcraft.transformSave(page, "Draft.docx", bytes);
+  screen.writeWord = undefined;
+  await assert.rejects(stale, /changed/);
+  assert.equal(await wordcraft.transformSave(page, "Notes.odt", bytes), bytes);
+});
+
+test("Word package relationships resolve within their owning package only", async () => {
+  const { resolvePart, wordExtension } = await import("./word-package.ts");
+  for (const suffix of ["docx", "docm", "dotx", "dotm"])
+    assert.equal(wordExtension(`A.${suffix.toUpperCase()}`), suffix);
+  assert.equal(wordExtension("notes.rtf"), undefined);
+  assert.equal(
+    resolvePart("word/document.xml", "../customXml/item1.xml"),
+    "customXml/item1.xml",
+  );
+  assert.equal(
+    resolvePart("word/document.xml", "/word/styles.xml"),
+    "word/styles.xml",
+  );
+  for (const target of [
+    "../../extra",
+    "https://example.invalid",
+    "//server/link",
+    "%2e%2e/other",
+    "\\temp",
+    "a#b",
+    "a?b",
+  ])
+    assert.throws(() => resolvePart("word/document.xml", target));
+});
+
+test("merged Word runs retain boundaries on insertions, deletions and Unicode edits", async () => {
+  const { editFragments } = await import("./word-xml.ts");
+  const edit = (runs, text) => editFragments(runs, runs.join(""), text);
+  assert.deepEqual(edit(["Se", "oul"], "Visit Seoul"), ["Visit Se", "oul"]);
+  assert.deepEqual(edit(["Q1", " · ", "Draft"], "Q1 · Final"), [
+    "Q1",
+    " · ",
+    "Final",
+  ]);
+  assert.deepEqual(edit(["a", "bc", "d"], "ad"), ["a", "", "d"]);
+  assert.deepEqual(edit(["서울", "🚀"], "서울🚂!"), ["서울", "🚂!"]);
+  assert.deepEqual(edit(["a", "b"], "ab!"), ["a", "b!"]);
+  assert.deepEqual(edit(["a", "b"], "a&b"), ["a", "&b"]);
+  assert.throws(() => editFragments(["q", "a"], "not the source", "b"));
+});

@@ -64,8 +64,7 @@ export async function exportCopy(
     format === "png"
       ? `${stem(source)} - Slide ${slide + 1}.png`
       : `${stem(source)}.${format}`;
-  // file.saveBytes falls back to native bytes for unknown formats. Rendering
-  // one slide has its own command and returns a PNG, not a deck.
+  // Rendering one slide has its own command and returns a PNG.
   const data =
     format === "png"
       ? z

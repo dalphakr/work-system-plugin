@@ -1,7 +1,7 @@
 {
   "name": "gridcraft",
-  "version": "0.4.0",
-  "description": "Edit Excel workbooks and CSV files. Work with formulas, tables, charts and multiple sheets.",
+  "version": "0.5.0",
+  "description": "Create .xlsx workbooks and edit spreadsheet cells, formulas, tables and charts. Open Excel templates, CSV and TSV files.",
   "interface": {
     "displayName": "Sheet",
     "composerIcon": "./assets/icon.svg"
@@ -10,10 +10,12 @@
     "work-system": {
       "fileTypes": [
         {
-          "name": "Excel Workbook",
+          "name": "Sheet workbook",
           "kind": "file",
           "extension": "xlsx",
-          "icon": "assets/icon.svg"
+          "icon": "assets/icon.svg",
+          "template": "templates/Blank.xlsx",
+          "preferred": true
         },
         {
           "name": "Excel Macro-Enabled Workbook",

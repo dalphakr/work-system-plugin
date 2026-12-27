@@ -5,10 +5,11 @@ import type { CraftPage } from "@work-system/craft-plugin-kit/types";
 import { fromBase64 } from "../craft-kit/bytes.ts";
 import { type FileAction, setFileActions } from "../craft-kit/menu.ts";
 import gothicA1 from "./fonts/GothicA1-Regular.ttf?inline";
-import { displayAccess, gridcraft } from "./gridcraft.ts";
+import { displayAccess, gridcraft, setBlankWorkbook } from "./gridcraft.ts";
 import { editingActions } from "./header.ts";
 import { gridPreferences } from "./preferences.ts";
 import { setPrintFont, withPrintFont } from "./print.ts";
+import blank from "./templates/Blank.xlsx?url&inline";
 import {
   exportWorkbook,
   insertPicture,
@@ -24,6 +25,7 @@ declare global {
   }
 }
 
+setBlankWorkbook(blank.slice(blank.indexOf(",") + 1));
 setPrintFont(() => fromBase64(gothicA1.slice(gothicA1.indexOf(",") + 1)));
 
 let project = false;

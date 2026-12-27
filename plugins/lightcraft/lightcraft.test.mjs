@@ -18,7 +18,7 @@ test("Work System opens the same extensions from Global, File and Preview", asyn
   );
   const config = pkg.extensions["work-system"];
   assert.equal(pkg.name, lightcraft.id);
-  assert.equal(pkg.version, "0.4.0");
+  assert.equal(pkg.version, "0.5.0");
   const extensions = Object.keys(formats);
   assert.deepEqual(
     extensions,
@@ -34,6 +34,13 @@ test("Work System opens the same extensions from Global, File and Preview", asyn
     "global.html",
   );
   for (const ext of photoTypes) assert.equal(formats[ext].save, undefined);
+  const xmp = config.fileTypes.find((f) => f.extension === "xmp");
+  assert.equal(xmp.template, undefined);
+  assert.deepEqual(xmp.sidecarFor, photoTypes.slice(photoTypes.indexOf("dng")));
+  assert.deepEqual(
+    config.fileTypes.filter((t) => t.preferred).map((t) => t.extension),
+    [...xmp.sidecarFor, "xmp"],
+  );
   assert.deepEqual(
     extensions.filter((ext) => formats[ext].save),
     ["lcpreset", "xmp"],
@@ -505,4 +512,271 @@ test("print and sample preview consume only their own rendered image without a d
     if (before === undefined) delete globalThis.window;
     else globalThis.window = before;
   }
+});
+
+test("Camera Raw uses hundredths of an EV and byte-grid curve points", async () => {
+  const { scalarValue, points } = await import("./camera-raw.ts");
+  assert.equal(scalarValue("light.exposure", 0.75), "+0.75");
+  assert.equal(scalarValue("light.contrast", -17), "-17");
+  assert.throws(() => scalarValue("light.exposure", 5.01));
+  assert.throws(() => scalarValue("light.exposure", 0.004));
+  assert.throws(() => scalarValue("light.contrast", Infinity));
+  assert.deepEqual(points([]), ["0, 0", "255, 255"]);
+  assert.deepEqual(
+    points([
+      { x: 0, y: 0 },
+      { x: 0.5, y: 0.6 },
+      { x: 1, y: 1 },
+    ]),
+    ["0, 0", "128, 153", "255, 255"],
+  );
+  assert.throws(
+    () =>
+      points([
+        { x: 0, y: 0 },
+        { x: 0.0001, y: 1 },
+        { x: 1, y: 1 },
+      ]),
+    /overlap/,
+  );
+});
+
+test("new XMP has a single escaped RAW leaf and no catalog, image or identity metadata", async () => {
+  const { newPacket } = await import("./xmp.ts");
+  const text = newPacket('Test & "Sun".NEF');
+  assert.match(text, /crs:RawFileName="Test &amp; &quot;Sun&quot;.NEF"/);
+  assert.match(text, /photoshop:SidecarForExtension="NEF"/);
+  assert.doesNotMatch(text, /lc:|xmpMM:|GPS|SerialNumber|creator|<script/i);
+  assert.throws(() => newPacket("../other.nef"));
+});
+
+const pairState = () => ({
+  primary: { uri: "ws-file://project/root/Leaf.CR2", etag: "a".repeat(64) },
+  sidecar: { uri: "ws-file://project/root/Leaf.xmp", etag: "b".repeat(64) },
+  token: "c".repeat(64),
+  guarded: true,
+  writable: true,
+});
+test("bound RAW and sidecar saves use the observed conditional companion and read back every acknowledgement", async () => {
+  const { Companion } = await import("./companions.ts");
+  for (const root of ["primary", "sidecar"]) {
+    const state = pairState();
+    const uri = state[root].uri;
+    let text = "";
+    const calls = [];
+    const host = {
+      async request(method, p) {
+        calls.push(method);
+        if (method === "work-system/files/companions") {
+          assert.equal(p.uri, uri);
+          return structuredClone(state);
+        }
+        if (method === "work-system/files/writeCompanion") {
+          assert.deepEqual(Object.keys(p).sort(), [
+            "blob",
+            "ifMatch",
+            "token",
+            "uri",
+          ]);
+          assert.equal(p.uri, uri);
+          assert.equal(p.ifMatch, state.sidecar.etag);
+          assert.equal(p.token, state.token);
+          text = atob(p.blob);
+          state.token = (calls.length + 10).toString(16).padStart(64, "0");
+          state.sidecar.etag = calls.length.toString(16).padStart(64, "0");
+          return { ...state.sidecar };
+        }
+        assert.equal(method, "resources/read");
+        assert.equal(p.uri, state.sidecar.uri);
+        return {
+          contents: [{ uri: p.uri, text, _meta: { etag: state.sidecar.etag } }],
+        };
+      },
+    };
+    const binding = new Companion(host, uri, structuredClone(state));
+    await binding.commit("first", () => true);
+    await binding.commit("undo", () => true);
+    assert.equal(text, "undo");
+    assert.equal(calls.filter((m) => m === "resources/read").length, 2);
+    assert.equal(calls.includes("openai/resources/write"), false);
+  }
+});
+
+test("companion saves stop on a changed source, ACR, sidecar, checkout, grant or tab", async () => {
+  const { Companion } = await import("./companions.ts");
+  for (const change of [
+    (s) => {
+      s.primary.etag = "1".repeat(64);
+    },
+    (s) => {
+      s.sidecar.etag = "1".repeat(64);
+    },
+    (s) => {
+      s.guarded = false;
+    },
+    (s) => {
+      s.writable = false;
+    },
+    (s) => {
+      s.token = "2".repeat(64);
+    },
+    (s) => {
+      s.sidecar.uri = "ws-file://project/else/Leaf.xmp";
+    },
+    (s) => {
+      s.primary.uri = "ws-file://different/root/Leaf.CR2";
+    },
+    (s) => {
+      s.primary = null;
+    },
+    null,
+  ]) {
+    const original = pairState(),
+      observed = structuredClone(original);
+    change?.(observed);
+    const calls = [];
+    const link = new Companion(
+      {
+        async request(m) {
+          calls.push(m);
+          return observed;
+        },
+      },
+      original.primary.uri,
+      original,
+    );
+    await assert.rejects(link.commit("edited", () => !!change));
+    assert.deepEqual(calls, ["work-system/files/companions"]);
+  }
+});
+
+test("creation uses a null precondition, mismatched byte readback invalidates the binding", async () => {
+  const { Companion } = await import("./companions.ts");
+  const state = pairState();
+  state.sidecar.etag = null;
+  state.guarded = false;
+  const link = new Companion(
+    {
+      async request(m, p) {
+        if (m === "work-system/files/companions") return structuredClone(state);
+        if (m === "work-system/files/writeCompanion") {
+          assert.equal(p.ifMatch, null);
+          state.token = "d".repeat(64);
+          state.sidecar.etag = "e".repeat(64);
+          return { ...state.sidecar };
+        }
+        assert.equal(m, "resources/read");
+        return {
+          contents: [
+            {
+              uri: state.sidecar.uri,
+              text: "different",
+              _meta: { etag: state.sidecar.etag },
+            },
+          ],
+        };
+      },
+    },
+    state.primary.uri,
+    structuredClone(state),
+  );
+  await assert.rejects(
+    link.commit("candidate", () => true),
+    /verify/,
+  );
+  assert.equal(link.writable, false);
+});
+
+test("a missing original or stale root cannot grant an XMP writer", async () => {
+  const { openPair } = await import("./companions.ts");
+  const state = pairState();
+  const denied = {
+    async request() {
+      throw new Error("denied");
+    },
+  };
+  await assert.rejects(
+    openPair(denied, state.primary.uri, new Uint8Array([1])),
+    /denied/,
+  );
+  const host = {
+    async request(m, p) {
+      if (m === "work-system/files/companions") return state;
+      assert.equal(m, "resources/read");
+      return {
+        contents: [
+          { uri: p.uri, blob: "AQ==", _meta: { etag: state.primary.etag } },
+        ],
+      };
+    },
+  };
+  await assert.rejects(
+    openPair(host, state.primary.uri, new Uint8Array([2])),
+    /changed/,
+  );
+  state.primary = null;
+  assert.equal(
+    await openPair(host, state.sidecar.uri, new Uint8Array([1])),
+    undefined,
+  );
+});
+test("a Preview or fixed revision never requests siblings", async () => {
+  const { findCameraFile } = await import("./camera-session.ts");
+  let called = 0;
+  const previous = globalThis.window;
+  try {
+    globalThis.window = {
+      workSystemCraft: {
+        resourceUri: "ws-file://project/root/Leaf.CR2?ref=abc",
+      },
+    };
+    for (const preview of [true, false]) {
+      await findCameraFile(
+        {
+          async request() {
+            called++;
+          },
+        },
+        "Leaf.CR2",
+        new Uint8Array([1]),
+        preview,
+        false,
+      );
+    }
+    assert.equal(called, 0);
+  } finally {
+    globalThis.window = previous;
+  }
+});
+test("Camera Raw never serializes unknown adjustments or missing WB calibration", async () => {
+  const { patchCamera, cameraSettings } = await import("./camera-raw.ts");
+  const packet = { read: () => undefined, rewrite: assert.fail };
+  const before = { light: { exposure: 0 }, wb: { mode: "asShot" }, spots: [] };
+  const map = { relative: true, kelvin: false };
+  await assert.rejects(
+    patchCamera({}, 1, packet, map, before, {
+      ...before,
+      spots: [{ mode: "heal" }],
+    }),
+    /spots/,
+  );
+  await assert.rejects(
+    patchCamera({}, 1, packet, map, before, {
+      ...before,
+      wb: { mode: "custom", temp: 5200, tint: 12 },
+    }),
+    /as-shot/,
+  );
+  const projection = await cameraSettings(
+    {
+      execute: async () => ({
+        ...map,
+        settings: { masks: [{}], spots: [{}], light: { exposure: 1 } },
+        skipped: ["Mask: unknown"],
+      }),
+    },
+    "heal_patchmatch",
+    1,
+  );
+  assert.deepEqual(projection.settings, { light: { exposure: 1 } });
 });

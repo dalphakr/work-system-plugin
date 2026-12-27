@@ -13,6 +13,7 @@ import {
   imports,
   listAssets,
   type ProjectAssets,
+  projectAsset,
   type ReplaceTarget,
 } from "./assets.ts";
 import { type ExportType, exportDesign, exportTypes } from "./output.ts";
@@ -237,11 +238,7 @@ export function attachTools(
         const files = await listAssets(host, type);
         if (request !== ticket || !dialog.open || !available()) return;
         const entry = io.resourceUri;
-        rows = files.filter(
-          (row) =>
-            row.resourceUri !== entry &&
-            (!entry || new URL(row.resourceUri).host === new URL(entry).host),
-        );
+        rows = files.filter((row) => projectAsset(entry, row.resourceUri));
         for (const row of rows)
           file.input.add(new Option([row.path, row.source].join(" · ")));
         updateTitle();

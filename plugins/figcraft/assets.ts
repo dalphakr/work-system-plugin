@@ -105,13 +105,44 @@ export async function specimen(page: CraftPage, name: string, bytes: string) {
   }
 }
 
+// Recalled links are data, not fresh permission grants. Require a plain
+// project file and let projectFile reauthorize it on every read.
+export function projectAsset(root: string | undefined, resource: string) {
+  if (
+    !root ||
+    !resource.startsWith("ws-file://") ||
+    resource === root ||
+    resource === `${root}/document.figcraft`
+  )
+    return false;
+  try {
+    const target = new URL(resource);
+    const source = new URL(root);
+    return (
+      source.protocol === "ws-file:" &&
+      source.host === target.host &&
+      !!target.host &&
+      !target.username &&
+      !target.password &&
+      !target.port &&
+      !target.search &&
+      !target.hash &&
+      target.href === resource &&
+      !/%2f|%5c|%00/i.test(target.pathname) &&
+      !target.pathname.includes("\\")
+    );
+  } catch {
+    return false;
+  }
+}
+
 async function read(
   io: CraftWorkspace,
   resource: string,
   allowed: string[],
   name?: string,
 ) {
-  if (resource === io.resourceUri)
+  if (!projectAsset(io.resourceUri, resource))
     throw new Error("Choose a different project file.");
   const file = await io.projectFile(uri.parse(resource));
   if (
@@ -184,6 +215,7 @@ export class ProjectAssets {
     this.check();
     if (!this.loaded) throw new Error("Couldn't read the previous links.");
     await this.io.remember(key, links.parse(next));
+    this.check();
     this.state = next;
   }
   async unlink() {
@@ -331,6 +363,7 @@ export class ProjectAssets {
   private async update(document: number, entry: ImageLink) {
     this.check();
     const data = await read(this.io, entry.uri, images);
+    if (!this.state.images.includes(entry)) return "detached";
     this.check();
     // Compare the same generation and paint as when linked. A deleted layer,
     // local replacement, undo or reassigned numeric ID must win over a refresh.
@@ -344,7 +377,11 @@ export class ProjectAssets {
       );
     if (original.data === data) return "same";
     const again = await this.picture(document, entry.id);
-    if (again?.guid !== entry.guid || again.fills[0]?.image !== entry.image)
+    if (
+      !this.state.images.includes(entry) ||
+      again?.guid !== entry.guid ||
+      again.fills[0]?.image !== entry.image
+    )
       return "detached";
     const result = z.object({ image, changed: z.number().positive() }).parse(
       await this.command(document, "image.replace", {

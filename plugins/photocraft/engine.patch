@@ -1,8 +1,8 @@
 diff --git a/apps/photocraft-web/src/web.rs b/apps/photocraft-web/src/web.rs
-index fe25657..f73db0f 100644
+index fe25657..9aa677d 100644
 --- a/apps/photocraft-web/src/web.rs
 +++ b/apps/photocraft-web/src/web.rs
-@@ -9,10 +9,77 @@ use std::sync::{Arc, Mutex, PoisonError};
+@@ -9,10 +9,160 @@ use std::sync::{Arc, Mutex, PoisonError};
  
  use photocraft_doc::Document;
  use photocraft_ui_egui::i18n;
@@ -78,10 +78,93 @@ index fe25657..f73db0f 100644
 +    wake();
 +    true
 +}
++
++// A request runs on the owning egui frame. The host owns the path, revision,
++// save confirmation and conflict recovery. A PSD must never use the download
++// picker's suggested filename (which can silently turn a PSB into a PSD).
++struct PhotoRequest {
++    name: String,
++    id: String,
++    input: Vec<u8>,
++    done: js_sys::Function,
++}
++
++thread_local! {
++    static PHOTO_REQUEST: Cell<Option<PhotoRequest>> = const { Cell::new(None) };
++    static PHOTO_FILE: std::cell::RefCell<Option<(photocraft_doc::DocId, String, photocraft_io::photoshop::Photoshop)>> = const { std::cell::RefCell::new(None) };
++    static PHOTO_REVISION: Cell<Option<(photocraft_doc::DocId,u64)>> = const { Cell::new(None) };
++}
++
++#[wasm_bindgen]
++pub fn photo_psd(name: String, id: String, input: Vec<u8>, done: js_sys::Function) -> bool {
++    if STOPPED.load(Ordering::Relaxed) || CHILD.get() || input.is_empty() == id.is_empty() {
++        return false;
++    }
++    if let Some(old) = PHOTO_REQUEST.replace(Some(PhotoRequest { name, id, input, done })) {
++        PHOTO_REQUEST.set(Some(old));
++        return false;
++    }
++    wake();
++    true
++}
++
++#[wasm_bindgen]
++pub fn photo_release() {
++    PHOTO_FILE.with_borrow_mut(|slot| *slot = None);
++    PHOTO_REVISION.set(None);
++    PHOTO_REQUEST.set(None);
++}
++
++fn photoshop_request(app: &mut PhotocraftApp, request: &PhotoRequest) -> Result<(String, Vec<u8>), String> {
++    use photocraft_io::photoshop::{Photoshop, describe, fingerprint};
++    let mut bytes = vec![];
++    let opening = request.id.is_empty();
++    if opening {
++        let (doc, source) = Photoshop::open(&request.name, &request.input)?;
++        app.session.add_document(doc, None);
++        app.sync_views();
++        let state = app.session.active().ok_or("No open document.")?;
++        PHOTO_FILE.with_borrow_mut(|slot| *slot = source.map(|file| (state.doc.id, request.name.clone(), file)));
++    }
++    let state = app.session.active().ok_or("No open document.")?;
++    let doc = state.doc();
++    let mut meta = describe(doc);
++    meta["writable"] = PHOTO_FILE.with_borrow(|slot| slot.is_some()).into();
++    if !opening {
++        if request.id != doc.id.0.to_string() || app.session.is_enabled("layer.smartObjects.saveContents") {
++            return Err("Return to the linked Photoshop document before saving.".into());
++        }
++        bytes = PHOTO_FILE.with_borrow(|slot| {
++            let (id, name, file) = slot.as_ref().ok_or("No writable Photoshop source.")?;
++            if *id != doc.id || *name != request.name {
++                return Err("The linked Photoshop document changed.".to_string());
++            }
++            file.save(doc)
++        })?;
++    }
++    meta["digest"] = fingerprint(if opening { &request.input } else { &bytes }).into();
++    PHOTO_REVISION.set(Some((doc.id, state.revision)));
++    Ok((meta.to_string(), bytes))
++}
++
++fn photoshop_frame(app: &mut PhotocraftApp) {
++    if let Some(request) = PHOTO_REQUEST.take() {
++        let (meta, bytes) = photoshop_request(app, &request).unwrap_or_else(|e| (serde_json::json!({"error":e}).to_string(), vec![]));
++        let _ = request.done.call2(&JsValue::UNDEFINED, &JsValue::from_str(&meta), &js_sys::Uint8Array::from(bytes.as_slice()));
++    }
++    if let Some((id, rev)) = PHOTO_REVISION.get()
++        && let Some(active) = app.session.active()
++        && active.doc.id == id
++        && active.revision != rev
++    {
++        PHOTO_REVISION.set(Some((id, active.revision)));
++        notify("revision", "");
++    }
++}
  
  use crate::preset_bridge::{ActionRecovery, SaveWarning};
  
-@@ -95,6 +162,7 @@ pub fn start() {
+@@ -95,6 +245,7 @@ pub fn start() {
                  canvas,
                  options,
                  Box::new(move |cc| {
@@ -89,7 +172,7 @@ index fe25657..f73db0f 100644
                      PhotocraftApp::setup_context(&cc.egui_ctx, AppTheme::pro());
                      let inbox: Inbox = Arc::default();
                      let place_inbox: PlaceInbox = Arc::default();
-@@ -119,6 +187,7 @@ pub fn start() {
+@@ -119,6 +270,7 @@ pub fn start() {
                      }
                      listen_pen(&pen_target, app.stylus.feed.clone());
                      app.set_theme(&cc.egui_ctx, AppTheme::pro());
@@ -97,7 +180,7 @@ index fe25657..f73db0f 100644
                      if let Some(rs) = cc.wgpu_render_state.clone()
                          && !force_cpu
                      {
-@@ -505,7 +574,13 @@ impl eframe::App for WebShell {
+@@ -505,7 +657,13 @@ impl eframe::App for WebShell {
              });
          }
          self.serve_fonts(ctx);
@@ -111,7 +194,7 @@ index fe25657..f73db0f 100644
          self.save_presets(ctx);
      }
  
-@@ -553,6 +628,20 @@ impl eframe::App for WebShell {
+@@ -553,6 +711,21 @@ impl eframe::App for WebShell {
              });
          }
          self.app.ui_frame(ui, frame);
@@ -129,6 +212,7 @@ index fe25657..f73db0f 100644
 +        if LAST_ENABLED.replace(Some(mask)) != Some(mask) {
 +            notify("enabled", &work_system::enabled_ids(mask));
 +        }
++        photoshop_frame(&mut self.app);
          self.save_presets(ui.ctx());
      }
  }
@@ -168,6 +252,378 @@ index 5b88773..3292832 100644
  }
  
  /// The file name and bytes of smart object `id`'s contents.
+diff --git a/crates/io/src/lib.rs b/crates/io/src/lib.rs
+index a0d3b95..36b0716 100644
+--- a/crates/io/src/lib.rs
++++ b/crates/io/src/lib.rs
+@@ -57,6 +57,7 @@ pub use gradient_bake::{Method as GradientMethod, bake as bake_gradient, bake_sm
+ mod duotone_map;
+ mod kra;
+ pub mod linked;
++pub mod photoshop;
+ pub mod memory;
+ mod multichannel_map;
+ mod ora;
+diff --git a/crates/io/src/photoshop.rs b/crates/io/src/photoshop.rs
+new file mode 100644
+index 0000000..59a8e8f
+--- /dev/null
++++ b/crates/io/src/photoshop.rs
+@@ -0,0 +1,354 @@
++//! Same-container edits for a Work System project. The original PSD records and
++//! their first projection through the editor stay immutable across captures.
++//! A successful capture does not imply that the host accepted a write.
++use crate::{ExportOptions, ImportOptions, export, import_for_open};
++use craft_psd::{LayerRecord, PsdFile, Version, layer::ChannelData};
++use photocraft_doc::{Document, LayerContent, SmartSource};
++use std::collections::{BTreeMap, BTreeSet};
++
++pub struct Photoshop {
++    original: PsdFile,
++    baseline: PsdFile,
++    name: String,
++    initial_ids: Vec<photocraft_doc::LayerId>,
++}
++
++type Checked<T> = Result<T, String>;
++fn message(e: impl ToString) -> String {
++    e.to_string()
++}
++fn require(ok: bool, reason: &str) -> Checked<()> {
++    if ok { Ok(()) } else { Err(reason.into()) }
++}
++
++fn project(doc: &Document, name: &str) -> Checked<PsdFile> {
++    let result = export(
++        doc,
++        name,
++        &ExportOptions {
++            read_linked_files: false,
++            document_path: None,
++            psd_maximize_compatibility: true,
++            force_psb: name.to_ascii_lowercase().ends_with(".psb"),
++            ..Default::default()
++        },
++    )
++    .map_err(message)?;
++    require(result.warnings.is_empty(), "Photo could not preserve this edit in Photoshop format.")?;
++    PsdFile::from_bytes(&result.bytes).map_err(message)
++}
++
++fn check_ids(file: &PsdFile) -> Checked<()> {
++    let mut ids = BTreeSet::new();
++    for layer in file.layers() {
++        let mut channels = BTreeSet::new();
++        require(layer.channels.iter().all(|c| channels.insert(c.id)), "Duplicate Photoshop channel.")?;
++        let count = layer.blocks.iter().filter(|b| &b.key == b"lyid").count();
++        require(count == 0 || (count == 1 && layer.layer_id().is_some_and(|id| ids.insert(id))), "Ambiguous Photoshop layer identity.")?;
++    }
++    Ok(())
++}
++
++fn same_render(a: &PsdFile, b: &PsdFile) -> Checked<bool> {
++    if a.header != b.header || a.merged_has_alpha() != b.merged_has_alpha() {
++        return Ok(false);
++    }
++    let x = a.decode_merged().map_err(message)?;
++    let y = b.decode_merged().map_err(message)?;
++    // A floating point opacity of 0.5 becomes 128/255 on disk. Allow one
++    // 8-bit code value for this rounding, never a whole missing plane.
++    Ok(x == y || (a.header.depth == 8 && x.len() == y.len() && x.iter().zip(y).all(|(u, v)| u.abs_diff(v) <= 1)))
++}
++
++// Preserve duplicate opaque records, order, names, signatures and padding.
++// A changed key can only replace an unambiguous record. Never build the
++// result by appending missing keys to a normalized, possibly lossy projection.
++fn reconcile<T: Clone + PartialEq, K: Copy + Ord>(raw: &[T], before: &[T], after: &[T], key: impl Fn(&T) -> K) -> Checked<Vec<T>> {
++    let collect = |items: &[T]| {
++        let mut by_key = BTreeMap::<K, Vec<usize>>::new();
++        for (i, item) in items.iter().enumerate() {
++            by_key.entry(key(item)).or_default().push(i);
++        }
++        by_key
++    };
++    let (r, b, a) = (collect(raw), collect(before), collect(after));
++    let mut changed = BTreeSet::new();
++    for k in a.keys().chain(b.keys()) {
++        if b.get(k).into_iter().flatten().map(|i| &before[*i]).ne(a.get(k).into_iter().flatten().map(|i| &after[*i])) {
++            require([&a, &b, &r].iter().all(|m| m.get(k).is_none_or(|v| v.len() == 1)), "Cannot replace ambiguous Photoshop records.")?;
++            changed.insert(*k);
++        }
++    }
++    let mut result = vec![];
++    for item in raw {
++        let k = key(item);
++        if !changed.contains(&k) {
++            result.push(item.clone());
++        } else if let Some(indices) = a.get(&k) {
++            result.push(after[indices[0]].clone());
++        }
++    }
++    result.extend(after.iter().filter(|x| changed.contains(&key(x)) && !r.contains_key(&key(x))).cloned());
++    Ok(result)
++}
++
++// Photoshop may retain colour below fully transparent pixels and a larger
++// storage rectangle than the content bounds. Apply edited samples in document
++// coordinates without trimming that border or losing hidden RGB.
++fn preserve_border(raw: &LayerRecord, before: &LayerRecord, after: &LayerRecord, v: Version) -> Checked<Vec<ChannelData>> {
++    let bounds = raw.rect;
++    let (w, h) = bounds.size().map_err(message)?;
++    let mut channels = Vec::new();
++    for ch in &after.channels {
++        let id = ch.id;
++        if id < -1 {
++            continue;
++        }
++        let old = raw.channel(id).ok_or("Missing original channel.")?;
++        let mut pixels = raw.decode_channel(id, 8, v).map_err(message)?;
++        let mut dirty = false;
++        let prev = before.decode_channel(id, 8, v).map_err(message)?;
++        let next = after.decode_channel(id, 8, v).map_err(message)?;
++        let sample = |layer: &LayerRecord, data: &[u8], x: i32, y: i32| {
++            let r = layer.rect;
++            if x < r.left || x >= r.right || y < r.top || y >= r.bottom { 0 } else { data[(y - r.top) as usize * r.width() as usize + (x - r.left) as usize] }
++        };
++        for (i, px) in pixels.iter_mut().enumerate() {
++            let (x, y) = (bounds.left + (i % w) as i32, bounds.top + (i / w) as i32);
++            let value = sample(after, &next, x, y);
++            if value != sample(before, &prev, x, y) {
++                *px = value;
++                dirty = true;
++            }
++        }
++        channels.push(if dirty {
++            ChannelData::encode(id, old.compression.ok_or("Missing Photoshop codec.")?, &pixels, w, h, 8, v).map_err(message)?
++        } else {
++            old.clone()
++        });
++    }
++    Ok(channels)
++}
++
++fn merge_layer(raw: &LayerRecord, base: &LayerRecord, edit: &LayerRecord, file: &PsdFile) -> Checked<LayerRecord> {
++    if edit == base {
++        return Ok(raw.clone());
++    }
++    let mut layer = raw.clone();
++    macro_rules! changed {($($f:ident),*)=>{$(if base.$f!=edit.$f {layer.$f=edit.$f.clone();})*}}
++    changed!(name, opacity, clipping, blend_mode, blending_ranges, mask);
++    let bits = base.flags.0 ^ edit.flags.0;
++    layer.flags.0 = (layer.flags.0 & !bits) | (edit.flags.0 & bits);
++    layer.blocks = reconcile(&raw.blocks, &base.blocks, &edit.blocks, |x| x.key)?;
++    let plane = |c: &ChannelData| c.id >= -1;
++    let mut channels = reconcile(&raw.channels, &base.channels, &edit.channels, |c| c.id)?;
++    if base.rect != edit.rect || base.channels.iter().filter(|c| plane(c)).ne(edit.channels.iter().filter(|c| plane(c))) {
++        let r = raw.rect;
++        if raw.rect != base.rect
++            && file.header.depth == 8
++            && [base.rect, edit.rect].iter().all(|b| b.left >= r.left && b.top >= r.top && b.right <= r.right && b.bottom <= r.bottom && !b.is_empty())
++            && raw.channel(-1).is_some()
++            && edit.channel(-1).is_some()
++        {
++            for ch in preserve_border(raw, base, edit, file.header.version)? {
++                let id = ch.id;
++                *channels.iter_mut().find(|c| c.id == id).ok_or("Inconsistent plane order.")? = ch;
++            }
++        } else {
++            layer.rect = edit.rect;
++            if base.rect != edit.rect || raw.rect != edit.rect {
++                channels.retain(|c| !plane(c));
++                channels.splice(0..0, edit.channels.iter().filter(|c| plane(c)).cloned());
++            }
++        }
++    }
++    if raw.channel(-3).is_some() {
++        require(
++            base.mask == edit.mask && base.channel(-2) == edit.channel(-2) && base.channel(-3) == edit.channel(-3),
++            "A combined vector and pixel mask cannot be replaced safely.",
++        )?;
++    }
++    layer.channels = channels;
++    Ok(layer)
++}
++
++fn embedded<'a>(doc: &'a Document, s: &'a SmartSource) -> Option<(String, &'a [u8])> {
++    match s {
++        SmartSource::Embedded { file_name, bytes } => Some((file_name.clone(), bytes.as_slice())),
++        SmartSource::Linked { path } => crate::linked::embedded_payload(&doc.metadata, path),
++    }
++}
++
++pub fn fingerprint(bytes: &[u8]) -> String {
++    blake3::hash(bytes).to_hex().to_string()
++}
++
++pub fn describe(doc: &Document) -> serde_json::Value {
++    let embedded: Vec<_> = doc
++        .walk()
++        .iter()
++        .filter_map(|(_, _, l)| {
++            let LayerContent::Smart(s) = &l.content else { return None };
++            let (name, bytes) = embedded(doc, &s.source)?;
++            Some(serde_json::json!({"id":l.id.0,"name":name,"blob":fingerprint(bytes)}))
++        })
++        .collect();
++    let layers: Vec<_> = doc
++        .layers
++        .iter()
++        .map(|l| serde_json::json!({"id":l.id.0,"name":l.name,"visible":l.visible,"opacity":l.opacity,"blend":format!("{:?}",l.blend)}))
++        .collect();
++    serde_json::json!({"id":doc.id.0.to_string(),"embedded":embedded,"info":{"name":doc.name,"size":{"width":doc.size.width,"height":doc.size.height},"depth":format!("{:?}",doc.depth),"mode":format!("{:?}",doc.mode),"layers":layers}})
++}
++
++fn verify(doc: &Document, back: &Document) -> Checked<()> {
++    let layers = doc.walk();
++    let reopened = back.walk();
++    require(
++        doc.size == back.size
++            && doc.mode == back.mode
++            && doc.depth == back.depth
++            && layers.len() == reopened.len()
++            && doc.icc_profile == back.icc_profile
++            && doc.channels.len() == back.channels.len(),
++        "Photoshop document changed during verification.",
++    )?;
++    for ((_, depth, l), (_, new_depth, r)) in layers.into_iter().zip(reopened) {
++        require(
++            depth == new_depth
++                && l.name == r.name
++                && l.visible == r.visible
++                && l.blend == r.blend
++                && l.clipped == r.clipped
++                && l.content.kind_name() == r.content.kind_name()
++                && l.mask.is_some() == r.mask.is_some()
++                && l.vector_mask.is_some() == r.vector_mask.is_some()
++                && (l.opacity - r.opacity).abs() <= 1. / 255.
++                && (l.fill_opacity - r.fill_opacity).abs() <= 1. / 255.
++                && l.psd_id.is_none_or(|id| Some(id) == r.psd_id),
++            "A Photoshop layer could not be preserved.",
++        )?;
++        match (&l.content, &r.content) {
++            (LayerContent::Text(t), LayerContent::Text(u)) => require(t.text == u.text, "Text could not be preserved.")?,
++            (LayerContent::Smart(s), LayerContent::Smart(t)) => {
++                require(
++                    embedded(doc, &s.source).map(|(_, b)| b) == embedded(back, &t.source).map(|(_, b)| b)
++                        && s.smart_filters.iter().map(|f| &f.command).eq(t.smart_filters.iter().map(|f| &f.command)),
++                    "Smart Object contents changed during verification.",
++                )?;
++            }
++            _ => {}
++        }
++    }
++    Ok(())
++}
++
++impl Photoshop {
++    pub fn open(name: &str, bytes: &[u8]) -> Checked<(Document, Option<Self>)> {
++        require(crate::is_psd(bytes), "Invalid Photoshop file.")?;
++        let (read, damaged) = import_for_open(name, bytes, &ImportOptions::default()).map_err(message)?;
++        let doc = read.document;
++        let source = if damaged || read.source_read_only || read.preview_only || !read.warnings.is_empty() { None } else { Self::bind(name, bytes, &doc).ok() };
++        Ok((doc, source))
++    }
++    fn bind(name: &str, bytes: &[u8], doc: &Document) -> Checked<Self> {
++        let original = PsdFile::from_bytes(bytes).map_err(message)?;
++        let suffix = if original.header.version == Version::Psb { ".psb" } else { ".psd" };
++        require(
++            name.to_ascii_lowercase().ends_with(suffix)
++                && original.header.depth == 8
++                && original.header.color_mode.as_u16() == 3
++                && original.has_real_merged_data() != Some(false)
++                && original.to_bytes().map_err(message)? == bytes,
++            "Unsupported Photoshop storage.",
++        )?;
++        check_ids(&original)?;
++        let baseline = project(doc, name)?;
++        require(original.layers().len() == baseline.layers().len() && same_render(&original, &baseline)?, "Photoshop composite mismatch.")?;
++        for (a, b) in original.layers().iter().zip(baseline.layers()) {
++            require(
++                a.name() == b.name()
++                    && a.section_type() == b.section_type()
++                    && (a.section_divider().is_some() || a.layer_id().is_none() || a.layer_id() == b.layer_id()),
++                "Photoshop layer mapping changed.",
++            )?;
++        }
++        Ok(Self { original, baseline, name: name.to_owned(), initial_ids: doc.walk().iter().map(|(_, _, l)| l.id).collect() })
++    }
++    pub fn save(&self, doc: &Document) -> Checked<Vec<u8>> {
++        let raw = &self.original;
++        let base = &self.baseline;
++        let mut next = project(doc, &self.name)?;
++        if next == *base {
++            return raw.to_bytes().map_err(message);
++        }
++        require(
++            next.header.version == raw.header.version && next.header.depth == raw.header.depth && next.header.color_mode == raw.header.color_mode,
++            "This change requires a different Photoshop format.",
++        )?;
++        check_ids(&next)?;
++        let same_tree = self.initial_ids.iter().copied().eq(doc.walk().iter().map(|(_, _, l)| l.id));
++        let mut merged = Vec::new();
++        if !same_tree {
++            require(
++                raw.layers().iter().all(|l| l.layer_id().is_some() && l.section_divider().is_none())
++                    && ![1065, 1075].iter().any(|&id| raw.resource(id).is_some()),
++                "This layer structure has dependent Photoshop records.",
++            )?;
++        }
++        let original_ids: BTreeMap<_, _> = base.layers().iter().enumerate().filter_map(|(i, l)| l.layer_id().map(|id| (id, i))).collect();
++        let retained: BTreeSet<_> = doc.walk().into_iter().filter_map(|(_, _, l)| l.psd_id).collect();
++        for (i, layer) in next.layers().iter().enumerate() {
++            let index = if same_tree { Some(i) } else { layer.layer_id().filter(|id| retained.contains(id)).and_then(|id| original_ids.get(&id).copied()) };
++            let Some(j) = index else {
++                merged.push(layer.clone());
++                continue;
++            };
++            let old = base.layers().get(j).ok_or("Photoshop layer mapping changed.")?;
++            require(layer.layer_id() == old.layer_id(), "Photoshop layer identity changed.")?;
++            if layer.block(b"TySh") != old.block(b"TySh") && layer.block(b"TySh").is_some() {
++                let mut text = photocraft_text::shared().lock().map_err(|_| "Font verification failed.")?;
++                for (_, _, l) in doc.walk() {
++                    if let LayerContent::Text(t) = &l.content
++                        && l.psd_id == layer.layer_id()
++                    {
++                        require(
++                            t.char_runs().iter().all(|run| text.fonts.has_family(&run.style.font_family)),
++                            "Install the original font before changing this Photoshop text.",
++                        )?;
++                    }
++                }
++            }
++            merged.push(merge_layer(&raw.layers()[j], old, layer, raw)?);
++        }
++        if let Some(info) = next.layer_info.as_mut() {
++            info.layers = merged;
++        }
++        next.global_blocks = reconcile(&raw.global_blocks, &base.global_blocks, &next.global_blocks, |b| b.key)?;
++        next.resources = reconcile(&raw.resources, &base.resources, &next.resources, |r| r.id)?;
++        if !same_tree {
++            // Layer link flags and selected IDs are indexed by the old stack.
++            next.resources.retain(|r| {
++                !matches!(r.id, 1024 | 1069 | 1072) && (r.id != 1026 || r.data.len() == 2 * next.layer_info.as_ref().map_or(0, |i| i.layers.len()))
++            });
++        }
++        if next.global_layer_mask == base.global_layer_mask {
++            next.global_layer_mask = raw.global_layer_mask.clone();
++        }
++        next.layer_mask_trailing = raw.layer_mask_trailing.clone();
++        next.color_mode_data = raw.color_mode_data.clone();
++        next.pad_layer_info_to(4).map_err(message)?;
++        let bytes = next.to_bytes().map_err(message)?;
++        let check = PsdFile::from_bytes(&bytes).map_err(message)?;
++        require(check.to_bytes().map_err(message)? == bytes, "Photoshop record framing failed.")?;
++        let (reopened, damaged) = import_for_open(&self.name, &bytes, &Default::default()).map_err(message)?;
++        require(
++            !damaged && reopened.warnings.is_empty() && !reopened.preview_only && !reopened.source_read_only,
++            "Photoshop file could not be reopened safely.",
++        )?;
++        verify(doc, &reopened.document)?;
++        let rendered = project(&reopened.document, &self.name)?;
++        require(same_render(&check, &rendered)?, "Photoshop layers disagree with the saved composite.")?;
++        Ok(bytes)
++    }
++}
 diff --git a/crates/ui-egui/src/app/frame.rs b/crates/ui-egui/src/app/frame.rs
 index 6cb562b..1762128 100644
 --- a/crates/ui-egui/src/app/frame.rs

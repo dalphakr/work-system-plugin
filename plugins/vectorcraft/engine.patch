@@ -1,3 +1,222 @@
+diff --git a/crates/engine/src/cmd/fileio/commands.rs b/crates/engine/src/cmd/fileio/commands.rs
+index 4d10bc4..0dff4f8 100644
+--- a/crates/engine/src/cmd/fileio/commands.rs
++++ b/crates/engine/src/cmd/fileio/commands.rs
+@@ -58,6 +58,15 @@ pub fn specs() -> Vec<CommandSpec> {
+             has_doc,
+             crate::font_export::command
+         ),
++        cmd!(
++            query "document.illustrator",
++            "Check Illustrator artwork",
++            [],
++            None,
++            "{operation: unpack|pack|read, dataBase64, format?: ai|eps, page?: boolean}. Byte-only codec and isolated read without opening a tab.",
++            has_doc,
++            load::illustrator
++        ),
+         cmd!(
+             "document.open",
+             "Open Document",
+diff --git a/crates/engine/src/cmd/fileio/eps.rs b/crates/engine/src/cmd/fileio/eps.rs
+index 2728f51..fadd1fd 100644
+--- a/crates/engine/src/cmd/fileio/eps.rs
++++ b/crates/engine/src/cmd/fileio/eps.rs
+@@ -43,6 +43,12 @@ pub fn specs() -> Vec<CommandSpec> {
+ 
+ /// The EPS options `document.formats` lists.
+ pub(crate) const OPTIONS: &[FormatOption] = &[
++    FormatOption {
++        name: "legacyDrawing",
++        ty: "boolean",
++        default: "false",
++        description: "keep the embedded drawing when updating an older Work System file",
++    },
+     super::ARTBOARD,
+     super::ARTBOARDS,
+     super::RANGE,
+@@ -416,7 +422,11 @@ fn encode_document_inner(doc: &Document, p: &Value, saving: bool) -> Result<Enco
+     let created = vectorcraft_doc::metadata::output_time();
+     let mut renderer = vectorcraft_render::Renderer::new();
+     for (board, region, origin) in pages {
+-        let editable = if set.editable {
++        let editable = if set.editable || (cfg!(target_arch = "wasm32")
++            && !bool_or(p, "legacyDrawing", false)
++            && p.get("editableEps").is_none()
++            && doc.artboards.len() == 1 && board.is_none()
++            && !bool_or(p, "selectedOnly", false)) {
+             let options = vectorcraft_eps::AiEditingOptions { title: doc.info_title().to_owned(), created: doc.metadata.created.or(created) };
+             let (editing, warnings) = vectorcraft_eps::eps_editing_data(&doc.without_edit_modes(), &options, region).map_err(|e| bad(C, e))?;
+             enc.warnings.extend(warnings);
+@@ -442,7 +452,8 @@ fn encode_document_inner(doc: &Document, p: &Value, saving: bool) -> Result<Enco
+             origin,
+             title: doc.info_title().to_owned(),
+             created,
+-            native: Some(native(&editing, if whole { None } else { board }, set.include_linked)),
++            native: (!cfg!(target_arch = "wasm32") || bool_or(p, "legacyDrawing", false))
++                .then(|| native(&editing, if whole { None } else { board }, set.include_linked)),
+             editing: editable,
+             ..set.eps.clone()
+         };
+diff --git a/crates/engine/src/cmd/fileio/load.rs b/crates/engine/src/cmd/fileio/load.rs
+index 2fff8cd..d55a7fd 100644
+--- a/crates/engine/src/cmd/fileio/load.rs
++++ b/crates/engine/src/cmd/fileio/load.rs
+@@ -1329,11 +1329,49 @@ fn open_loaded(
+     let (title, file_info_title, uid) = (opened.title(), opened.doc.info_title().to_string(), opened.uid);
+     s.note_plugin_event(vectorcraft_plugins::Event::DocumentOpened, uid);
+     Ok(super::merge(
+-        json!({ "index": index, "title": title, "fileInfoTitle": file_info_title, "format": format.id, "warnings": warnings, "restored": restored }),
++        json!({ "index": index, "title": title, "fileInfoTitle": file_info_title, "format": format.id, "warnings": warnings, "restored": restored, "illustratorLayers": editing_data }),
+         links.to_json(),
+     ))
+ }
+ 
++/// Reopen candidate bytes independently of the active tab, without calling
++/// open_loaded (policy changes, link refreshes, selection, undo or notifications).
++/// File paths are deliberately not accepted by this query.
++pub(super) fn illustrator(_: &mut Session, p: &Value) -> Result<Value> {
++    const C: &str = "document.illustrator";
++    const MAX: usize = 24 << 20;
++    let bytes = str_param(p, "dataBase64")
++        .filter(|b| b.len() <= MAX * 4 / 3)
++        .and_then(vectorcraft_format::base64_decode)
++        .ok_or_else(|| bad(C, "Expected bounded artwork bytes."))?;
++    let data = match str_param(p, "operation") {
++        Some("pack") => vectorcraft_eps::compress_illustrator(&bytes),
++        Some("unpack") => vectorcraft_eps::decode_ai_private(bytes.as_slice()).map_err(|e| bad(C, e))?,
++        Some("read") => {
++            let page = bool_or(p, "page", false);
++            let name = match str_param(p, "format") {
++                Some("ai") if bytes.starts_with(b"%PDF-") => "Artwork.ai",
++                Some("eps") if bytes.starts_with(b"%!PS") || bytes.starts_with(&[197, 208, 211, 198]) => "Artwork.eps",
++                _ => return Err(bad(C, "Unrecognized artwork container.")),
++            };
++            let loaded = load_with(name, &bytes, &LoadOptions { native: false, editing_data: !page, ..LoadOptions::default() })?;
++            if loaded.restored || loaded.preview_only || (!page && name.ends_with(".ai") && !loaded.editing_data) {
++                return Err(bad(C, "The editable artwork could not be verified."));
++            }
++            let snapshot = vectorcraft_format::save(&loaded.doc, false);
++            if snapshot.len() > MAX {
++                return Err(bad(C, "Artwork exceeds the verification limit."));
++            }
++            return Ok(json!({ "format": loaded.format.id, "warnings": loaded.warnings, "dataBase64": vectorcraft_format::base64_encode(&snapshot) }));
++        }
++        _ => return Err(bad(C, "Unknown artwork operation.")),
++    };
++    if data.len() > MAX {
++        return Err(bad(C, "Artwork exceeds the verification limit."));
++    }
++    Ok(json!({ "dataBase64": vectorcraft_format::base64_encode(&data) }))
++}
++
+ /// A file named by a command's params: `{path}` (read from disk) or `{name, dataBase64}`.
+ pub(crate) struct Source<'a> {
+     /// The path, or the given name (default "Untitled"): for the extension and the title.
+diff --git a/crates/engine/src/cmd/fileio/native.rs b/crates/engine/src/cmd/fileio/native.rs
+index 082a513..96f585d 100644
+--- a/crates/engine/src/cmd/fileio/native.rs
++++ b/crates/engine/src/cmd/fileio/native.rs
+@@ -81,6 +81,12 @@ const EMBED_PROFILES: FormatOption = FormatOption {
+ /// The save and export options of a `.ai` file (a PDF carrying the native document; its PDF
+ /// options come on top, see document.exportPdf). Saves always retain every artboard.
+ pub const AI_OPTIONS: &[FormatOption] = &[
++    FormatOption {
++        name: "legacyDrawing",
++        ty: "boolean",
++        default: "false",
++        description: "keep the embedded drawing when updating an older Work System file",
++    },
+     super::ARTBOARD,
+     super::ARTBOARDS,
+     super::USE_ARTBOARDS,
+@@ -115,7 +121,7 @@ pub const AI_OPTIONS: &[FormatOption] = &[
+         name: "aiVersion",
+         ty: "string",
+         default: "\"pdf\"",
+-        description: "pdf (a PDF-compatible .ai carrying the VectorCraft document) or 7 (the legacy, PostScript-form .ai of version 7, which keeps layers, groups, compound paths and clipping groups in apps that read it; one file per artboard, transparent objects opaque; the other .ai options don't apply; an error for a .ait template)",
++        description: "pdf (a PDF-compatible .ai with Illustrator editing data) or 7 (the legacy, PostScript-form .ai of version 7, which keeps layers, groups, compound paths and clipping groups in apps that read it; one file per artboard, transparent objects opaque; the other .ai options don't apply; an error for a .ait template)",
+     },
+     FormatOption {
+         name: "transparentImages",
+diff --git a/crates/engine/src/cmd/fileio/pdf.rs b/crates/engine/src/cmd/fileio/pdf.rs
+index e12b2de..ad31d91 100644
+--- a/crates/engine/src/cmd/fileio/pdf.rs
++++ b/crates/engine/src/cmd/fileio/pdf.rs
+@@ -604,8 +604,15 @@ fn encode_carrying_at(
+     if opts.settings.preserve_editing {
+         if opts.artboards.as_ref().is_none_or(|v| v.iter().copied().eq(0..doc.artboards.len())) {
+             vectorcraft_doc::cancel::check()?;
+-            opts.native = Some(native()?);
+-            if let Some((data, lost)) = private()? {
++            // A Work System AI stores the editable art directly in PieceInfo. Keep
++            // the optional attachment for ordinary PDFs and legacy source updates.
++            let private = private()?;
++            if !cfg!(target_arch = "wasm32") || bleed_check || p.get("legacyDrawing").and_then(Value::as_bool) == Some(true) {
++                opts.native = Some(native()?);
++            } else {
++                opts.settings.preserve_editing = false;
++            }
++            if let Some((data, lost)) = private {
+                 opts.private_data = Some(data);
+                 notes.extend(lost.into_iter().map(Note::loss));
+             }
+diff --git a/crates/engine/src/cmd/fileio/save.rs b/crates/engine/src/cmd/fileio/save.rs
+index ee685e7..0ace3b1 100644
+--- a/crates/engine/src/cmd/fileio/save.rs
++++ b/crates/engine/src/cmd/fileio/save.rs
+@@ -280,6 +280,7 @@ pub fn save_plan(s: &Session, mode: SaveMode, p: &Value) -> Result<SavePlan> {
+         },
+         (_, Some(f), _) => checked(cmd, f)?,
+         (_, None, Some(f)) => checked(cmd, f.id)?,
++        (SaveMode::SaveAs | SaveMode::Copy, None, None) if cfg!(target_arch = "wasm32") && st.path.is_none() => checked(cmd, "ai")?,
+         (_, None, None) => checked(cmd, st.format)?,
+     };
+     let path = if mode == SaveMode::Template { path.map(|p| template_path(&p, format)) } else { path };
+diff --git a/crates/eps/src/ai_editing.rs b/crates/eps/src/ai_editing.rs
+index 8cd8dee..7d30745 100644
+--- a/crates/eps/src/ai_editing.rs
++++ b/crates/eps/src/ai_editing.rs
+@@ -267,7 +267,7 @@ const GRID_GRAY: f64 = 200.0 / 255.0;
+ /// VectorCraft and the format's app, and holds no version number; the version is written on its
+ /// own in `%%AI8_CreatorVersion` ([`CREATOR_VERSION`]). The reader reads the symbols of data with
+ /// this creator at their own size, as [`export_ai_editing`] writes them on a large canvas.
+-pub(crate) const CREATOR_TEXT: &str = "VectorCraft, editing data for Illustrator"; // brand-ok: the creator line VectorCraft writes
++pub(crate) const CREATOR_TEXT: &str = "Vector for Work System (Adobe Illustrator editing data)"; // brand-ok: the creator line VectorCraft writes
+ 
+ /// The first line of a PostScript file (the DSC version comment).
+ const PS_HEADER: &str = "%!PS-Adobe-3.0"; // brand-ok: the PostScript header comment
+diff --git a/crates/eps/src/import/ai/read/directives.rs b/crates/eps/src/import/ai/read/directives.rs
+index 824c637..9ffe602 100644
+--- a/crates/eps/src/import/ai/read/directives.rs
++++ b/crates/eps/src/import/ai/read/directives.rs
+@@ -80,7 +80,8 @@ impl<'a> Reader<'a> {
+                 return Ok(());
+             }
+             if let Some(v) = bytes.strip_prefix(b"%Creator:") {
+-                self.symbols_own_size = v.trim_ascii() == crate::ai_editing::CREATOR_TEXT.as_bytes();
++                self.symbols_own_size = v.trim_ascii() == crate::ai_editing::CREATOR_TEXT.as_bytes()
++                    || v.trim_ascii() == b"VectorCraft, editing data for Illustrator";
+                 return Ok(());
+             }
+             if bytes == b"%EndComments" {
+diff --git a/crates/eps/src/lib.rs b/crates/eps/src/lib.rs
+index 5652fb6..ff54b1e 100644
+--- a/crates/eps/src/lib.rs
++++ b/crates/eps/src/lib.rs
+@@ -38,6 +38,12 @@
+ #![doc(test(attr(deny(unsafe_code))))]
+ 
+ mod ai_editing;
++
++/// Compression for updating an existing private stream, without converting
++/// the artwork to this writer's subset of Illustrator records.
++pub fn compress_illustrator(data: &[u8]) -> Vec<u8> {
++    ruzstd::encoding::compress_to_vec(data, ruzstd::encoding::CompressionLevel::Fastest)
++}
+ mod ai_graph;
+ mod ai_ops;
+ pub mod dcs;
 diff --git a/crates/ui-egui/src/app.rs b/crates/ui-egui/src/app.rs
 index 5a962a0..54514fd 100644
 --- a/crates/ui-egui/src/app.rs

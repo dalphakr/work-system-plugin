@@ -208,3 +208,36 @@ export async function discardDocumentDraft(
     revision: draft.revision,
   });
 }
+
+type AdapterAccess = {
+  resourceUri?: string;
+  fileWorkspace?: boolean;
+  attachment?: boolean;
+  ref?: string;
+  writable: boolean;
+};
+
+/** Companion files have their own conditional transport. The host verifies
+ * local origin, declared types, observed versions and current access again. */
+export function adapterRequestAllowed(
+  method: string,
+  params: object,
+  access: AdapterAccess,
+) {
+  if (access.attachment) return false;
+  if (method === "resources/read") return true;
+  if (method === "work-system/command")
+    return "name" in params && params.name === "customFile.list";
+  if (
+    !access.fileWorkspace ||
+    access.ref !== undefined ||
+    !access.resourceUri?.startsWith("ws-file://") ||
+    !("uri" in params) ||
+    params.uri !== access.resourceUri
+  )
+    return false;
+  return (
+    method === "work-system/files/companions" ||
+    (method === "work-system/files/writeCompanion" && access.writable)
+  );
+}

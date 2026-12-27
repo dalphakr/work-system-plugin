@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { inflateSync } from "node:zlib";
 import { fileActions } from "../craft-kit/menu.ts";
 import { pdfActions } from "./actions.ts";
 import { OutputQueue } from "./output.ts";
@@ -29,7 +30,7 @@ test("the package associates only PDFs with the File and Preview entry", async (
     await readFile(new URL("plugin.json", import.meta.url)),
   );
   assert.equal(manifest.name, pdfcraft.id);
-  assert.equal(manifest.version, "0.4.0");
+  assert.equal(manifest.version, "0.5.0");
   const ext = manifest.extensions["work-system"];
   assert.deepEqual(
     ext.fileTypes.map((f) => f.extension),
@@ -55,6 +56,50 @@ test("the package associates only PDFs with the File and Preview entry", async (
       /<svg /,
     );
   }
+});
+
+test("a project PDF starts with one blank page and leaves the default reader alone", async () => {
+  const read = (name) => readFile(new URL(name, import.meta.url), "utf8");
+  const manifest = JSON.parse(await read("plugin.json"));
+  assert.equal(
+    manifest.version,
+    JSON.parse(await read("package.json")).version,
+  );
+  const [type] = manifest.extensions["work-system"].fileTypes;
+  assert.equal(type.name, "PDF document");
+  assert.equal(type.kind, "file");
+  assert.equal(type.template, "templates/Blank.pdf");
+  assert.equal(type.preferred, undefined);
+  const pdf = await readFile(new URL(type.template, import.meta.url), "latin1");
+  assert.match(pdf, /^%PDF-1\.4\n/);
+  assert.equal(pdf.match(/\/Type \/Page\b/g)?.length, 1);
+  assert.match(pdf, /\/Kids \[3 0 R\] \/Count 1/);
+  assert.match(pdf, /\/MediaBox \[0 0 595 842\]/);
+  const stream =
+    /\/Length (\d+) \/Filter \/FlateDecode >>\nstream\n(.*?)\nendstream/s.exec(
+      pdf,
+    );
+  assert.ok(stream);
+  assert.equal(stream[2].length, Number(stream[1]));
+  assert.equal(
+    inflateSync(Buffer.from(stream[2], "latin1")).toString(),
+    "q\nQ\n",
+  );
+  assert.doesNotMatch(
+    pdf,
+    /\/(?:Info|Metadata|Author|Annots|Names|OpenAction|AA|JS|AcroForm|Encrypt)\b/,
+  );
+  const offset = Number(/startxref\n(\d+)\n%%EOF\n$/.exec(pdf)?.[1]);
+  const rows = pdf.slice(offset).split(/\r?\n/);
+  assert.deepEqual(rows.slice(0, 3), ["xref", "0 5", "0000000000 65535 f"]);
+  for (let n = 1; n <= 4; n++) {
+    assert.match(rows[n + 2], /^\d{10} 00000 n$/);
+    assert.equal(Number(rows[n + 2].slice(0, 10)), pdf.indexOf(`${n} 0 obj\n`));
+  }
+  assert.match(pdf, /trailer\n<< \/Size 5 \/Root 1 0 R >>/);
+  const directory = JSON.parse(await read("directory.json"));
+  assert.deepEqual(directory.conditional, ["pdf"]);
+  assert.match(await read("build.mjs"), /"templates"/);
 });
 
 test("control is enabled without letting author supply other query options", () => {
@@ -206,6 +251,12 @@ async function session(t, options = {}) {
   const page = {
     request: async (method, params) => {
       commands.push([method, params]);
+      if (method === "ui.workspace" && params.id === "check-target")
+        return options.inspectTarget?.(params);
+      if (method === "ui.workspace" && params.id === "bind")
+        return options.binding
+          ? options.binding()
+          : { ran: "bind", doc: params.doc, protection: null };
     },
     docInspect: async () => doc,
     execute: async (command) => {
@@ -227,16 +278,20 @@ async function session(t, options = {}) {
   };
   const outputs = [];
   const notices = [];
-  if (options.io)
-    globalThis.window = {
-      workSystemCraft: {
-        exportFile: async (name, bytes) => {
-          outputs.push({ name, bytes });
-          return options.io(name, bytes);
-        },
-        notice: (msg) => notices.push(msg),
+  globalThis.window = {
+    workSystemCraft: {
+      resourceUri: "ws-file://test/Report.pdf",
+      projectFile: async (uri) => {
+        assert.equal(uri, "ws-file://test/Report.pdf");
+        return new Blob([options.target ?? data]);
       },
-    };
+      exportFile: async (name, bytes) => {
+        outputs.push({ name, bytes });
+        return options.io(name, bytes);
+      },
+      notice: (msg) => notices.push(msg),
+    },
+  };
   const load = () =>
     pdfcraft.open(page, file.name, Buffer.from(data).toString("base64"));
   await pdfcraft.ready(page, { preview: !!options.preview });
@@ -254,6 +309,52 @@ async function session(t, options = {}) {
     outputs,
     notices,
   };
+}
+
+test("the engine protects this document, even after a permission update, until a healthy reload", async (t) => {
+  let protection = null;
+  const { page, commands, writes, load, emit, data } = await session(t, {
+    binding: () => ({ ran: "bind", doc: file.doc, protection }),
+  });
+  assert.equal(pdfcraft.canSaveOpened(file.name), true);
+  assert.equal(pdfcraft.canSaveOpened("Other.pdf"), false);
+  for (protection of ["signed", "repaired", "unreadable"]) {
+    await load();
+    assert.equal(pdfcraft.canSaveOpened(file.name), false);
+    pdfcraft.readOnly(true);
+    pdfcraft.readOnly(false);
+    assert.equal(
+      (await pdfcraft.context(page, file.name)).structured.protection,
+      protection,
+    );
+    await assert.rejects(pdfcraft.save(page));
+    emit("save", { name: file.name, bytes: data.buffer, saveAs: false });
+    assert.equal(writes.length, 0);
+    assert.ok(!commands.some(([cmd]) => cmd === "file.save"));
+    assert.equal(
+      commands.filter(([, p]) => p?.id === "permission").at(-1)[1].writable,
+      false,
+    );
+  }
+  protection = null;
+  await load();
+  assert.equal(pdfcraft.canSaveOpened(file.name), true);
+  await pdfcraft.save(page);
+  assert.equal(writes.length, 1);
+});
+
+for (const [label, result] of Object.entries({
+  missing: { ran: "bind", doc: 7 },
+  unknown: { ran: "bind", doc: 7, protection: "maybe" },
+  unrelated: { ran: "bind", doc: 8, protection: null },
+})) {
+  test(`a ${label} eligibility response cannot authorize the PDF`, async (t) => {
+    await assert.rejects(
+      session(t, { binding: () => result }),
+      /verify the linked PDF/,
+    );
+    assert.equal(pdfcraft.canSaveOpened(file.name), false);
+  });
 }
 
 test("the host receives only a verified in-place save and can reload one tab", async (t) => {
@@ -311,6 +412,27 @@ test("a separate output is never promoted by retrying Save", async (t) => {
   });
   await assert.rejects(pdfcraft.save(page));
   assert.ok(!commands.some(([cmd]) => cmd === "file.save"));
+});
+
+test("an unseen protected target cannot be overwritten with a healthy draft", async (t) => {
+  const target = "%PDF-1.4\nchanged\n%%EOF\n";
+  let replace = false;
+  const { page, writes, commands } = await session(t, {
+    target,
+    inspectTarget: ({ blob, doc }) => {
+      assert.equal(Buffer.from(blob, "base64").toString(), target);
+      return { doc, replace };
+    },
+  });
+  await assert.rejects(pdfcraft.save(page), /protected/);
+  assert.equal(writes.length, 0);
+  assert.ok(!commands.some(([cmd]) => cmd === "file.save"));
+  replace = true;
+  await pdfcraft.save(page);
+  assert.equal(writes.length, 1);
+  globalThis.window.workSystemCraft.resourceUri = "ws-file://test/Other.pdf";
+  await assert.rejects(pdfcraft.save(page), /changed/);
+  assert.equal(writes.length, 1);
 });
 
 test("context is bounded and absent for an unrelated document", async (t) => {

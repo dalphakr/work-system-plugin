@@ -1,6 +1,6 @@
 {
   "name": "photocraft",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Edit layered images, retouch photos and place project images as Smart Objects.",
   "interface": {
     "displayName": "Photo",
@@ -10,21 +10,24 @@
     "work-system": {
       "fileTypes": [
         {
-          "name": "Photo Document",
-          "kind": "file",
-          "extension": "pcraft",
-          "icon": "assets/icon.svg"
-        },
-        {
-          "name": "Photoshop Document",
+          "name": "Photo image",
           "kind": "file",
           "extension": "psd",
-          "icon": "assets/icon.svg"
+          "icon": "assets/icon.svg",
+          "template": "templates/Blank.psd",
+          "preferred": true
         },
         {
           "name": "Photoshop Large Document",
           "kind": "file",
           "extension": "psb",
+          "icon": "assets/icon.svg",
+          "preferred": true
+        },
+        {
+          "name": "Photo Document",
+          "kind": "file",
+          "extension": "pcraft",
           "icon": "assets/icon.svg"
         },
         {
@@ -374,9 +377,9 @@
         {
           "type": "file",
           "extensions": [
-            "pcraft",
             "psd",
             "psb",
+            "pcraft",
             "psdt",
             "ora",
             "pdn",
@@ -440,9 +443,9 @@
         {
           "type": "preview",
           "extensions": [
-            "pcraft",
             "psd",
             "psb",
+            "pcraft",
             "psdt",
             "ora",
             "pdn",

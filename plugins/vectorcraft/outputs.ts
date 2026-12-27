@@ -3,6 +3,7 @@ import type {
   CraftWorkspace,
 } from "@work-system/craft-plugin-kit/types";
 import { z } from "zod";
+import { binary, markArtwork } from "./artwork-container.ts";
 
 const output = z.object({
   name: z.string().min(1).max(512),
@@ -35,6 +36,20 @@ export function outputName(name: string, source: string) {
 
 // VectorCraft's page host emits every download with saveAs:false, even
 // companions and copies. None of them is an acknowledgement of source Save.
+export async function exportedArtwork(bytes: Uint8Array) {
+  const raw = binary(bytes);
+  if (
+    raw.startsWith("%PDF-") &&
+    raw.includes("/AIPrivateData1") &&
+    !raw.includes("/EmbeddedFile") &&
+    !raw.includes("/Encrypt") &&
+    !raw.includes("/Linearized")
+  ) {
+    return markArtwork(bytes);
+  }
+  return bytes;
+}
+
 export function sendOutput(
   workspace: CraftWorkspace,
   source: string,
@@ -43,7 +58,19 @@ export function sendOutput(
   const { name, bytes } = output.parse(detail);
   if (!(bytes instanceof Blob ? bytes.size : bytes.byteLength))
     throw Error("The output is empty.");
-  return workspace.exportFile(outputName(name, source), bytes);
+  const target = outputName(name, source);
+  if (/\.ai$/i.test(name)) {
+    return (async () => {
+      const raw =
+        bytes instanceof Blob
+          ? new Uint8Array(await bytes.arrayBuffer())
+          : bytes instanceof Uint8Array
+            ? bytes
+            : new Uint8Array(bytes);
+      return workspace.exportFile(target, await exportedArtwork(raw));
+    })();
+  }
+  return workspace.exportFile(target, bytes);
 }
 
 export function outputQueue(page: CraftPage, workspace: CraftWorkspace) {

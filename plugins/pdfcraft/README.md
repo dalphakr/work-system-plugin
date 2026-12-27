@@ -1,18 +1,22 @@
 # PDF Editor for Work System
 
-Annotate, sign, search and edit PDFs. Organize pages and recognize text with offline OCR.
+Create a project PDF, fill in a form, add annotations or rearrange pages. PDF Editor can also recognize text offline.
 
 ![PDF Editor with a project file open in Work System](docs/editor.png)
 
 **Source** · Adapted from [PdfCraft 0.23.2](https://github.com/storytold/pdfcraft/tree/1955e5635f37405e001a086eb00f06762d3296a7) ([repository](https://github.com/storytold/pdfcraft)). This plugin keeps the `pdfcraft` package ID for existing workspaces, links and skills. The Work System plugin icon is original artwork.
 
-**Plugin 0.4.0** brings [PdfCraft 0.23.2](https://github.com/storytold/pdfcraft/releases/tag/v0.23.2), the PDF editor in the [ArtCraft suite](https://github.com/storytold/artcraft), to a Work System file tab. It runs the adapted WebAssembly editor and both OCR models locally. Use it to find text, review annotations, rearrange pages, fill forms and recognize scanned pages.
+**Plugin 0.5.0** brings [PdfCraft 0.23.2](https://github.com/storytold/pdfcraft/releases/tag/v0.23.2), the PDF editor in the [ArtCraft suite](https://github.com/storytold/artcraft), to a Work System file tab. It runs the adapted WebAssembly editor and both OCR models locally. Use it to find text, review annotations, rearrange pages, fill forms and recognize scanned pages.
 
 ## Install and open
 
-1. In **Custom Apps → Add plugin → Browse plugins**, find **PDF Editor**, review the version and permissions, then choose **Install** and **Add**. For a manual install, get [pdfcraft.zip](https://github.com/dalphakr/work-system-plugin/releases/latest/download/pdfcraft.zip) and choose **Custom Apps → Add plugin → Package**. Check that the package you select is version 0.4.0.
+1. In **Custom Apps → Add plugin → Browse plugins**, find **PDF Editor**, review the version and permissions, then choose **Install** and **Add**. For a manual install, get [pdfcraft.zip](https://github.com/dalphakr/work-system-plugin/releases/latest/download/pdfcraft.zip) and choose **Custom Apps → Add plugin → Package**. Check that the package you select is version 0.5.0.
 2. Open a project PDF. If the built-in reader is the default, use **Open with → PDF Editor**. The plugin's Global screen lists accessible project PDFs.
 3. Use a Work System version that supports the Craft file export, settings and printing. The editor needs WebAssembly SIMD, WebGL 2 and gzip decompression. The browser works offline after installation. The optional Agent CLI needs the pinned binary in its cache or permission to download it on first use.
+
+## Create a project PDF
+
+Choose **PDF document** in the Project Files creation menu and enter the file name. Work System creates a single .pdf with one blank A4 page. Installing PDF Editor leaves the built-in reader and existing handler choices in place. Use **Open with → PDF Editor** to edit an existing PDF. The in-editor **Create PDF** action still creates a separate draft.
 
 ## Read and edit
 
@@ -21,6 +25,14 @@ The file header contains **Find in PDF**, **Annotate**, and **Fill & Sign**. Whe
 Choose the page and zoom control to enter a page or change magnification. In a small pane these controls sit below the document. In a wide pane use **Pages** to navigate, reorder pages or switch to the outline, embedded annotations, attachments or layers. **Pages → Toggle thumbnails** reopens the list. For scanned pages use **Recognize text…**.
 
 **Annotate** and **Fill & Sign** change the PDF itself. Use the Work System **Comments** button or **⇧⌘M** to talk to teammates. Initials next to a visible PDF page or annotation open the corresponding Work System threads. They are separate from the PDF and its exports. A message preview renders the PDF pages directly without opening the editor.
+
+Layer visibility is a viewing preference for the current document. Changing it alone does not rewrite the PDF's initial layer settings.
+
+## Protect the original
+
+PDF Editor opens a digitally signed PDF, a PDF with protected usage rights or a document that required structural repair in read-only mode. An empty signature field alone does not prevent editing. A password and the permissions it grants still apply. An unreadable document structure can prevent editing even when a page renders.
+
+Normal edits use native PDF objects. An incremental save retains earlier revisions, which may contain replaced text. Replacing text or covering it with an annotation does not remove it from the file. Some operations such as deleting pages from an unsigned document require a full rewrite. Check the result before sharing.
 
 ## Choose where to save
 

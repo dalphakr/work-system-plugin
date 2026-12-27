@@ -89,6 +89,12 @@ export interface CraftAdapter {
   save(page: CraftPage): Promise<void>;
   /** The document encoded as the named format, its saved state unchanged. */
   encode(page: CraftPage, format: string): Promise<string>;
+  /** Return source-preserving bytes or reject. Capture does not commit the write. */
+  transformSave?(
+    page: CraftPage,
+    name: string,
+    encoded: Uint8Array,
+  ): Promise<Uint8Array>;
   /** Block mutating gestures in engines without a reversible edit history. */
   readOnly?(active: boolean): void;
   /** Local settings may change without modifying the photo itself. */
@@ -97,7 +103,7 @@ export interface CraftAdapter {
   saveSeparate?(page: CraftPage): Promise<boolean | undefined>;
   /** A format may require an editable payload within this particular file. Only narrows host rights. */
   canSaveOpened?(name: string): boolean;
-  /** Optional picker in an open project file, using the host's existing read grants. */
+  /** Project reads and host-authorized companion operations for the open file. */
   bindHost?(host: {
     request(method: string, params: object): Promise<unknown>;
   }): void;

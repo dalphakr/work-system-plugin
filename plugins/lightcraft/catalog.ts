@@ -158,6 +158,12 @@ export class CatalogState {
   private failed = false;
   private readonly documentUri: string | undefined;
   private disposed = false;
+  private sharedRoot = false;
+  get hasLocalDevelop() {
+    return this.saved.photos.some(
+      (item) => !item.link && Object.keys(item.adjustments).length > 0,
+    );
+  }
 
   constructor(
     private readonly page: CraftPage,
@@ -244,7 +250,9 @@ export class CatalogState {
     types: readonly string[],
     root: Photo | undefined,
     importFile: Import,
+    sharedRoot = false,
   ) {
+    this.sharedRoot = sharedRoot;
     if (root)
       await this.attach(
         root,
@@ -276,7 +284,10 @@ export class CatalogState {
       this.page.execute(cmd, { ids: [id], ...params });
     const { rating, flag, label } = entry.attributes;
     await this.page.execute("library.select", { ids: [id], active: id });
-    if (Object.keys(entry.adjustments).length)
+    if (
+      (!this.sharedRoot || entry.link) &&
+      Object.keys(entry.adjustments).length
+    )
       await this.page.execute("develop.merge", {
         settings: entry.adjustments,
         label: "Restore adjustments",
@@ -344,7 +355,14 @@ export class CatalogState {
               metadata: Object.keys(delta).length ? delta : undefined,
               link: member.link,
               hash: member.hash,
-              adjustments: changedSettings({}, member.initial, current),
+              // A shared sidecar must not be shadowed by device edits, or
+              // copy potentially private XMP data into preference storage.
+              adjustments:
+                this.sharedRoot && !member.link
+                  ? (this.saved.photos.find(
+                      (old) => !old.link && old.hash === member.hash,
+                    )?.adjustments ?? {})
+                  : changedSettings({}, member.initial, current),
               attributes: attributes.parse(photo),
               albums: photo.albums.flatMap((id) =>
                 names.has(id) ? [names.get(id)] : [],

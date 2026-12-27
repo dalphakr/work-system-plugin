@@ -1,7 +1,7 @@
 {
   "name": "pdfcraft",
-  "version": "0.4.0",
-  "description": "Annotate, sign, search and edit PDFs. Organize pages and recognize text with offline OCR.",
+  "version": "0.5.0",
+  "description": "Create and edit PDFs, fill forms, organize pages and recognize text offline. Signed and repaired originals open read-only.",
   "interface": {
     "displayName": "PDF Editor",
     "composerIcon": "./assets/icon.svg"
@@ -10,7 +10,8 @@
     "work-system": {
       "fileTypes": [
         {
-          "name": "PDF Document",
+          "name": "PDF document",
+          "template": "templates/Blank.pdf",
           "kind": "file",
           "extension": "pdf",
           "icon": "assets/icon.svg"

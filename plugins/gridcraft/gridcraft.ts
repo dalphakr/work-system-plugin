@@ -5,6 +5,9 @@ import type {
   Json,
 } from "@work-system/craft-plugin-kit/types";
 import { z } from "zod";
+import { fromBase64 } from "../craft-kit/bytes.ts";
+import { excelType, requireSafe } from "./excel-package.ts";
+import { workbookSource } from "./excel-save.ts";
 import { previewWorkbook } from "./preview.ts";
 import { printWorkbook } from "./print.ts";
 
@@ -149,6 +152,18 @@ function dialogName(value: z.output<typeof dialog>) {
   return typeof value === "string" ? value : value?.name;
 }
 
+type LinkedWorkbook = {
+  page: CraftPage;
+  name: string;
+  transform?: Awaited<ReturnType<typeof workbookSource>>;
+  protected?: boolean;
+};
+let linked: LinkedWorkbook | undefined;
+let blankWorkbook: string | undefined;
+export function setBlankWorkbook(base64: string) {
+  blankWorkbook = base64;
+}
+
 export const gridcraft: CraftAdapter = {
   id: "gridcraft",
   title: "Sheet",
@@ -173,6 +188,8 @@ export const gridcraft: CraftAdapter = {
   },
 
   async open(page, name, base64) {
+    const currentFile: LinkedWorkbook = { page, name };
+    linked = currentFile;
     documents.delete(page);
     await page.execute("file.open", { name, base64 });
     // The file is the app's only workbook: close the one shown before.
@@ -185,7 +202,59 @@ export const gridcraft: CraftAdapter = {
           window: window.window,
           force: true,
         });
+    requireSafe(linked === currentFile);
     documents.set(page, current.doc);
+    // The reader can sniff a workbook even under a text suffix. Never follow
+    // that import with an in-place save of only its displayed values.
+    if (/\.(csv|tsv)$/i.test(name)) {
+      const head = fromBase64(base64.slice(0, 12));
+      currentFile.protected =
+        (head[0] === 0x50 &&
+          head[1] === 0x4b &&
+          head[2] === 3 &&
+          head[3] === 4) ||
+        (head[0] === 0xd0 &&
+          head[1] === 0xcf &&
+          head[2] === 0x11 &&
+          head[3] === 0xe0);
+    }
+    if (excelType(name)) {
+      // Keep imports viewable even when the package cannot be safely rewritten.
+      try {
+        const format = name.slice(name.lastIndexOf(".") + 1).toLowerCase();
+        currentFile.transform = await workbookSource(
+          name,
+          fromBase64(base64),
+          async () =>
+            fromBase64(
+              encoded.parse(await page.execute("file.saveBytes", { format }))
+                .base64,
+            ),
+          base64 === blankWorkbook,
+        );
+      } catch {
+        currentFile.transform = undefined;
+      }
+    }
+  },
+
+  canSaveOpened(name) {
+    if (linked?.name === name && linked.protected) return false;
+    return !excelType(name) || (linked?.name === name && !!linked.transform);
+  },
+
+  async transformSave(page, name, bytes) {
+    const source = linked;
+    requireSafe(
+      source?.page === page && source.name === name && !source.protected,
+    );
+    await checkDocument(page);
+    if (!excelType(name)) return bytes;
+    requireSafe(source.transform);
+    const result = await source.transform(bytes);
+    requireSafe(linked === source);
+    await checkDocument(page);
+    return result;
   },
 
   // Save in the web build: the workbook goes out as xlsx, after GridCraft asks

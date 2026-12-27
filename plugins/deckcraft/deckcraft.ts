@@ -22,6 +22,7 @@ import {
   savePreferences,
   trackPreferences,
 } from "./preferences.ts";
+import { presentationSource } from "./presentation-save.ts";
 import { printSlides } from "./print.ts";
 import {
   type Host,
@@ -31,8 +32,8 @@ import {
 } from "./project-media.ts";
 
 export const formats: Record<string, CraftFormat> = {
-  deckcraft: { save: { encode: "deckcraft" } },
   pptx: { save: { encode: "pptx" } },
+  deckcraft: { save: { encode: "deckcraft" } },
   potx: { save: { encode: "potx" } },
   ppsx: { save: { encode: "ppsx" } },
   // Legacy native files migrate on write. Outlines and binary decks import as new presentations.
@@ -135,7 +136,15 @@ async function contents(page: CraftPage, item: z.output<typeof slide>) {
 }
 
 let host: Host | undefined;
-type Session = Source & { links: Link[]; transient?: boolean };
+type Session = Source & {
+  links: Link[];
+  transient?: boolean;
+  preserve?: Awaited<ReturnType<typeof presentationSource>>;
+  captureOrder?: number[];
+};
+async function slideOrder(page: CraftPage) {
+  return (await inspect(page)).slides.map((item) => item.id);
+}
 // Each Work System File/Preview frame loads a fresh adapter module.
 let readOnly = false;
 let repairedName: string | undefined;
@@ -353,6 +362,29 @@ export const deckcraft: CraftAdapter = {
       detached: false,
       links: [],
     };
+    if (
+      !previews.has(page) &&
+      session.writableFormat &&
+      extension !== "deckcraft"
+    ) {
+      // Capture the engine's unedited Office projection before resolving
+      // project media, which can temporarily embed cached bytes.
+      try {
+        const normalized = decode(await serialize(page, extension));
+        session.preserve = await presentationSource(
+          bytes,
+          normalized,
+          extension,
+          await slideOrder(page),
+        );
+      } catch {
+        session.writableFormat = false;
+        repairedName = name;
+        workspace()?.notice(
+          "Slides couldn't verify the original PowerPoint package. This file is read-only.",
+        );
+      }
+    }
     sources.set(page, session);
     if (!previews.has(page) && host && workspace()?.resourceUri) {
       await prepareTools(page, session, host);
@@ -391,6 +423,7 @@ export const deckcraft: CraftAdapter = {
   async save(page) {
     await sources.get(page)?.changing;
     const source = own(page, await state(page));
+    source.captureOrder = source.preserve ? await slideOrder(page) : undefined;
     source.saving = true;
     source.captured = undefined;
     try {
@@ -439,6 +472,34 @@ export const deckcraft: CraftAdapter = {
     if (own(page, await state(page)) !== source)
       throw new Error("The presentation changed during save.");
     return data;
+  },
+  async transformSave(page, name, encoded) {
+    const source = own(page, await state(page));
+    if (source.name !== name)
+      throw new Error("The linked presentation changed.");
+    if (fileType(name) === "deckcraft") return encoded;
+    const order = source.captureOrder;
+    source.captureOrder = undefined;
+    const current = await slideOrder(page);
+    if (
+      !source.preserve ||
+      !order ||
+      order.length !== current.length ||
+      current.some((id, i) => id !== order[i])
+    )
+      throw new Error("The slides changed during save.");
+    try {
+      const saved = await source.preserve(encoded, order);
+      if (own(page, await state(page)) !== source)
+        throw new Error("The presentation changed during save.");
+      return saved;
+    } catch (error) {
+      if (sources.get(page) === source)
+        workspace()?.notice(
+          "Slides couldn't preserve this PowerPoint edit. The original is unchanged. Undo the last change or save a separate copy.",
+        );
+      throw error;
+    }
   },
   readOnly(active) {
     if (readOnly === active) return;

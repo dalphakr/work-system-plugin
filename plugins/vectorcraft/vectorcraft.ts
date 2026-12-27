@@ -6,8 +6,9 @@ import type {
 } from "@work-system/craft-plugin-kit/types";
 import { z } from "zod";
 import { fromBase64 } from "../craft-kit/bytes.ts";
+import { harmless, openArtwork } from "./artwork.ts";
 import { trackSettings } from "./editor-settings.ts";
-import { outputName, outputQueue } from "./outputs.ts";
+import { exportedArtwork, outputName, outputQueue } from "./outputs.ts";
 import manifest from "./plugin.json" with { type: "json" };
 import { type ProjectHost, ProjectImages } from "./project-images.ts";
 import { projectTools } from "./project-tools.ts";
@@ -53,6 +54,7 @@ const opened = z.object({
   modifiedLinks: z.array(z.unknown()),
   updatedLinks: z.array(z.unknown()).optional(),
   restored: z.boolean().optional(),
+  illustratorLayers: z.boolean().optional(),
 });
 const result = z.object({
   bytes: id,
@@ -71,9 +73,7 @@ const node = z.object({
   stroke: z.string().optional().catch(undefined),
 });
 const place = z.object({ ids: z.array(id).min(1).max(128) });
-// These are the encoders that carry a native document without a general
-// fidelity warning. A readable file with a matching suffix alone never
-// authorizes a write. In particular, imported Illustrator art is not native.
+// A registered writer is only a candidate. Opening the original must also pass the source checks.
 const writers = new Map([
   ["vectorcraft", "vectorcraft"],
   ["drawcraft", "vectorcraft"],
@@ -97,6 +97,7 @@ const sessions = new WeakMap<
     editable: boolean;
     dirty: boolean;
     exportPending: boolean;
+    artwork?: () => Promise<string>;
   }
 >();
 // A File frame has one active source. The host still owns permissions,
@@ -158,8 +159,8 @@ async function encoded(
     format === "vectorcraft"
       ? { compress }
       : format === "eps"
-        ? { useArtboards: false }
-        : { aiVersion: "pdf", pdfCompatible: true };
+        ? { useArtboards: false, legacyDrawing: true }
+        : { aiVersion: "pdf", pdfCompatible: true, legacyDrawing: true };
   const output = result.parse(
     // Save As retargets VectorCraft's internal path, even on the web. Serialize
     // without that path so subsequent source saves keep their original format.
@@ -194,12 +195,14 @@ async function serialize(page: CraftPage) {
     view.fileDialog != null
   )
     throw Error("Finish the active drawing operation first.");
-  const output = await encoded(
-    page,
-    current.format,
-    current.compress,
-    !!doc.path,
-  );
+  const output = current.artwork
+    ? await current.artwork().then((dataBase64) => ({
+        dataBase64,
+        bytes: fromBase64(dataBase64).byteLength,
+        format: current.format,
+        warnings: [],
+      }))
+    : await encoded(page, current.format, current.compress, !!doc.path);
   const bytes = decoded(output);
   const after = await active(page);
   if (after.current !== current || after.doc.revision !== doc.revision)
@@ -385,29 +388,37 @@ export const vectorcraft: CraftAdapter = {
       (await state(page)).uid !== doc.uid
     )
       throw Error("Couldn't isolate the drawing.");
-    // Only AI and EPS files that restored VectorCraft's embedded document
-    // can be written in place. A PostScript AI would become a PDF, so refuse it.
+    // Legacy containers restore an embedded drawing. For Illustrator
+    // originals, retain both native programs against this exact revision.
     const native = file.format === "vectorcraft";
+    let artwork: (() => Promise<string>) | undefined;
     let editable =
       writers.get(ext) === file.format &&
-      (native ||
-        (file.restored === true &&
-          (file.format !== "ai" || base64.startsWith("JVBERi")))) &&
-      !file.warnings.length &&
+      (file.format !== "ai" || base64.startsWith("JVBERi")) &&
       !file.missingLinks.length &&
       !file.modifiedLinks.length &&
       !file.updatedLinks?.length &&
-      !doc.dirty;
-    // Refuse even a restored container when the current drawing already
-    // needs a lossy conversion (e.g. EPS transparency) or companion files.
+      !doc.dirty &&
+      (native || file.restored
+        ? !file.warnings.length
+        : harmless(file.warnings));
     if (editable && !native && !previews.has(page)) {
       try {
-        await encoded(page, file.format, false);
+        if (file.restored) await encoded(page, file.format, false);
+        else
+          artwork = await openArtwork(
+            page,
+            file.format,
+            base64,
+            file.warnings,
+            file.illustratorLayers,
+          );
       } catch {
         editable = false;
       }
     }
     sessions.set(page, {
+      artwork,
       format: file.format,
       uid: doc.uid,
       name,
@@ -452,8 +463,21 @@ export const vectorcraft: CraftAdapter = {
           ...(format === "pdf"
             ? { useArtboards: true, preserveEditing: false }
             : {}),
-          ...(format === "eps" ? { useArtboards: false } : {}),
-          ...(format === "ai" ? { aiVersion: "pdf", pdfCompatible: true } : {}),
+          ...(format === "eps"
+            ? {
+                useArtboards: false,
+                editableEps: doc.artboards.length === 1,
+                thumbnails: false,
+              }
+            : {}),
+          ...(format === "ai"
+            ? {
+                aiVersion: "pdf",
+                pdfCompatible: true,
+                editingData: true,
+                useArtboards: true,
+              }
+            : {}),
           ...(["png", "jpg", "webp"].includes(format)
             ? { useArtboards: false }
             : {}),
@@ -479,7 +503,9 @@ export const vectorcraft: CraftAdapter = {
         `${name.replace(/\.[^.]+$/, "")}.${extension}`,
         name,
       );
-      await workspace.exportFile(leaf, bytes);
+      const output = format === "ai" ? await exportedArtwork(bytes) : bytes;
+      if (!readable()) throw Error("The source file changed during export.");
+      await workspace.exportFile(leaf, output);
     }
     project = projectTools(
       page,

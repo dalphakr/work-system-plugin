@@ -6,7 +6,7 @@ Edit PowerPoint presentations, arrange slides and speaker notes, present a deck 
 
 **Source** · Adapted from [DeckCraft 0.20.0](https://github.com/storytold/deckcraft/tree/99f845c691382f9d6e38d224cd19b617ac49096d) ([repository](https://github.com/storytold/deckcraft)). This plugin keeps the `deckcraft` package ID for existing workspaces, links and skills. The Work System plugin icon is original artwork.
 
-[ArtCraft](https://github.com/storytold/artcraft) is a suite of creative applications. Its presentation editor, [DeckCraft](https://github.com/storytold/deckcraft), brings slide design, speaker notes, reviews and presentation playback to project files. Work System plugin **0.4.0** adapts the [upstream 0.20.0 web engine](https://github.com/storytold/deckcraft/releases/tag/v0.20.0). The editor runs locally in the plugin sandbox with WebAssembly and WebGPU or WebGL 2.
+[ArtCraft](https://github.com/storytold/artcraft) is a suite of creative applications. Its presentation editor, [DeckCraft](https://github.com/storytold/deckcraft), brings slide design, speaker notes, reviews and presentation playback to project files. Work System plugin **0.5.0** adapts the [upstream 0.20.0 web engine](https://github.com/storytold/deckcraft/releases/tag/v0.20.0). The editor runs locally in the plugin sandbox with WebAssembly and WebGPU or WebGL 2.
 
 ## Install
 
@@ -18,10 +18,13 @@ Export, linked media and preferences use the Work System file workspace.
 
 ## Open, edit and present
 
+Choose **Slides presentation** in Project Files to create a `.pptx` with an empty title and subtitle on a widescreen slide. The project file opens in Slides. Existing workspaces keep their explicit app choices.
+
 | Files | Behavior |
 | --- | --- |
-| `.deckcraft` | Native Slides presentation with in-place editing |
-| `.pptx`, `.potx`, `.ppsx` | PowerPoint presentation, template or show with a matching writer for each |
+| `.pptx` | Default for new presentations. Saves to the original PowerPoint file. |
+| `.potx`, `.ppsx` | Edits the template or show itself. Save a separate PPTX to start a presentation from it. |
+| `.deckcraft` | Existing Slides presentations remain editable in their original format. |
 | `.slidecraft` | Read-only legacy native import |
 | `.ppt`, `.pot`, `.pps` | Read-only PowerPoint 97–2003 import |
 | `.txt`, `.md`, `.rtf` | Read-only slides derived from an outline |
@@ -29,11 +32,13 @@ Export, linked media and preferences use the Work System file workspace.
 Use **New slide**, **Insert** and **Present** in the file header. On narrow screens, look in **⋮** for actions that no longer fit. **Present** starts on the selected slide. **F5** starts the configured show. **Slide show → Record** rehearses slide timings. Camera and narration recording are unavailable in the web engine. **Open in** controls tabs and split views.
 
 - Select a shape to edit its dimensions in points, position, fill, outline, text and stacking order. On smaller screens choose **Format** beside the selected object. When the opening slide has one visible, unlocked object outside its placeholders, Slides selects it automatically.
-- Choose **⋮ → Tools → Slide → Editing tools…** for the original editing groups. Use the group name to switch to drawing, tables, charts, playback or master controls as the selection permits. Right-click a supported command to add it to **Favorites** for this session. **New from template…** creates a separate Slides file.
+- Choose **⋮ → Tools → Slide → Editing tools…** for the original editing groups. Use the group name to switch to drawing, tables, charts, playback or master controls as the selection permits. Right-click a supported command to add it to **Favorites** for this session. **New from template…** creates a separate PowerPoint file.
 - The slide counter opens thumbnails for navigation and reordering. Type in **Add speaker notes** or use the notes icon to expand the editor. Reading view and zoom are at the right end of the footer. An attachment preview shows the actual slide pages without notes or editing controls.
 - Use **Shift+Cmd+M** or **Shift+Ctrl+M** to discuss selected objects in Work System. **Tools → Review → Presentation comments** opens comments embedded in the deck.
 
 Work System owns the source path, automatic saving and conflict resolution. It saves to the linked file with a revision check. Only the original format can be written back. When Slides reports a recovered deck with no original path, the recovered slides stay read-only. Use a separate output to keep them.
+
+On a PowerPoint save, Slides compares the edited deck with its opening state and applies the changes to the original package. This preserves unrelated parts, including extensions the editor cannot display. If Slides cannot match an edit to the original, it stops the save. Undo the edit or save a separate copy before closing. Copies and exports are generated from the editor model and may omit unsupported Office features.
 
 The editor and Preview load Inter Regular and Nanum Gothic Regular offline. This lets you mix Korean and English on the same slide. PDF export embeds subsets of these fonts when used. Other typefaces may be substituted, which can change line breaks.
 
@@ -55,7 +60,7 @@ Work System remembers supported view settings across editor sessions, including 
 
 Use Node and pnpm as described in the [repository build guide](../../CONTRIBUTING.md#test-your-plugin). The [engine build guide](../craft-kit/engine-build.md) explains the pinned source and local patch. From this folder run `pnpm run check`, `pnpm run build` and `pnpm run pack`. The ZIP is written to `build/deckcraft.zip`. The build verifies the SHA-256 digests of the web archive, both document fonts and their license notices. Tests cover file identity, exports, comment locations, access changes, media and preference boundaries. The small synthetic fixtures are excluded from the ZIP.
 
-- The screen saves one linked source at a time. Use **Open in** to compare files. Macro-enabled, encrypted and OpenDocument presentations are unsupported. Legacy and complex Office content can differ from the original.
+- The screen saves one linked source at a time. Use **Open in** to compare files. Macro-enabled, encrypted and OpenDocument presentations are unsupported. Complex layouts, animations and linked objects can look different in Slides. Removing or changing content with unsupported Office data may prevent a source save. The embedded thumbnail and summary information can lag behind the slides.
 - Project media uses the web editor's image, audio and video formats. Codec support varies. Automatic resolution considers up to 100 references, 128 MiB per file and 192 MiB total. It skips pre-embedded data, previews and historical revisions. Refreshing a link requires reopening the file or reconnecting the media.
 - The optional [Agent skill](skills/deckcraft/SKILL.md) uses the matching headless CLI for scripted creation, inspection, rendering and editing. It checks the platform release digest before installation and needs GitHub access on first use.
 

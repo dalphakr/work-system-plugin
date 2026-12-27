@@ -9,6 +9,12 @@ For a folder such as `Campaign.figcraft`, pass `Campaign.figcraft/document.figcr
 
 For a screen-only task, the project editor can place or replace a linked image, reload project fonts, and export a separate file without CLI installation. Its **Export** action uses the current main document or selection. Work System’s **Save a copy** takes the stored source format. Device-local asset links do not transfer with a new archive. Keep the project originals and verify image and font availability when opening the result elsewhere.
 
+## Protect the original
+
+For a new project design, use the Design or Board folder template when available. The existing standalone archive remains a valid input. Keep embedded images and separately authorized links distinct. Verify the original image hashes, the version and branch inventories, extra archive members and document and layer extension fields after editing. Identify a layer by its ID, GUID and type. If an extension cannot be tied to its owner, preserve the original. Never substitute a blank file for a missing member or follow a link found in a document as an access grant.
+
+The screen checks managed saves. The CLI and separate exports do not run the same preservation checks. Never replace the original with a CLI result if the checks above cannot be made or reveal an unintended change.
+
 ## Run the matching engine
 
 Set SKILL_DIR to the folder containing this file. Use Node even when the skill cache has no executable bits.

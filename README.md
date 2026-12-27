@@ -18,6 +18,8 @@ A community collection of installable plugins for [Work System](https://github.c
 
 ## Plugin directory
 
+[Compare editor formats, default handlers and in-place save limits](docs/editor-formats.md)
+
 [Explore all plugins](plugins/README.md) or [browse the source folders](plugins/). Each plugin has its own installation steps, examples, supported actions and known limitations. The in-app directory reflects the latest published release. The default branch may contain changes that are still under review.
 
 | What you want to do | Where to start |

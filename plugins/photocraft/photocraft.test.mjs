@@ -1,10 +1,16 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { crc32 } from "node:zlib";
 import { bundle } from "./bundle.ts";
 import { checkedSave, FrameBudget } from "./editor.ts";
 import { imageSize } from "./image.ts";
 import { context, formats, missing, place } from "./photocraft.ts";
+import {
+  checkedPhotoshop,
+  compositePixels,
+  photoshopVersion,
+} from "./photoshop.ts";
 import manifest from "./plugin.json" with { type: "json" };
 
 // Minimal STORE fixture, including a 64-bit document ID that JSON.parse
@@ -91,7 +97,7 @@ test("rejects another tab, a different export, a damaged manifest or a truncated
 test("only native documents may replace a source and both screens cover the manifest", () => {
   assert.deepEqual(
     Object.keys(formats).filter((ext) => formats[ext].save),
-    ["pcraft"],
+    ["psd", "psb", "pcraft"],
   );
   for (const screen of manifest.extensions["work-system"].screens)
     if (screen.type !== "global")
@@ -153,4 +159,101 @@ test("a covered frame or a suspended renderer cannot exhaust the browser IO budg
   assert.equal(budget.tick(20000, true), false);
   assert.equal(budget.tick(30000, true), false);
   assert.equal(budget.tick(30150, true), true);
+});
+
+test("Photo creates a layered Photoshop document and prefers only PSD and PSB", () => {
+  const entries = manifest.extensions["work-system"].fileTypes;
+  assert.deepEqual(
+    entries.filter((x) => x.preferred).map((x) => x.extension),
+    ["psd", "psb"],
+  );
+  assert.deepEqual(
+    entries.filter((x) => x.template).map((x) => [x.name, x.template]),
+    [["Photo image", "templates/Blank.psd"]],
+  );
+  const blank = readFileSync(new URL("./templates/Blank.psd", import.meta.url));
+  assert.equal(photoshopVersion("Photo.PSD", blank), 1);
+  assert.equal(blank.readInt16BE(42), 2);
+  assert(blank.includes(Buffer.from("Layer 1")));
+  const { width, height, data } = compositePixels("Blank.psd", blank);
+  assert.deepEqual([width, height], [960, 640]);
+  assert.equal(data.length, 960 * 640 * 4);
+  assert(data.every((v) => v === 255));
+  assert.throws(() => photoshopVersion("Photo.psb", blank));
+  assert.throws(() => photoshopVersion("Photo.psd", sample()));
+  assert.throws(() => compositePixels("Photo.psd", blank.subarray(0, -1)));
+});
+
+test("Photoshop save must return the same Rust document and container", () => {
+  const bytes = readFileSync(new URL("./templates/Blank.psd", import.meta.url));
+  const info = bundle(sample("Photo.psd")).info;
+  const result = (id = "42", writable = true) =>
+    JSON.stringify({
+      info,
+      id,
+      writable,
+      digest: "a".repeat(64),
+      embedded: [],
+    });
+  const capture = checkedPhotoshop(
+    "Photo.psd",
+    "42",
+    new Uint8Array(),
+    result(),
+    bytes,
+  );
+  assert.deepEqual(capture.rename("Photo.psd"), bytes);
+  assert.throws(() => capture.rename("Other.psd"));
+  assert.throws(() =>
+    checkedPhotoshop("Photo.psd", "41", new Uint8Array(), result(), bytes),
+  );
+  assert.throws(() =>
+    checkedPhotoshop(
+      "Photo.psd",
+      "42",
+      new Uint8Array(),
+      result("42", false),
+      bytes,
+    ),
+  );
+  assert.throws(() =>
+    checkedPhotoshop("Photo.psb", "42", new Uint8Array(), result(), bytes),
+  );
+  assert.throws(() =>
+    checkedPhotoshop("Photo.psd", "42", new Uint8Array(), result(), sample()),
+  );
+  assert.throws(
+    () =>
+      checkedPhotoshop(
+        "Photo.psd",
+        "42",
+        new Uint8Array(),
+        '{"error":"loss"}',
+        bytes,
+      ),
+    /loss/,
+  );
+});
+
+test("PSB preview reads wide row lengths and rejects damaged or oversized rows", () => {
+  const bytes = Buffer.alloc(26 + 8 + 8 + 2 + 12 + 6);
+  bytes.write("8BPS");
+  bytes.writeUInt16BE(2, 4);
+  bytes.writeUInt16BE(3, 12);
+  bytes.writeUInt32BE(1, 14);
+  bytes.writeUInt32BE(2, 18);
+  bytes.writeUInt16BE(8, 22);
+  bytes.writeUInt16BE(3, 24);
+  bytes.writeUInt16BE(1, 42);
+  for (let i = 0; i < 3; i++) bytes.writeUInt32BE(2, 44 + i * 4);
+  bytes.set([255, 10, 255, 20, 255, 30], 56);
+  assert.deepEqual(
+    [...compositePixels("Photo.psb", bytes).data],
+    [10, 20, 30, 255, 10, 20, 30, 255],
+  );
+  bytes[56] = 254;
+  assert.throws(() => compositePixels("Photo.psb", bytes));
+  bytes.writeUInt32BE(300000, 14);
+  bytes.writeUInt32BE(300000, 18);
+  assert.throws(() => compositePixels("Photo.psb", bytes));
 });

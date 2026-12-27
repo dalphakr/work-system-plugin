@@ -41,7 +41,7 @@ function embeddedImages(layers: unknown[]) {
   return images;
 }
 
-const documentInfo = z.object({
+export const documentInfo = z.object({
   name: z.string(),
   size: z.object({
     width: z.number().int().positive(),

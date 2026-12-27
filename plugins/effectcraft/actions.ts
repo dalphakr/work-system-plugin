@@ -11,6 +11,7 @@ import { createOutput, Outputs, outputTypes } from "./outputs.ts";
 
 type Host = Parameters<NonNullable<CraftAdapter["bindHost"]>>[0];
 type Source = {
+  name?: string;
   path: string;
   uri?: string;
   media?: ProjectMedia;
@@ -472,7 +473,14 @@ export function installActions(
           disabled: id !== "copy" && !hasComp,
         },
         queued,
-        () => createOutput(page, outputs, source.path.slice(1), id, source.uri),
+        () =>
+          createOutput(
+            page,
+            outputs,
+            source.name ?? source.path.slice(1),
+            id,
+            source.uri,
+          ),
       );
     }
     clear = setFileActions("effectcraft", actions);

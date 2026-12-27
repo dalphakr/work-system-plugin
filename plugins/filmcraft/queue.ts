@@ -10,6 +10,7 @@ import {
   type MediaLinks,
   notice,
   projectItems,
+  projectMember,
   references,
 } from "./links.ts";
 import { importingMedia } from "./media.ts";
@@ -148,6 +149,10 @@ export async function prepareJob(
   const host = window.workSystemCraft;
   if (!host?.resourceUri || host.resourceUri !== source.links.uri || !valid())
     throw new Error(changed);
+  if (/\.(prproj|fcpxml|otio)$/i.test(source.name))
+    throw Error(
+      "Background jobs require a Video project with linked originals.",
+    );
   progress("Saving the project…");
   if (!(await host.flush()))
     throw new Error(
@@ -168,7 +173,7 @@ export async function prepareJob(
       throw new Error(changed);
   };
   await check();
-  const file = await host.projectFile(host.resourceUri);
+  const file = await host.projectFile(projectMember(host.resourceUri));
   if ((await digest(file)) !== source.snapshot) throw new Error(changed);
   const saved = references(JSON.parse(await file.text()));
   if (

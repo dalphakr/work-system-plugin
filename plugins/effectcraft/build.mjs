@@ -79,7 +79,15 @@ const { zip } = await buildCraftPlugin({
       ),
     );
   },
-  copy: ["plugin.json", "assets", "skills", "licenses", "README.md", "docs"],
+  copy: [
+    "plugin.json",
+    "template",
+    "assets",
+    "skills",
+    "licenses",
+    "README.md",
+    "docs",
+  ],
   licenses: {
     "LICENSE-MIT": "effectcraft-LICENSE-MIT.txt",
     "LICENSE-APACHE": "effectcraft-LICENSE-APACHE.txt",

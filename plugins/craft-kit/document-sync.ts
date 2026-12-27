@@ -65,6 +65,7 @@ export type DocumentView = {
 export class Busy extends Error {}
 
 type Saved = DocumentSnapshot & { content: number };
+type Capture = { saved?: { content: number; revision: number } };
 
 export class DocumentSync {
   private saved?: Saved;
@@ -72,7 +73,7 @@ export class DocumentSync {
   private content = 0;
   /** The version the app counts as saved. */
   private clean = 0;
-  private cleanRevision = 0;
+  private capturing?: Capture;
   private versions = 0;
   private appDirtyNow = false;
   private showing = false;
@@ -131,6 +132,9 @@ export class DocumentSync {
     if (this.disposed || this.showing || dirty === this.appDirtyNow) return;
     this.appDirtyNow = dirty;
     if (dirty) this.appEdited();
+    // Some engines clear dirty before delivering their save event. A failed
+    // capture must remain retryable even if the engine now considers it clean.
+    else if (this.capturing && !this.capturing.saved) return;
     else if (this.content !== this.clean) {
       this.content = this.clean;
       this.publish();
@@ -150,10 +154,16 @@ export class DocumentSync {
   }
 
   /** The app saved: it now counts what it shows as saved. Call it from the app's save message. */
-  appSaved() {
+  appSaved(linked = true) {
     if (this.disposed || this.showing) return;
     this.clean = this.content;
-    this.cleanRevision = this.revision;
+    this.appDirtyNow = false;
+    // A later engine save during async mapping belongs to a different edit.
+    if (linked && this.capturing)
+      this.capturing.saved ??= {
+        content: this.content,
+        revision: this.revision,
+      };
   }
 
   /** The member is still working: autosave waits a second after the last input. */
@@ -444,7 +454,6 @@ export class DocumentSync {
       };
       this.restoredDraft = draft ?? undefined;
       this.revision = Math.max(file.revision ?? 0, draft?.revision ?? 0);
-      this.cleanRevision = this.revision;
       this.problem = draft && draft.ifMatch !== file.etag ? "conflict" : null;
       this.openError = undefined;
       this.loadError = undefined;
@@ -482,7 +491,6 @@ export class DocumentSync {
         };
         this.restoredDraft = draft;
         this.revision = draft.revision;
-        this.cleanRevision = this.revision;
         this.problem = "deleted";
         this.publish();
         return true;
@@ -510,22 +518,27 @@ export class DocumentSync {
     const saved = this.saved;
     if (!saved || !this.editable) return false;
     const epoch = this.epoch;
+    const capture: Capture = {};
+    this.capturing = capture;
     let blob: string;
     try {
       blob = await this.view.capture(force);
+      if (!capture.saved) throw new Error("Missing engine save event.");
     } catch (error) {
       if (epoch !== this.epoch || this.disposed) return false;
       if (error instanceof Busy) this.schedule();
       else {
+        // A late dirty=false after a failed request is not an undo.
+        if (!capture.saved) this.appDirtyNow = false;
         this.problem = this.keepOriginal ? "source-changed" : "save-failed";
         this.publish();
       }
       return false;
+    } finally {
+      this.capturing = undefined;
     }
-    if (epoch !== this.epoch || this.disposed) return false;
-    // What the app saved, and the edit it was at then.
-    const content = this.clean;
-    const revision = this.cleanRevision;
+    if (epoch !== this.epoch || this.disposed || !this.editable) return false;
+    const { content, revision } = capture.saved;
     this.savingContent = content;
     try {
       if (this.keepOriginal) {

@@ -5,6 +5,7 @@ import type {
   Json,
 } from "@work-system/craft-plugin-kit/types";
 import { z } from "zod";
+import { designArchive } from "./archive.ts";
 import { ext, fonts, type Host, ProjectAssets, specimen } from "./assets.ts";
 import { attachTools } from "./controls.ts";
 import { decode, handoffOutput, printDesign } from "./output.ts";
@@ -99,6 +100,7 @@ const managed = z.object({
 type Session = {
   preview: boolean;
   source?: { id: number; name: string; original?: string };
+  preserve?: Awaited<ReturnType<typeof designArchive>>;
   saving?: number;
   assets?: ProjectAssets;
   tools?: ReturnType<typeof attachTools>;
@@ -201,6 +203,7 @@ async function open(page: CraftPage, name: string, data: string) {
   current.tools?.dispose();
   current.tools = undefined;
   current.assets = undefined;
+  current.preserve = undefined;
   current.source = undefined;
   if (!current.preview) editableName = undefined;
   const epoch = ++current.epoch;
@@ -218,11 +221,22 @@ async function open(page: CraftPage, name: string, data: string) {
       ? io
       : undefined;
   let intact = false;
+  let preserve: Session["preserve"];
   if (name.toLowerCase().endsWith(".figcraft")) {
     if (!archive(decode(data.slice(0, 8))))
       throw new Error("Expected a native Design archive.");
     intact = await preflight(page, name, data, async () => {
-      if (!project || !host) return;
+      if (current.preview) return;
+      try {
+        preserve = await designArchive(decode(data));
+      } catch {
+        if (live())
+          project?.notice(
+            "Design opened this archive read-only because it could not verify all of its contents.",
+          );
+        return;
+      }
+      if (!live() || !project || !host) return;
       const assets = new ProjectAssets(page, project, live);
       try {
         await assets.restore();
@@ -246,7 +260,10 @@ async function open(page: CraftPage, name: string, data: string) {
   }
   if (!live()) throw new Error("The linked file changed.");
   await bind(page, name, data, decode(data));
-  if (intact && !current.preview) editableName = name;
+  if (intact && preserve && live()) {
+    current.preserve = preserve;
+    editableName = name;
+  }
 }
 async function bind(
   page: CraftPage,
@@ -531,6 +548,21 @@ export const figcraft: CraftAdapter = {
     } finally {
       current.saving = undefined;
     }
+  },
+  async transformSave(page, name, encoded) {
+    const current = session(page);
+    const { source, preserve } = current;
+    const live = () =>
+      !current.preview &&
+      !readOnly &&
+      name === editableName &&
+      current.source === source &&
+      current.preserve === preserve;
+    if (!source || source.name !== name || !preserve || !live())
+      throw new Error("The linked design changed or is read-only.");
+    const result = await preserve(encoded);
+    if (!live()) throw new Error("The linked design changed while saving.");
+    return result;
   },
   async encode() {
     throw new Error("Design only writes native archives.");

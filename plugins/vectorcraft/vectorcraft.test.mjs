@@ -112,7 +112,7 @@ function fixture() {
 test("File and Preview match the registered formats and icons", async () => {
   const ext = manifest.extensions["work-system"];
   assert.equal(manifest.name, app.id);
-  assert.equal(manifest.version, "0.4.0");
+  assert.equal(manifest.version, "0.5.0");
   for (const entry of ext.screens.filter((e) => e.type !== "global"))
     assert.deepEqual(entry.extensions, Object.keys(formats));
   assert.equal(
@@ -193,7 +193,7 @@ test("select and center an anchor, flag deleted ids, bound the model context", a
   assert.deepEqual(await app.fileShortcuts(page), ["Cmd+N", "Cmd+S"]);
 });
 
-test("AI and EPS require a restored payload, clean input and a single safe output", async () => {
+test("older embedded AI and EPS require clean input and a single safe output", async () => {
   for (const [extension, format, header] of [
     ["ai", "ai", "JVBERi0="],
     ["eps", "eps", "JSFQ"],

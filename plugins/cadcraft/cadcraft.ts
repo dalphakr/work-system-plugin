@@ -6,8 +6,10 @@ import type {
   Json,
 } from "@work-system/craft-plugin-kit/types";
 import { z } from "zod";
+import { fromBase64 as decode } from "../craft-kit/bytes.ts";
 import { type FileAction, setFileActions } from "../craft-kit/menu.ts";
 import { drawingTools, invokeTool } from "./commands.ts";
+import { openDxf, saveDxf } from "./dxf-save.ts";
 import {
   base64Text,
   fontSample,
@@ -86,6 +88,14 @@ const commands = z.array(
   }),
 );
 const bytes = z.object({ data: z.string() });
+const writeReport = z.object({
+  notSaved: z.record(z.string(), z.number()).optional(),
+});
+function verifyWriteReport(value: unknown) {
+  const lost = writeReport.parse(value).notSaved;
+  if (lost && Object.keys(lost).length)
+    throw Error("CAD cannot preserve every object in this DXF version.");
+}
 const entity = z.object({
   handle: z.string(),
   type: z.string(),
@@ -105,13 +115,13 @@ const place = z.object({
   handles: z.array(handle).min(1),
 });
 
-/**
- * The file types CADCraft's web build reads. It saves DXF only: DWG can't be
- * opened or saved in the web build, so DWG and DWT files are left to the skill.
- */
+/** The web DWG decoder produces a view only. It has no linked writer. */
 export const formats: Record<string, CraftFormat> = {
   dxf: { save: "app" },
+  dwg: {},
 };
+
+const isDwg = (name: string) => /\.dwg$/i.test(name);
 
 const binaryDxf = "AutoCAD Binary DXF\r\n\x1a\0";
 
@@ -187,6 +197,8 @@ type Open = {
   /** The file's $ACADVER, which every save keeps. */
   version: string | null;
   binary: boolean;
+  /** Never advance on capture. Only opening another revision replaces this pair. */
+  baseline?: ReturnType<typeof openDxf>;
   /** Why saving over the file is refused. */
   refusal: string | null;
   /** The drawing's unsaved changes as last told to the kit. */
@@ -327,6 +339,10 @@ function listen(page: CraftPage) {
       event.stopImmediatePropagation();
       if (!file || !message.success || previews.get(page)) return;
       const { name, bytes } = message.data;
+      if (isDwg(name)) {
+        notice("CAD cannot write a DWG file.");
+        return;
+      }
       // A Save As copy leaves CADCraft's drawing saved, not the file.
       if (file.dirty) file.copied = true;
       void follow(page, file, name);
@@ -570,7 +586,7 @@ function drawingActions(page: CraftPage, file: Open) {
           return;
         }
         const bytes = await renderDrawing(page, file.name, format);
-        const base = file.name.replace(/\.dxf$/i, "");
+        const base = file.name.replace(/\.(dxf|dwg)$/i, "");
         if (current()) await io.exportFile?.(`${base}.${format}`, bytes);
       } catch (error) {
         if (current())
@@ -692,12 +708,18 @@ export const cadcraft: CraftAdapter = {
   },
 
   async open(page, name, base64) {
+    const start = head(base64);
+    const dwg = isDwg(name);
+    if (!isFont(name) && dwg !== /^AC10\d{2}/.test(start))
+      throw new Error("The drawing contents do not match the file extension.");
     if (!previews.get(page)) {
       releaseActions?.();
       releaseActions = undefined;
       listen(page);
       activePage = page;
     }
+    files.delete(page);
+    if (!previews.get(page)) refusals.clear();
     if (isFont(name)) return showFont(page, name, base64);
     const before = (await inspectScreen(page)).session.documents;
     const result = opened.parse(
@@ -711,18 +733,47 @@ export const cadcraft: CraftAdapter = {
     // Both commands adjust the view only, without editing the DXF.
     await page.execute("layout.set", { name: "Model" });
     await page.execute("zoom.extents", {});
-    const start = head(base64);
     const read = await inspectDrawing(page);
-    const refusal = saveRefusal({
-      version: dxfVersion(start),
-      skipped: read.skipped.count,
-      notes: [...new Set([...read.readNotes, ...(result.warnings ?? [])])],
-    });
+    let refusal = dwg
+      ? "DWG is read-only. Custom objects and 3D features may be missing from this view."
+      : saveRefusal({
+          version: dxfVersion(start),
+          skipped: read.skipped.count,
+          notes: [...new Set([...read.readNotes, ...(result.warnings ?? [])])],
+        });
+    const version = dwg ? null : dxfVersion(start);
+    const binary = isBinaryDxf(start);
+    let baseline: Open["baseline"];
+    if (!refusal && version && !previews.get(page)) {
+      try {
+        // Measure writer normalization separately from any subsequent edit.
+        // document.bytes leaves the undo stack and the file's identity alone.
+        const snapshot = await page.execute("document.bytes", {
+          format: "dxf",
+          version,
+          binary,
+        });
+        verifyWriteReport(snapshot);
+        baseline = openDxf(decode(base64), decode(bytes.parse(snapshot).data));
+        if (
+          baseline.source.version !== version ||
+          baseline.source.binary !== binary
+        )
+          throw Error("The DXF header does not match the opened document.");
+      } catch (error) {
+        baseline = undefined;
+        refusal =
+          error instanceof Error && error.name === "Error"
+            ? error.message
+            : "CAD cannot verify the original DXF records.";
+      }
+    }
     files.set(page, {
       name,
       key: name,
-      version: dxfVersion(start),
-      binary: isBinaryDxf(start),
+      version,
+      binary,
+      baseline,
       refusal,
       dirty: false,
       inBlockEditor: false,
@@ -744,7 +795,33 @@ export const cadcraft: CraftAdapter = {
 
   // A DXF CADCraft can't give back as it was opens read-only.
   canSaveOpened(name) {
-    return !isFont(name) && !refusals.get(name);
+    return /\.dxf$/i.test(name) && refusals.get(name) === null;
+  },
+
+  async transformSave(page, name, encoded) {
+    const file = files.get(page);
+    if (
+      !file?.baseline ||
+      file.name !== name ||
+      file.refusal ||
+      previews.get(page)
+    )
+      throw Error("The original drawing is no longer available for saving.");
+    try {
+      const result = saveDxf(file.baseline, encoded);
+      tellRefusal(null);
+      return result;
+    } catch (error) {
+      const reason =
+        error instanceof Error && error.name === "Error"
+          ? error.message
+          : "CAD could not verify the updated DXF.";
+      tellRefusal(
+        reason +
+          " The original is unchanged. Undo the last edit or export a separate drawing.",
+      );
+      throw error;
+    }
   },
 
   // Save As under the file's own name, at the version and encoding the file
@@ -755,7 +832,7 @@ export const cadcraft: CraftAdapter = {
     if (previews.get(page) || file?.font)
       throw new Error("This file is read-only.");
     if (!file) throw new Error("No drawing is open.");
-    if (file.refusal || !file.version)
+    if (file.refusal || !file.version || !file.baseline)
       throw new Error(file.refusal ?? "This DXF has no version.");
     const list = (await inspectScreen(page)).session.documents;
     const target = drawingOf(list, file.key);
@@ -765,11 +842,12 @@ export const cadcraft: CraftAdapter = {
       await page.execute("document.switch", { index: target.index });
     try {
       sourceSave = file;
-      await page.execute("saveas", {
+      const report = await page.execute("saveas", {
         path: file.name,
         version: file.version,
         binary: file.binary,
       });
+      verifyWriteReport(report);
       file.key = file.name;
       file.inBlockEditor = target.blockEditor != null;
       file.copied = false;
@@ -791,8 +869,9 @@ export const cadcraft: CraftAdapter = {
     const file = files.get(page);
     if (!file || file.name !== name) throw Error("Drawing unavailable.");
     const info = await inspectDrawing(page);
-    const warning =
-      info.skipped.count || info.readNotes.length
+    const warning = isDwg(name)
+      ? "DWG view. Custom objects and 3D features may be missing."
+      : info.skipped.count || info.readNotes.length
         ? "Some drawing records could not be shown."
         : null;
     return previewDrawing(

@@ -19,7 +19,7 @@ const { zip } = await buildCraftPlugin({
     url: `https://github.com/storytold/deckcraft/releases/download/v${version}/deckcraft-web-${version}.zip`,
     sha256: "43df09982a8472b7abf3519b9018c049f3b5024e77f7983ed7fd9644860e0551",
   },
-  copy: ["plugin.json", "assets", "skills", "licenses"],
+  copy: ["plugin.json", "assets", "skills", "licenses", "templates"],
   licenses: {
     "LICENSE-MIT": "deckcraft-LICENSE-MIT.txt",
     "LICENSE-APACHE": "deckcraft-LICENSE-APACHE.txt",

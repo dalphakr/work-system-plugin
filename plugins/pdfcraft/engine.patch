@@ -31,6 +31,89 @@ index a1fe76c..c978ce7 100644
          pub fn dirty_fn(&self) -> pdfcraft_ui_egui::HostDirtyFn {
              let host = self.host.clone();
              // A host starts out clean: the first report is a change only when it is dirty.
+diff --git a/crates/engine/src/document.rs b/crates/engine/src/document.rs
+index cc2df66..1c6ec6b 100644
+--- a/crates/engine/src/document.rs
++++ b/crates/engine/src/document.rs
+@@ -552,7 +552,7 @@ impl Document {
+     }
+ 
+     pub fn editable(&self) -> bool {
+-        self.editor.is_some()
++        self.editor.is_some() && self.read_only_reason.is_none()
+     }
+ 
+     /// What the opening password allows; `None` when the document is not encrypted.
+diff --git a/crates/engine/src/session/editing.rs b/crates/engine/src/session/editing.rs
+index 01d7754..ad5b41d 100644
+--- a/crates/engine/src/session/editing.rs
++++ b/crates/engine/src/session/editing.rs
+@@ -162,9 +162,11 @@ impl Session {
+         cx.pages = doc.info.pages.len();
+         cx.highlight = highlight;
+         cx.today = today;
+-        let reason = doc.read_only_reason.clone().unwrap_or_default();
++        if let Some(reason) = &doc.read_only_reason {
++            return Err(EditError::ReadOnly(reason.clone()));
++        }
+         let signed = doc.is_signed();
+-        let editor = doc.editor.as_mut().ok_or(EditError::ReadOnly(reason))?;
++        let editor = doc.editor.as_mut().ok_or_else(|| EditError::ReadOnly(String::new()))?;
+         if let Some(p) = editor.cos.permissions() {
+             check_permission(&edit, &p)?;
+         }
+diff --git a/crates/engine/src/session/view.rs b/crates/engine/src/session/view.rs
+index a519fb7..57f59c8 100644
+--- a/crates/engine/src/session/view.rs
++++ b/crates/engine/src/session/view.rs
+@@ -129,6 +129,47 @@ impl Session {
+         self.open(name, None, bytes, password.as_deref()).map_err(|e| e.to_string())
+     }
+ 
++    /// Apply only to the PDF bound to a project file. Keep its parsed objects for
++    /// navigation, access checks and printing, but never let a host permission
++    /// refresh turn a protected source into an editable one.
++    pub fn bind_project_pdf(&mut self, id: DocId) -> Result<Option<&'static str>, EditError> {
++        let doc = self.doc_mut(id)?;
++        let Some(editor) = &doc.editor else { return Ok(Some("unreadable")) };
++        let protection = Self::project_protection(&editor.cos, doc.is_signed());
++        let Some(reason) = protection else { return Ok(None) };
++        let message = match reason {
++            "signed" => "The PDF has a digital signature or protected usage rights.",
++            _ => "The PDF needed structural repairs when it opened.",
++        };
++        doc.read_only_reason = Some(message.into());
++        Ok(Some(reason))
++    }
++
++    /// A conflict may target another revision. Inspect only its object structure,
++    /// never run document actions or install a second tab. Encrypted replacements
++    /// need a real reopen with their own permissions.
++    pub fn can_replace_project_pdf(bytes: Vec<u8>) -> bool {
++        pdfcraft_cos::Document::open(Arc::new(bytes)).is_ok_and(|cos| cos.permissions().is_none() && Self::project_protection(&cos, false).is_none())
++    }
++
++    fn project_protection(cos: &pdfcraft_cos::Document, signed: bool) -> Option<&'static str> {
++        let permissions = cos.root().and_then(|r| {
++            let catalog = cos.get(r);
++            catalog.as_dict()?.get(b"Perms").map(|p| cos.resolve(p))
++        });
++        let protected =
++            permissions.as_ref().is_some_and(|p| p.as_dict().is_none_or(|d| d.contains(b"DocMDP") || d.contains(b"UR") || d.contains(b"UR3")));
++        // An empty signature widget is still an ordinary fillable document.
++        // The parser also recognizes signatures outside the named field tree.
++        if signed || protected || pdfcraft_sign::has_signatures(cos) {
++            Some("signed")
++        } else if cos.reconstructed() || cos.structure_repaired() {
++            Some("repaired")
++        } else {
++            None
++        }
++    }
++
+     pub(crate) fn doc_mut(&mut self, id: DocId) -> Result<&mut Document, EditError> {
+         self.docs.iter_mut().find(|d| d.id == id).ok_or(EditError::NoDocument)
+     }
 diff --git a/crates/ui-egui/src/app.rs b/crates/ui-egui/src/app.rs
 index d5ff9df..6379ae6 100644
 --- a/crates/ui-egui/src/app.rs
@@ -280,10 +363,10 @@ index c452ebd..416d321 100644
 +}
 diff --git a/crates/ui-egui/src/chrome/workspace.rs b/crates/ui-egui/src/chrome/workspace.rs
 new file mode 100644
-index 0000000..f79cea0
+index 0000000..2b3b197
 --- /dev/null
 +++ b/crates/ui-egui/src/chrome/workspace.rs
-@@ -0,0 +1,438 @@
+@@ -0,0 +1,451 @@
 +//! Work System owns placement, the file menu and the linked resource. Keep the PDF
 +//! page, thumbnails, tools and dialogs in the same native command environment.
 +use craft::ui::contract::BodyCx;
@@ -393,7 +476,7 @@ index 0000000..f79cea0
 +        if params["doc"] != json!(linked.0) {
 +            return Err("The linked PDF changed".into());
 +        }
-+        app.workspace.writable = params["writable"].as_bool().unwrap_or(false);
++        app.workspace.writable = params["writable"].as_bool().unwrap_or(false) && app.session.get(linked).is_some_and(|d| d.editable());
 +        ctx.request_repaint();
 +        return Ok(json!({ "received": true }));
 +    }
@@ -417,9 +500,20 @@ index 0000000..f79cea0
 +        return Err("The active PDF changed".into());
 +    }
 +    let id = params["id"].as_str().ok_or("Missing PDF action")?;
++    if id == "check-target" {
++        use base64::Engine as _;
++        if app.workspace.linked != Some(doc) || !app.workspace.writable {
++            return Err("The linked PDF changed".into());
++        }
++        let data = params["blob"].as_str().ok_or("Missing current PDF")?;
++        let bytes = base64::engine::general_purpose::STANDARD.decode(data).map_err(|_| "Invalid PDF data")?;
++        return Ok(json!({ "doc": doc.0, "replace": pdfcraft_engine::Session::can_replace_project_pdf(bytes) }));
++    }
 +    if id == "bind" {
 +        let sequence = app.workspace.sequence;
-+        app.workspace = Workspace { linked: Some(doc), writable: params["writable"].as_bool().unwrap_or(false), sequence, ..Default::default() };
++        let protection = app.session.bind_project_pdf(doc).map_err(|e| e.to_string())?;
++        let writable = protection.is_none() && params["writable"].as_bool().unwrap_or(false);
++        app.workspace = Workspace { linked: Some(doc), writable, sequence, ..Default::default() };
 +        app.set_left_open(false);
 +        app.set_right(None);
 +        // The first frame should fit the paper to the pane, not to the full screen.
@@ -429,6 +523,8 @@ index 0000000..f79cea0
 +            v.view.fit = crate::canvas::Fit::None;
 +            app.workspace.zoom = Some(v.view.zoom);
 +        }
++        ctx.request_repaint();
++        return Ok(json!({ "ran": id, "doc": doc.0, "protection": protection }));
 +    } else if app.modal_open() || app.palette_open || app.workspace.linked.is_none() {
 +        return Err("Finish the current PDF operation first".into());
 +    } else {
@@ -781,6 +877,24 @@ index 3338b81..f75b949 100644
          "ui.commands" => Ok(app.commands()),
          "ui.panel" | "ui.dock.reset" => app.panel(method == "ui.dock.reset", p),
          "ui.command" if str_param("id")? == "ui.panel" => app.panel(false, p.get("params").unwrap_or(p)),
+diff --git a/crates/ui-egui/src/editing/save.rs b/crates/ui-egui/src/editing/save.rs
+index ccf5d40..af849a0 100644
+--- a/crates/ui-egui/src/editing/save.rs
++++ b/crates/ui-egui/src/editing/save.rs
+@@ -265,6 +265,13 @@ impl PdfCraftApp {
+     #[cfg(any(target_arch = "wasm32", test))]
+     pub(super) fn save_to_host(&mut self, ctx: &egui::Context, id: DocId, name: &str, target: SaveTarget) -> Option<bool> {
+         self.host_save.as_ref()?;
++        #[cfg(target_arch = "wasm32")]
++        if self.workspace.linked == Some(id)
++            && target == SaveTarget::InPlace
++            && (!self.workspace.writable || !self.session.get(id).is_some_and(|d| d.editable() && !d.is_signed()))
++        {
++            return Some(false);
++        }
+         let Some((_, bytes)) = self.document_bytes(ctx, id, target, None) else { return Some(false) };
+         let result = self.host_save.as_ref()?(name, &bytes, target != SaveTarget::InPlace);
+         match result {
 diff --git a/crates/ui-egui/src/hotbar.rs b/crates/ui-egui/src/hotbar.rs
 index f55f9d9..f9f193c 100644
 --- a/crates/ui-egui/src/hotbar.rs

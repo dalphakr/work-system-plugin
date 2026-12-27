@@ -1,7 +1,7 @@
 {
   "name": "vectorcraft",
-  "version": "0.4.0",
-  "description": "Edit vector artwork and artboards. Open illustrations and export SVG, PNG and PDF.",
+  "version": "0.5.0",
+  "description": "Create PDF-compatible Illustrator artwork. Edit supported AI and EPS files, draw paths and manage artboards.",
   "interface": {
     "displayName": "Vector",
     "composerIcon": "./assets/icon.svg"
@@ -40,10 +40,12 @@
           "icon": "assets/icon.svg"
         },
         {
-          "name": "PDF-compatible .ai",
+          "name": "Vector artwork",
           "kind": "file",
           "extension": "ai",
-          "icon": "assets/icon.svg"
+          "icon": "assets/icon.svg",
+          "preferred": true,
+          "template": "templates/Blank.ai"
         },
         {
           "name": "PDF-compatible .ait template",
@@ -325,7 +327,8 @@
           "name": "EPS",
           "kind": "file",
           "extension": "eps",
-          "icon": "assets/icon.svg"
+          "icon": "assets/icon.svg",
+          "preferred": true
         },
         {
           "name": "EPS",

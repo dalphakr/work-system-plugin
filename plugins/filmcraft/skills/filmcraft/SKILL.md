@@ -1,18 +1,24 @@
 ---
 name: filmcraft
-description: Inspect, edit, create and render Video projects (.fcproj) with the FilmCraft 0.21.1 engine. Use for timeline cuts, clips, markers, titles, effects, audio, captions, project media and offline checks.
+description: Inspect, edit and render Video projects (.video folders and legacy .fcproj files) with the FilmCraft 0.21.1 engine. Use for timeline cuts, clips, markers, titles, effects, audio, captions, project media and offline checks.
 ---
 
 # Video
 
 Run the script with Node from the authorized working folder. Set `cli` to the absolute path of `scripts/filmcraft-cli.mjs` beside this file. The first run downloads the official release for macOS (universal), Linux (x86_64, aarch64, riscv64), FreeBSD (x86_64, aarch64) or Windows (x64, arm64), verifies its SHA-256, and caches the CLI. Extraction uses unzip on macOS and tar on Linux, FreeBSD and Windows. A cached binary is checked before reuse. The screen works offline independently.
 
+## Choose the source
+
+Use **New file → Video project** for new work. The selected .video folder is the document. Pass its exact `timeline.fcproj` member to the CLI. Keep existing .fcproj single files at their original paths. Verify the linked project and selected branch before writing. Resolve media paths relative to that member and recheck access.
+
+Existing .prproj, .fcpxml and .otio files use the File screen's conditional source writer. Use the existing screen for simple shared cuts and supported labels. Treat its context as an offline timeline. Never send those paths to the FilmCraft CLI as projects or use interchange export, renamed .fcproj bytes or a new copy to update an original. If the edit is outside the screen's verified range, report the limitation.
+
 ## Inspect the current cut
 
 ```sh
 node "$cli" --version
-node "$cli" --project "Cut.fcproj" inspect project
-node "$cli" --project "Cut.fcproj" inspect sequence
+node "$cli" --project "Cut.video/timeline.fcproj" inspect project
+node "$cli" --project "Cut.video/timeline.fcproj" inspect sequence
 node "$cli" commands markers
 node "$cli" describe timeline.move
 ```
@@ -24,18 +30,14 @@ Use the linked workspace path. Screen context gives a bounded project summary, a
 Use one invocation per transaction. Work through the editor engine so sequence rates, links and references stay consistent. Inspect the target sequence, use explicit targets, and run a proposed edit without `--save` to check the response first. This example marks a point in the active sequence.
 
 ```sh
-node "$cli" --project "Cut.fcproj" run - --save <<'STEPS'
+node "$cli" --project "Cut.video/timeline.fcproj" run - --save <<'STEPS'
 {"id":"playhead.set","params":{"seconds":2}}
 {"id":"markers.add","params":{"target":"program","name":"Check transition"}}
 STEPS
-node "$cli" --project "Cut.fcproj" inspect sequence
+node "$cli" --project "Cut.video/timeline.fcproj" inspect sequence
 ```
 
-For a different sequence put `sequence.open` with its inspected `item` first in the batch. A batch stops on an error by default. Check the exit status and re-read the file before retrying. Confirm the requested marker, clip bounds, linked sound and adjacent cuts as applicable. Work System sees an external change to the same file and offers resolution for unsaved screen edits. Avoid concurrent edits and leave conflicting work for review. Use `--save-as` only for a new project or a requested copy. To create an empty sequence in a new file, first confirm the path is unused.
-
-```sh
-node "$cli" exec file.newSequence name=Opening width=1920 height=1080 fps=24 --save-as Opening.fcproj
-```
+For a different sequence put `sequence.open` with its inspected `item` first in the batch. A batch stops on an error by default. Check the exit status and re-read the file before retrying. Confirm the requested marker, clip bounds, linked sound and adjacent cuts as applicable. Work System sees an external change to the same file and offers resolution for unsaved screen edits. Avoid concurrent edits and leave conflicting work for review. For a requested copy, use a new .video project and preserve access to the same relative resources. Do not overwrite a linked original with a separate output.
 
 ## Media and output
 
@@ -43,10 +45,10 @@ Import in the Work System file header records selected media as project-relative
 
 ```sh
 node "$cli" probe shots/intro.mov
-node "$cli" --project Cut.fcproj import shots/intro.mov --save
-node "$cli" --project Cut.fcproj exec media.findMissing
-node "$cli" --project Cut.fcproj render --seconds 2 --out check.png --scale 0.5
-node "$cli" --project Cut.fcproj export review.mp4 --format h264
+node "$cli" --project Cut.video/timeline.fcproj import shots/intro.mov --save
+node "$cli" --project Cut.video/timeline.fcproj exec media.findMissing
+node "$cli" --project Cut.video/timeline.fcproj render --seconds 2 --out check.png --scale 0.5
+node "$cli" --project Cut.video/timeline.fcproj export review.mp4 --format h264
 ```
 
 Render only requested deliverables or use an authorized temporary path for checks. Export to a new destination. Check the command exit status and `offlineMedia` before reporting success. A file can exist with placeholder frames after an offline error. Report the affected item IDs and which frames or ranges were verified. Use the headless CLI directly, without a persistent server.

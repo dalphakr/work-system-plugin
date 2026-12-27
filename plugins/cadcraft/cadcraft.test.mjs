@@ -35,7 +35,8 @@ const ascii = (version) =>
   "\r\n  9\r\n$DWGCODEPAGE\r\n  3\r\nANSI_1252\r\n";
 
 test("CADCraft's web build saves DXF only", () => {
-  assert.deepEqual(Object.keys(formats), ["dxf"]);
+  assert.deepEqual(Object.keys(formats), ["dxf", "dwg"]);
+  assert.equal(formats.dwg.save, undefined);
   assert.equal(formats.dxf.save, "app");
 });
 

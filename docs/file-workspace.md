@@ -40,6 +40,35 @@ A preview can use an embedded image or a document's existing text without loadin
 
 When rendering needs that payload, request `work-system/resources/inlineData` with `{ name: "viewer", offset: 0 }`. Append each response's `part` and advance the offset by its string length until the combined base64 length equals `length`. Decode once. Names are local to the current view. Each part contains at most 1 MiB of base64 text. No disk location or network URL is accepted.
 
+## Create a document
+
+To offer a new file in Project Files, add a template to the matching entry in `extensions["work-system"].fileTypes` and include the file in the package. For example, this entry creates a normal presentation.
+
+```json
+{
+  "kind": "file",
+  "extension": "pptx",
+  "name": "Presentation",
+  "icon": "assets/icon.svg",
+  "template": "templates/Blank.pptx",
+  "preferred": true
+}
+```
+
+The template is a complete document. Use an ordinary DOCX, XLSX or PPTX without macros, a simple PDF or PDF-compatible AI, a PSD v1 or a text DXF. Check the first edit, save and reopen in the original application. Do not ship sample credentials or personal author information. The host validates the package and copies the document without executing a generator. An existing destination is never replaced.
+
+For a folder document, use `"kind": "folder"`, a unique extension, a template directory and a `required` array of member paths relative to that directory. The host groups matching folders as one project item. Register a separate file handler if older documents used a single file.
+
+A plugin can request creation from a user action with `request("work-system/customFile.create", { extension })`. The host owns destination selection. A successful response has a `uri`. Treat cancellation as a no-op. A new document never changes the save target of another tab.
+
+An explicit workspace default takes precedence over `preferred`. Set the preference only on primary formats. Registering a template does not require taking over an existing viewer. A file association says which plugin opens a file. It does not certify write support.
+
+## Preserve existing files
+
+Keep the original bytes and the editor's initial interpretation separate. Derive each save from the user's changes and preserve unrelated package members, relationships, unknown properties and media. A missing field after import does not establish that the user deleted it. Verify the result before writing. Keep edits recoverable if a lossless operation cannot be verified. Advance the committed revision only after the host accepts the write.
+
+For non-destructive image adjustments a plugin can declare `sidecarFor` on its XMP file type with the source image extensions it also handles. The host limits this facility to active local project views. Call `work-system/files/companions` with the open resource URI. Read the existing files and match their revisions to that observation before editing. Send `work-system/files/writeCompanion` the original URI, observation token, the XMP revision as `ifMatch` (null only for creation) and the complete base64 XMP in `blob`. The host determines the destination. An ACR file can guard the pair without granting write access to it. Never retry a denied or stale companion write through the ordinary file writer.
+
 ## Save and export
 
 For an in-place save use the existing resource write flow with the current revision. Keep the draft until the host acknowledges the write. Handle a conflict before retrying.

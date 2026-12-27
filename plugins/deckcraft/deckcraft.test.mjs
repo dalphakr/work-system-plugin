@@ -105,7 +105,7 @@ test("all screens agree on formats and only matching writers can edit", () => {
   );
   const host = manifest.extensions["work-system"];
   assert.equal(manifest.name, deckcraft.id);
-  assert.equal(manifest.version, "0.4.0");
+  assert.equal(manifest.version, "0.5.0");
   assert.deepEqual(
     host.fileTypes.map((t) => t.extension),
     Object.keys(formats),
@@ -116,7 +116,7 @@ test("all screens agree on formats and only matching writers can edit", () => {
   }
   assert.deepEqual(
     Object.keys(formats).filter((k) => formats[k].save),
-    ["deckcraft", "pptx", "potx", "ppsx"],
+    ["pptx", "deckcraft", "potx", "ppsx"],
   );
 });
 

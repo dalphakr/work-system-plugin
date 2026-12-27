@@ -3,13 +3,16 @@ import type {
   CraftPage,
 } from "@work-system/craft-plugin-kit/types";
 import { z } from "zod";
+import { fromBase64 } from "../craft-kit/bytes.ts";
 import { type FileAction, setFileActions } from "../craft-kit/menu.ts";
 import { closeCommands, editingActions } from "./commands.ts";
 import { type OpenThreads, watchThreads } from "./comments.ts";
+import { openTimeline } from "./foreign.ts";
 import { digest, MediaLinks, notice } from "./links.ts";
 import { importingMedia, useMedia } from "./media.ts";
 import { queueActions } from "./queue.ts";
 import { render } from "./render.ts";
+import { unsafe } from "./timeline.ts";
 
 const file = z.object({ File: z.object({ path: z.string() }) });
 const mediaItem = z.object({
@@ -104,17 +107,14 @@ declare global {
 
 // Every loaded document gets a private directory in FilmCraft's virtual
 // /projects table. A same-named file dropped or opened in the UI can't alias it.
-function sourceText(name: string, base64: string) {
-  if (!/^[^/\\\0]+\.fcproj$/i.test(name))
-    throw new Error("Expected a Video project (.fcproj).");
-  if (base64.length > Math.ceil((256 * 1024 * 1024) / 3) * 4)
-    throw new Error("This project exceeds Video’s 256 MiB limit.");
-  const binary = atob(base64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; ++i) bytes[i] = binary.charCodeAt(i);
-  return decoder.decode(bytes);
+export const projectName = /^[^/\\\0]+\.(fcproj|video|prproj|fcpxml|otio)$/i;
+const conditional = /\.(prproj|fcpxml|otio)$/i;
+export function canSaveOpened(name: string) {
+  return (
+    !conditional.test(name) ||
+    (editor?.source?.name === name && editor.source.timeline?.editable === true)
+  );
 }
-
 function sourceFile(name: string, text: string) {
   const directory = `Workspace-${crypto.getRandomValues(new Uint32Array(1))[0]?.toString(36)}`;
   const file = new File([text], name);
@@ -133,6 +133,8 @@ type Source = {
   path: string;
   snapshot: string;
   original: Project;
+  timeline?: Awaited<ReturnType<typeof openTimeline>>;
+  baseline?: string;
   links: MediaLinks;
 };
 type Session = {
@@ -286,7 +288,7 @@ async function exportVideo(
     await check();
     progress("Saving MP4…");
     await window.workSystemCraft.exportFile(
-      source.name.replace(/\.fcproj$/i, ".mp4"),
+      source.name.replace(/\.[^.]+$/i, ".mp4"),
       bytes,
     );
   } catch (e) {
@@ -418,7 +420,7 @@ function installActions(
                   now.revision !== doc.revision
                 )
                   return;
-                const path = `/exports/${source.name.replace(/\.fcproj$/i, `.${format}`)}`;
+                const path = `/exports/${source.name.replace(/\.[^.]+$/i, `.${format}`)}`;
                 if (format === "srt")
                   await page.execute("captions.export", { path });
                 else
@@ -538,7 +540,8 @@ export function bindProject(page: CraftPage, preview: boolean) {
         });
         if (
           /\(schema v\d+ backup\)\.fcproj$/i.test(name) ||
-          (name === source.name && (session.saving || !saveAs))
+          (source.path.endsWith(`/${name}`) && (session.saving || !saveAs)) ||
+          source.timeline
         )
           return;
       }
@@ -574,7 +577,13 @@ let verifiedSave: CustomEvent | undefined;
 export async function open(page: CraftPage, name: string, base64: string) {
   const session = sessions.get(page);
   if (!session) throw new Error("Video has not started.");
-  const text = sourceText(name, base64);
+  if (!projectName.test(name))
+    throw Error("Expected a Video project or timeline.");
+  if (
+    base64.length >
+    Math.ceil(((conditional.test(name) ? 16 : 256) * 1024 * 1024) / 3) * 4
+  )
+    throw Error("This project exceeds the editing size limit.");
   const links = new MediaLinks(
     session.preview ? undefined : window.workSystemCraft,
   );
@@ -589,8 +598,22 @@ export async function open(page: CraftPage, name: string, base64: string) {
   if (!session.preview)
     document.querySelector?.<HTMLDialogElement>("#filmcraft-job")?.close();
   session.blocked = false;
-  const restored = await links.restore(text, window.filmcraft);
-  const file = sourceFile(name, restored);
+  const bytes = fromBase64(base64);
+  const timeline = conditional.test(name)
+    ? await openTimeline(
+        name,
+        bytes,
+        (await import("./template/timeline.fcproj?raw")).default,
+      )
+    : undefined;
+  const text = timeline?.initial ?? decoder.decode(bytes);
+  const restored = timeline
+    ? text
+    : await links.restore(text, window.filmcraft);
+  const file = sourceFile(
+    name.replace(/\.(video|prproj|otio|fcpxml)$/i, ".fcproj"),
+    restored,
+  );
   const path = `/projects/${file.name}`;
   const result = openResult.parse(await window.filmcraft.openProject(file));
   const state = summary.parse(await page.docInspect());
@@ -607,15 +630,38 @@ export async function open(page: CraftPage, name: string, base64: string) {
     if (media) retained[itemId] = { kind: { Media: media } };
   }
   original.items = retained;
+  // Normalize once with the exact running engine before accepting edits.
+  // No host write is issued. The virtual project has no source binding yet.
+  let baseline: string | undefined;
+  if (timeline?.editable && !session.preview) {
+    session.saving = true;
+    try {
+      const saved = saveResult.parse(await page.execute("file.save", {}));
+      if (saved.path !== path)
+        throw Error("The timeline changed while opening.");
+      baseline = decoder.decode(await window.filmcraft.readFile(path));
+      await timeline.save(baseline, baseline);
+    } finally {
+      session.saving = false;
+    }
+  }
   session.source = {
+    timeline,
+    baseline,
     name,
     path,
     original,
     links,
-    snapshot: await digest(new Blob([text])),
+    snapshot: await digest(new Blob([bytes])),
   };
   if (!session.preview) {
-    useMedia(links);
+    if (timeline) {
+      if (timeline.editable)
+        notice(
+          timeline.label +
+            " timing only. Edit plain cuts and supported labels. Media and effects stay in the original. Undo other edits before saving.",
+        );
+    } else useMedia(links);
     canvas.inert = false;
     if (canvas.style) canvas.style.visibility = "";
     session.refresh?.();
@@ -681,7 +727,18 @@ export async function save(page: CraftPage) {
     if (result.path !== source.path)
       throw new Error("Video saved a different file.");
     const bytes = await window.filmcraft.readFile(source.path);
-    const buffer = await projectBytes(bytes.slice().buffer, source, true);
+    let buffer: ArrayBuffer;
+    if (source.timeline) {
+      if (!source.baseline) throw Error(unsafe);
+      try {
+        buffer = (
+          await source.timeline.save(source.baseline, decoder.decode(bytes))
+        ).slice().buffer;
+      } catch {
+        notice(unsafe);
+        throw Error(unsafe);
+      }
+    } else buffer = await projectBytes(bytes.slice().buffer, source, true);
     const snapshot = await digest(new Blob([buffer]));
     const after = summary.parse(await page.docInspect());
     if (

@@ -1,4 +1,4 @@
 {
   "category": "Documents",
-  "editable": ["pdf"]
+  "conditional": ["pdf"]
 }

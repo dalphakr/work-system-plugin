@@ -7,13 +7,19 @@ import type {
   Json,
 } from "@work-system/craft-plugin-kit/types";
 import { z } from "zod";
+import { fromBase64 } from "../craft-kit/bytes.ts";
 import { applyAccess } from "./actions.ts";
 import { clearCopies, registerCopies } from "./copies.ts";
-import { lastExport, opened as openedAgain } from "./outputs.ts";
+import {
+  initialWordBytes,
+  lastExport,
+  opened as openedAgain,
+} from "./outputs.ts";
 import { printDocument } from "./print.ts";
 import { bindProjectFiles, restoreFonts } from "./project-files.ts";
 import { readingView } from "./reading.ts";
 import { screen, screenId } from "./screen.ts";
+import { openWord, wordExtension } from "./word-package.ts";
 
 // WordCraft's page commands (wordcraft-cli commands, window.wordcraft) behind
 // the kit's adapter. The command ids and parameters are WordCraft 0.21.0's.
@@ -93,8 +99,7 @@ const place = z.object({
 export type WordPlace = z.output<typeof place>;
 
 /**
- * The types WordCraft opens. Save writes the formats that keep the whole
- * document (WordCraft's keeps_everything) back under their own name. Word
+ * Candidate encoders. Word packages also require a verified source and delta. Word
  * 97-2003 files are import-only: WordCraft saves them as .docx, a new file.
  */
 export const formats: Record<string, CraftFormat> = {
@@ -292,6 +297,7 @@ export const wordcraft: CraftAdapter = {
 
   async open(page, name, base64) {
     clearCopies();
+    screen.writeWord = undefined;
     const result = openResult.parse(
       await page.execute("file.open", { path: name, data: base64 }),
     );
@@ -307,8 +313,42 @@ export const wordcraft: CraftAdapter = {
     await closeOthers(page, result.id);
     await page.execute("ui.backstage", { value: false });
     if (!screen.preview) {
+      const extension = wordExtension(name);
+      if (extension) {
+        try {
+          const bind = await openWord(fromBase64(base64), extension);
+          const write = await bind(
+            await initialWordBytes(page, result.id, name),
+          );
+          if (screenId(page) === result.id) screen.writeWord = write;
+        } catch {
+          // Signed, damaged or ambiguous packages may still be readable.
+          // The kit uses canSaveOpened for the guard and conditional writes.
+        }
+      }
       await registerCopies(page, name);
     }
+  },
+
+  canSaveOpened(name) {
+    return !wordExtension(name) || (screen.name === name && !!screen.writeWord);
+  },
+
+  async transformSave(page, name, encoded) {
+    if (!wordExtension(name)) return encoded;
+    const { writeWord, id } = screen;
+    if (
+      !writeWord ||
+      screen.preview ||
+      screen.name !== name ||
+      id === undefined ||
+      screenId(page) !== id
+    )
+      throw new Error("Docs has no matching source document.");
+    const bytes = await writeWord(encoded);
+    if (screen.writeWord !== writeWord || screenId(page) !== id)
+      throw new Error("The project document changed.");
+    return bytes;
   },
 
   async preview({ name, engine, signal }) {

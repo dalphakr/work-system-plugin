@@ -1,6 +1,7 @@
 import type { CraftDocument } from "@work-system/craft-plugin-kit/types";
 import { bundle, type PhotoDocument } from "./bundle.ts";
 import { imageSize, type Size } from "./image.ts";
+import { checkedPhotoshop, isPhotoshop } from "./photoshop.ts";
 import { editorPreferences } from "./preferences.ts";
 import { FileTools } from "./tools.ts";
 import {
@@ -65,7 +66,7 @@ function decode(text: string) {
   return bytes;
 }
 
-type Capture = ReturnType<typeof bundle>;
+type Capture = ReturnType<typeof bundle> | ReturnType<typeof checkedPhotoshop>;
 type Source = {
   name: string;
   target: string;
@@ -277,6 +278,7 @@ export class Editor {
       queueMicrotask(() => {
         if (!tools || tools !== this.tools || this.opening || this.gated)
           return;
+        if (kind === "revision") this.activity();
         if (kind === "enabled") tools.enabled(value);
         if (kind === "activity") {
           this.commandQueued = false;
@@ -482,7 +484,35 @@ export class Editor {
     });
   }
 
+  private photoshop(name: string, input = new Uint8Array(), id = "") {
+    return new Promise<ReturnType<typeof checkedPhotoshop>>(
+      (resolve, reject) => {
+        const cancel = this.deadline(12000, () =>
+          reject(new Error("Photo did not finish the Photoshop request.")),
+        );
+        const queued = this.native.photo_psd(
+          name,
+          id,
+          input,
+          (metadata, bytes) => {
+            cancel();
+            try {
+              resolve(checkedPhotoshop(name, id, input, metadata, bytes));
+            } catch (error) {
+              reject(error);
+            }
+          },
+        );
+        if (!queued) {
+          cancel();
+          reject(new Error("Finish the current Photoshop operation first."));
+        }
+      },
+    );
+  }
+
   private async snapshot(target: string, id?: string): Promise<Capture> {
+    if (isPhotoshop(target) && id) return this.photoshop(target, undefined, id);
     const file = await this.download("save");
     return checkedSave(
       target,
@@ -559,36 +589,48 @@ export class Editor {
           await wait(400);
         }
       }
+      this.native.photo_release();
       const number = ++this.generation;
       const stem = name.slice(0, name.lastIndexOf("."));
       const session = number === 1 ? stem : `${stem} (${number})`;
-      // Web opens carry no path. In save_dialog_flow, a pathless .pdn
-      // document suggests the lossless .pcraft writer. Only the in-memory
-      // display name needs this hint. The actual file remains a native ZIP.
-      const file = new File(
-        [input ? input.rename(`${session}.pdn`) : bytes],
-        name,
-      );
-      await this.pick(file);
-      await wait(200);
-      await this.waitForCanvas();
-      if (input) {
-        const target = `${session}.pcraft`;
-        const latest = await this.snapshot(target);
+      if (isPhotoshop(name)) {
+        const latest = await this.photoshop(name, bytes);
         this.source = {
           name,
-          target,
+          target: name,
           latest,
           clean: latest.manifest,
-          lossless: input.equivalent(latest.manifest),
+          lossless: latest.writable,
         };
-        // Remain locked until the kit reports the file's actual editability.
+      } else {
+        // Web opens carry no path. In save_dialog_flow, a pathless .pdn
+        // document suggests the lossless .pcraft writer. Only the in-memory
+        // display name needs this hint. The actual file remains a native ZIP.
+        const file = new File(
+          [input ? input.rename(`${session}.pdn`) : bytes],
+          name,
+        );
+        await this.pick(file);
+        await wait(200);
+        await this.waitForCanvas();
+        if (input) {
+          const target = `${session}.pcraft`;
+          const latest = await this.snapshot(target);
+          this.source = {
+            name,
+            target,
+            latest,
+            clean: latest.manifest,
+            lossless: input.equivalent(latest.manifest),
+          };
+          // Remain locked until the kit reports the file's actual editability.
+        }
       }
       if (host && api && this.currentUri?.startsWith("ws-file://")) {
         this.tools = new FileTools(
           api,
           host,
-          !!this.source?.lossless,
+          native && !!this.source?.lossless,
           () => this.source?.latest.embedded ?? [],
           {
             exportCopy: (format) => this.exportCopy(name, format),
@@ -812,7 +854,10 @@ export class Editor {
       source.latest = capture;
       this.tools?.syncSources();
       this.dirty(capture.manifest !== source.clean);
-    } catch {
+    } catch (error) {
+      if (this.source !== source || this.gated) return;
+      if (!this.failed && isPhotoshop(source.name) && error instanceof Error)
+        window.workSystemCraft?.notice(error.message);
       this.failed = true;
       this.dirty(true);
     }
@@ -865,10 +910,12 @@ export class Editor {
       this.composing
     )
       throw new Error("This document cannot be saved now.");
-    if (this.failed) this.pending = true;
+    if (this.failed || isPhotoshop(source.name)) this.pending = true;
     await this.refresh();
     if (this.failed || this.gated || this.source !== source || this.pending)
       throw new Error("The current Photo document could not be saved.");
+    if (this.currentUri !== window.workSystemCraft?.resourceUri)
+      throw new Error("The linked image changed.");
     const bytes = source.latest.rename(source.name);
     source.clean = source.latest.manifest;
     this.canvas.dispatchEvent(

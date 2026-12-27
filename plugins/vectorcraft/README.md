@@ -1,12 +1,12 @@
 # Vector for Work System
 
-Edit vector artwork and artboards. Open illustrations and export SVG, PNG and PDF.
+Create a **Vector artwork** (.ai) file from Project Files. Draw paths, arrange groups and edit artboards. Open compatible Illustrator AI and EPS originals in place.
 
 ![Vector with a project file open in Work System](docs/editor.png)
 
 **Source** · Adapted from [VectorCraft 0.26.0](https://github.com/storytold/vectorcraft/tree/8b3e132210d20a4a8fbeb26c6a13215ad2b0c005) ([repository](https://github.com/storytold/vectorcraft)). This plugin keeps the `vectorcraft` package ID for existing workspaces, links and skills. The Work System plugin icon is original artwork.
 
-[VectorCraft](https://getartcraft.com/apps/vectorcraft) is [ArtCraft](https://getartcraft.com/)'s open-source vector illustration app. Plugin **0.4.0** adapts the [upstream v0.26.0 web engine](https://github.com/storytold/vectorcraft/releases/tag/v0.26.0) on the Work System canvas. Draw with the pen and shape tools, combine paths, edit type, organize layers, and work across artboards with paint, effects and undo history. The editor and eight bundled fonts load from the installed package.
+[VectorCraft](https://getartcraft.com/apps/vectorcraft) is [ArtCraft](https://getartcraft.com/)'s open-source vector illustration app. Plugin **0.5.0** adapts the [upstream v0.26.0 web engine](https://github.com/storytold/vectorcraft/releases/tag/v0.26.0) on the Work System canvas. Draw with the pen and shape tools, combine paths, edit type, organize layers, and work across artboards with paint, effects and undo history. The editor and eight bundled fonts load from the installed package.
 
 ## Install and open a drawing
 
@@ -39,10 +39,16 @@ On a writable local project, the host can offer a new project path. Use Download
 
 | Original | In-place editing |
 | --- | --- |
-| `.vectorcraft`, `.drawcraft` | Native drawing. Gzip compression is preserved. Older documents may be upgraded to the current native version. |
-| `.ai` | Requires a PDF-compatible container and an intact VectorCraft document restored by the engine. |
-| `.eps`, `.epsf` | Requires a restored Vector document and a single output without loss warnings. |
-| All other registered formats | Read-only import. Use a separate native copy for edits. |
+| New `.ai` artwork | PDF pages and Illustrator editing streams. The blank contains one 800 × 600 pt artboard. Paths, groups, fills, strokes and supported live text are checked on reopen before saving. |
+| Illustrator `.ai` | Selected single-artboard PDF-compatible files with a classic cross-reference table, simple page stream and matching native paths. |
+| Illustrator `.eps`, `.epsf` | Selected single-artboard Illustrator EPS with a matching print program and Zstandard editing stream. Binary EPS retains its container and gets a fresh TIFF preview. |
+| Existing embedded drawings | Older AI and EPS files with an intact embedded Vector drawing keep the existing writer and safety checks. |
+| `.vectorcraft`, `.drawcraft` | Older drawing formats. Gzip compression is preserved. |
+| Other registered formats | Read-only import. |
+
+For eligible Illustrator originals, move unambiguous paths and groups or add simple solid RGB paths on the top layer. Keep the original layer order, effects, links and type. The editor updates the private path records and printed art together, keeping the rest of the source program. It can refuse edits such as deleting existing artwork, changing a linked asset, renaming a layer or modifying an appearance it cannot match. Undo the incompatible change before saving. Derived thumbnail caches can be invalidated.
+
+New artwork uses the engine's Illustrator writer without a VectorCraft attachment. A checksum comment detects later changes outside Vector. Changing either representation elsewhere can make the file read-only. Live shape handles may become editable path anchors. Missing fonts, unsupported styles, ambiguous paths, imprecise round trips and transparency flattening can prevent a source update. Treat separate exports as conversions. Check the result before relying on it for print.
 
 The [manifest](plugin.json) lists all 62 extensions reported by this release. They include SVG and SVGZ, PDF, templates, DXF, EPS and PostScript, EMF and WMF, Affinity and Corel formats, PSD and PSB, JPEG, PNG, TIFF, WebP and other raster formats. Support depends on file content, fonts and available artwork. A recognized extension alone does not establish fidelity.
 
@@ -70,7 +76,7 @@ Choose **Print…** or press **⌘P** to print the drawing. To compare views, op
 
 From this folder in the plugin workspace, run `pnpm run check`, `pnpm run build` and `pnpm run pack`. The installable archive is `build/vectorcraft.zip`. The release build verifies the upstream web archive, applies the Work System patch to the pinned VectorCraft source and packages the rebuilt WebAssembly engine with the bundled fonts. The shared kit’s build instructions list the required Rust and wasm-bindgen toolchains.
 
-Tests cover source eligibility, loss and revision checks, separate output routing, project image permissions, settings filtering, comments and CLI pins. Earlier headless Chrome checks with a synthetic Work System host exercised the upstream engine's native, AI, EPS, PNG, SVG and PDF outputs and reopened each file. These samples do not establish full compatibility with every producer.
+Tests cover source eligibility, loss and revision checks, separate output routing, project image permissions, settings filtering, comments and CLI pins. Validation uses separate reads of the editing program and the PDF or PostScript page. A successful verification covers the tested artwork and operations. Adobe Illustrator itself and production printing have not been certified.
 
 ## Upstream and licenses
 
