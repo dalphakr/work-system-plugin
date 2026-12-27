@@ -1736,7 +1736,7 @@ index 99bc3a0..8922960 100644
      }
      // Fill-handle drag preview.
 diff --git a/crates/ui-egui/src/grid/show.rs b/crates/ui-egui/src/grid/show.rs
-index e1c5227..40d3276 100644
+index e1c5227..3801f81 100644
 --- a/crates/ui-egui/src/grid/show.rs
 +++ b/crates/ui-egui/src/grid/show.rs
 @@ -43,7 +43,7 @@ fn kept_cf(app: &mut SheetApp, wb: &Workbook, si: usize) -> CfCache {
@@ -1789,7 +1789,7 @@ index e1c5227..40d3276 100644
      let thumb = Rect::from_min_size(pos2(track.left() + 3.0, thumb_top), vec2((track.width() - 6.0).max(0.0), thumb_h));
 -    ui.painter().rect_filled(track, 0.0, t.tab_bar);
 -    ui.painter().rect_filled(thumb, 4.0, if resp.hovered() || resp.dragged() { t.text_dim } else { t.text_disabled });
-+    if !app.work_system() || !app.ui.ribbon_collapsed || resp.hovered() || resp.dragged() {
++    if !crate::tabs::compact_footer(app) || resp.hovered() || resp.dragged() {
 +        ui.painter().rect_filled(track, 0.0, t.tab_bar);
 +        ui.painter().rect_filled(thumb, 4.0, if resp.hovered() || resp.dragged() { t.text_dim } else { t.text_disabled });
 +    }
@@ -1802,7 +1802,7 @@ index e1c5227..40d3276 100644
      let thumb = Rect::from_min_size(pos2(thumb_left, track.top() + 3.0), vec2(thumb_w, (track.height() - 6.0).max(0.0)));
 -    ui.painter().rect_filled(track, 0.0, t.tab_bar);
 -    ui.painter().rect_filled(thumb, 4.0, if resp.hovered() || resp.dragged() { t.text_dim } else { t.text_disabled });
-+    if !app.work_system() || !app.ui.ribbon_collapsed || resp.hovered() || resp.dragged() {
++    if !crate::tabs::compact_footer(app) || resp.hovered() || resp.dragged() {
 +        ui.painter().rect_filled(track, 0.0, t.tab_bar);
 +        ui.painter().rect_filled(thumb, 4.0, if resp.hovered() || resp.dragged() { t.text_dim } else { t.text_disabled });
 +    }
@@ -1992,10 +1992,18 @@ index cee822b..da521b7 100644
      /// inserted, deleted or moved.
      pub views: HashMap<(u64, u64), SheetView>,
 diff --git a/crates/ui-egui/src/quick_analysis.rs b/crates/ui-egui/src/quick_analysis.rs
-index 50cd7fc..c4d778f 100644
+index 50cd7fc..bb8f8e5 100644
 --- a/crates/ui-egui/src/quick_analysis.rs
 +++ b/crates/ui-egui/src/quick_analysis.rs
-@@ -164,7 +164,8 @@ pub fn toggle(app: &mut SheetApp, on: Option<bool>) -> Result<Json, String> {
+@@ -17,6 +17,7 @@ use crate::theme::{self, Cat, Tokens};
+ /// Side of the corner button, and its gap to the selection's corner (clear of the fill handle).
+ const BUTTON: f32 = 22.0;
+ const GAP: f32 = 6.0;
++const SHEET_BUTTON: f32 = 24.0;
+ const TILE: egui::Vec2 = vec2(66.0, 62.0);
+ 
+ #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+@@ -164,7 +165,8 @@ pub fn toggle(app: &mut SheetApp, on: Option<bool>) -> Result<Json, String> {
  /// an open dialog or menu, and the paged views have no corner to hang them on.
  pub fn is_hidden(app: &SheetApp, geo: &Geo, sh: &Sheet) -> bool {
      let Some(d) = app.session.active() else { return true };
@@ -2005,7 +2013,7 @@ index 50cd7fc..c4d778f 100644
          || d.selection.current().is_single()
          || app.editor.is_some()
          || app.dialog.is_some()
-@@ -181,10 +182,11 @@ pub fn button_rect(geo: &Geo, sh: &Sheet, sel: RangeRef) -> (Rect, bool) {
+@@ -181,10 +183,63 @@ pub fn button_rect(geo: &Geo, sh: &Sheet, sel: RangeRef) -> (Rect, bool) {
      let panes = geo.range_panes(RangeRef::cell(sel.end));
      let visible = panes.iter().any(|p| p.contains(pos2(corner.x - 1.0, corner.y - 1.0)));
      let area = geo.cells.shrink(2.0);
@@ -2013,21 +2021,82 @@ index 50cd7fc..c4d778f 100644
 -    let y = if corner.y + GAP + BUTTON > area.bottom() { corner.y - GAP - BUTTON } else { corner.y + GAP };
 -    let at = pos2(x.clamp(area.left(), (area.right() - BUTTON).max(area.left())), y.clamp(area.top(), (area.bottom() - BUTTON).max(area.top())));
 -    (geo.mirror_rect(Rect::from_min_size(at, vec2(BUTTON, BUTTON))), visible)
-+    let side = if geo.embedded { 24. } else { BUTTON };
++    let side = if geo.embedded { SHEET_BUTTON } else { BUTTON };
 +    let x = if corner.x + GAP + side > area.right() { corner.x - GAP - side } else { corner.x + GAP };
 +    let y = if corner.y + GAP + side > area.bottom() { corner.y - GAP - side } else { corner.y + GAP };
 +    let at = pos2(x.clamp(area.left(), (area.right() - side).max(area.left())), y.clamp(area.top(), (area.bottom() - side).max(area.top())));
 +    (geo.mirror_rect(Rect::from_min_size(at, vec2(side, side))), visible)
++}
++
++/// Try below before above, and the logical outside before the inside of each row.
++/// Check all four positions in a single pass over the visible ink. Text may span
++/// multiple cells or stop well short of the cell's edge.
++fn free_corner(corner: egui::Pos2, viewport: Rect, obstacles: impl Iterator<Item = Rect>) -> Option<Rect> {
++    const CLEARANCE: f32 = 3.;
++    let side = vec2(SHEET_BUTTON, SHEET_BUTTON);
++    let inside = -GAP - SHEET_BUTTON;
++    let mut choices = [(GAP, GAP), (inside, GAP), (GAP, inside), (inside, inside)].map(|(x, y)| {
++        let r = Rect::from_min_size(corner + vec2(x, y), side);
++        viewport.contains_rect(r.expand(CLEARANCE)).then_some(r)
++    });
++    let nearby = Rect::from_center_size(corner, vec2(2., 2.) * (GAP + SHEET_BUTTON + CLEARANCE));
++    for ink in obstacles {
++        if !nearby.intersects(ink) {
++            continue;
++        }
++        for slot in &mut choices {
++            if slot.is_some_and(|r| r.expand(CLEARANCE).intersect(ink).is_positive()) {
++                *slot = None;
++            }
++        }
++        if choices.iter().all(Option::is_none) {
++            return None;
++        }
++    }
++    choices.into_iter().flatten().next()
++}
++
++/// The current frame has already painted and mirrored the worksheet. Use its
++/// clipped glyph bounds so zoom, accounting formats, wrapping, rotation and
++/// merged cells use exactly the same layout as the visible values.
++fn sheet_corner(ui: &Ui, geo: &Geo, corner: egui::Pos2, handle: egui::Pos2) -> Option<Rect> {
++    let layer = ui.layer_id();
++    let cells = geo.cells;
++    let viewport = cells.intersect(geo.mirror_rect(ui.clip_rect()));
++    let split = cells.min + vec2(geo.frozen_w, geo.frozen_h);
++    let fixed = [
++        Some(Rect::from_center_size(handle, vec2(6., 6.))),
++        (geo.fc > 0).then(|| Rect::from_center_size(pos2(split.x, cells.center().y), vec2(2., cells.height()))),
++        (geo.fr > 0).then(|| Rect::from_center_size(pos2(cells.center().x, split.y), vec2(cells.width(), 2.))),
++    ];
++    ui.ctx().graphics(|layers| {
++        let values = layers.get(layer)?.all_entries().filter_map(|entry| {
++            let egui::Shape::Text(text) = &entry.shape else { return None };
++            let bounds = entry.transform_after_tessellation * text.visual_bounding_rect();
++            let ink = bounds.intersect(entry.clip_rect);
++            ink.is_positive().then(|| geo.mirror_rect(ink))
++        });
++        free_corner(corner, viewport, fixed.into_iter().flatten().chain(values)).map(|rect| geo.mirror_rect(rect))
++    })
  }
  
  /// Paints the corner button and, when open, the popup. Called once per grid frame.
-@@ -202,11 +204,13 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui, geo: &Geo, sh: &Sheet) {
+@@ -202,11 +257,21 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui, geo: &Geo, sh: &Sheet) {
      }
      let sheet_name = sh.name.clone();
      let ctx = ui.ctx().clone();
 -    let t = Tokens::get(&ctx);
+-    let (button, corner_visible) = button_rect(geo, sh, sel);
 +    let t = Tokens::workbook(&ctx, app);
-     let (button, corner_visible) = button_rect(geo, sh, sel);
++    let (default_button, corner_visible) = button_rect(geo, sh, sel);
++    // Keep the original clamped anchor for Ctrl+Q offscreen and when every
++    // nearby position is occupied. The launcher and its popup share one rect.
++    let button = if geo.embedded && corner_visible {
++        let corner = geo.range_rect(sh, sel).right_bottom();
++        sheet_corner(ui, geo, corner, app.grid.glide.drawn().right_bottom()).unwrap_or(default_button)
++    } else {
++        default_button
++    };
      let open = app.grid.quick_analysis.open.is_some();
      // While the mouse is down (selecting, filling) the button stays out of the way.
 -    let busy = app.grid.drag != Drag::None || ctx.input(|i| i.pointer.any_down());
@@ -2037,7 +2106,7 @@ index 50cd7fc..c4d778f 100644
      let lang = crate::i18n::current(&ctx);
      // Right after a fill-handle drag the Auto Fill Options button sits at the same corner; it wins
      // until that fill is no longer current (Ctrl+Q still opens the popup).
-@@ -225,9 +229,17 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui, geo: &Geo, sh: &Sheet) {
+@@ -225,9 +290,17 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui, geo: &Geo, sh: &Sheet) {
              } else {
                  t.menu_bg
              };
@@ -2058,6 +2127,43 @@ index 50cd7fc..c4d778f 100644
              // The launcher sits on the sheet, so its ring is the sheet's focus colour
              paint_focus_ring(ui, t.sheet_focus, r, &resp);
              let name = lang.tr("Quick Analysis (Ctrl+Q)");
+@@ -460,3 +533,36 @@ mod tests {
+         assert_eq!(app.run("ui.quickAnalysis", json!({"open": false})).unwrap(), json!({"open": false}));
+     }
+ }
++
++#[cfg(test)]
++mod corner_tests {
++    use super::*;
++
++    #[test]
++    fn launcher_uses_visible_ink_and_preserves_the_fill_gap() {
++        let corner = pos2(120., 110.);
++        let view = Rect::from_min_size(pos2(10., 20.), vec2(400., 300.));
++        let handle = Rect::from_center_size(corner, vec2(6., 6.));
++        let left_text = Rect::from_min_size(pos2(42., 115.), vec2(40., 16.));
++        let right_text = Rect::from_min_size(pos2(129., 115.), vec2(24., 16.));
++        let top_right = right_text.translate(vec2(0., -27.));
++        let top_left = top_right.translate(vec2(-36., 0.));
++        let choose = |ink: &[Rect]| free_corner(corner, view, std::iter::once(handle).chain(ink.iter().copied())).map(|r| r.min);
++        assert_eq!(choose(&[left_text]), Some(pos2(126., 116.)));
++        assert_eq!(choose(&[left_text, right_text]), Some(pos2(90., 116.)));
++        assert_eq!(choose(&[right_text, top_left.translate(vec2(0., 27.))]), Some(pos2(126., 80.)));
++        assert_eq!(choose(&[right_text, top_left.translate(vec2(0., 27.)), top_right]), Some(pos2(90., 80.)));
++        assert_eq!(choose(&[view]), None);
++    }
++
++    #[test]
++    fn launcher_checks_adjacent_rows_and_frozen_edges() {
++        let corner = pos2(100., 100.);
++        let view = Rect::from_min_size(pos2(0., 0.), vec2(130., 250.));
++        let adjacent = Rect::from_min_size(pos2(70., 132.), vec2(20., 12.));
++        let divider = Rect::from_min_size(pos2(85., 0.), vec2(2., 250.));
++        assert_eq!(free_corner(corner, view, std::iter::empty()).unwrap().min, pos2(70., 106.));
++        assert_eq!(free_corner(corner, view, [adjacent].into_iter()).unwrap().min, pos2(70., 70.));
++        assert_eq!(free_corner(corner, view, [divider].into_iter()), None);
++    }
++}
 diff --git a/crates/ui-egui/src/ribbon.rs b/crates/ui-egui/src/ribbon.rs
 index d42f912..3ed0d24 100644
 --- a/crates/ui-egui/src/ribbon.rs
@@ -4195,7 +4301,7 @@ index 20b8da8..5b8d4a8 100644
      pub inbox: Option<Inbox>,
      /// Web: hand PDF bytes to the browser's print flow directly (no download,
 diff --git a/crates/ui-egui/src/tabs.rs b/crates/ui-egui/src/tabs.rs
-index 2c2572b..b8e7575 100644
+index 2c2572b..89c06c0 100644
 --- a/crates/ui-egui/src/tabs.rs
 +++ b/crates/ui-egui/src/tabs.rs
 @@ -9,6 +9,7 @@ use serde_json::json;
@@ -4206,12 +4312,13 @@ index 2c2572b..b8e7575 100644
  
  /// The rename field asks for focus only while it has not got it yet. Asking again on the frame it lost focus (Enter or a click elsewhere)
  /// would keep the field focused after it is closed, so the keyboard stayed stuck in the sheet name.
-@@ -115,9 +116,95 @@ fn tab_split_handle(app: &mut SheetApp, ui: &mut Ui, split: Rect, bar: (f32, f32
+@@ -115,9 +116,96 @@ fn tab_split_handle(app: &mut SheetApp, ui: &mut Ui, split: Rect, bar: (f32, f32
      }
  }
  
-+/// The Home tray keeps the single sheet footer. Other tool tabs, including
-+/// View, retain the full navigator, status controls and draggable split.
++/// Opening tools keeps the same sheet footer and scroll behavior. View
++/// retains the full navigator, status controls and draggable split. Keep
++/// the expanded status messages when opening tools during special modes.
 +pub(crate) fn compact_footer(app: &SheetApp) -> bool {
 +    if !app.work_system() || app.session.is_recording() {
 +        return false;
@@ -4219,7 +4326,7 @@ index 2c2572b..b8e7575 100644
 +    if app.ui.ribbon_collapsed {
 +        return true;
 +    }
-+    app.ui.ribbon_tab == "Home"
++    app.ui.ribbon_tab != "View"
 +        && app.grid.selection_mode.status_text().is_none()
 +        && app.session.clipboard.is_none()
 +        && app
@@ -4303,7 +4410,7 @@ index 2c2572b..b8e7575 100644
      // Only the controls drawn this frame have a rectangle: a hidden one keeps no stale geometry.
      app.grid.hscroll = None;
      app.grid.tab_split = None;
-@@ -127,13 +214,20 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
+@@ -127,13 +215,20 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
      if !view.show_sheet_tabs && !view.show_horizontal_scroll {
          return;
      }
@@ -4327,7 +4434,7 @@ index 2c2572b..b8e7575 100644
                  if crate::widgets::icon_button(ui, Icon::Left, t.text_dim, app.ui.language.tr("Previous sheet"), vec2(24.0, 24.0)).clicked() {
                      // Ctrl-click jumps to the first visible sheet, like Excel's tab scroll buttons.
                      let edge =
-@@ -190,6 +284,24 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
+@@ -190,6 +285,24 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
              // After the handle at the scrollbar's left edge is dragged, the tabs and New sheet
              // take the share it was dragged to.
              let tabs_width = match share {
@@ -4352,7 +4459,7 @@ index 2c2572b..b8e7575 100644
                  // Without the scroll bar the tabs have the whole bar.
                  _ if !view.show_horizontal_scroll => (bar_width - NEW_SHEET_WIDTH).max(0.0),
                  Some(share) => (bar_width * share - NEW_SHEET_WIDTH).max(0.0),
-@@ -232,16 +344,44 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
+@@ -232,16 +345,44 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                              ui.horizontal(|ui| {
                                  ui.spacing_mut().item_spacing.x = 0.0;
                                  for (i, name, color, active) in sheets {
@@ -4402,7 +4509,7 @@ index 2c2572b..b8e7575 100644
                                          ui.painter().rect_filled(Rect::from_min_max(pos2(r.left(), r.top() - 2.0), r.max), 4.0, t.tab_active);
                                          ui.painter().rect_stroke(
                                              Rect::from_min_max(pos2(r.left(), r.top() - 2.0), r.max),
-@@ -252,10 +392,10 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
+@@ -252,10 +393,10 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                                      } else if resp.hovered() {
                                          ui.painter().rect_filled(r, 4.0, t.hover);
                                      }
@@ -4415,7 +4522,7 @@ index 2c2572b..b8e7575 100644
                                          let band = Rect::from_center_size(pos2(r.center().x, r.bottom() - 3.0), vec2(tw.min(48.0), 2.5));
                                          ui.painter().rect_filled(band, 1.0, t.accent);
                                      }
-@@ -276,13 +416,23 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
+@@ -276,13 +417,23 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                                              app.grid.renaming_tab = None;
                                          }
                                      } else {
@@ -4440,7 +4547,7 @@ index 2c2572b..b8e7575 100644
                                      if resp.double_clicked() {
                                          app.grid.renaming_tab = Some(i);
                                          app.grid.rename_text = name.clone();
-@@ -301,6 +451,10 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
+@@ -301,6 +452,10 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                                              app.run_or_alert("sheet.move", params);
                                          }
                                      }
@@ -4451,7 +4558,7 @@ index 2c2572b..b8e7575 100644
                                      resp.context_menu(|ui| {
                                          ui.set_min_width(180.0);
                                          if ui.button(app.ui.language.tr("Insert Sheet")).clicked() {
-@@ -345,7 +499,7 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
+@@ -345,7 +500,7 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                                          {
                                              app.open_dialog("protectSheet", json!({}));
                                          }
@@ -4460,7 +4567,7 @@ index 2c2572b..b8e7575 100644
                                              ui.close();
                                          }
                                      });
-@@ -353,11 +507,24 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
+@@ -353,11 +508,24 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                              });
                          });
                  });
@@ -4488,7 +4595,7 @@ index 2c2572b..b8e7575 100644
              if !view.show_horizontal_scroll {
                  return;
              }
-@@ -597,15 +764,31 @@ fn status_bar_menu(app: &mut SheetApp, ui: &mut Ui) {
+@@ -597,15 +765,31 @@ fn status_bar_menu(app: &mut SheetApp, ui: &mut Ui) {
  #[cfg(test)]
  mod tests {
      use super::{
