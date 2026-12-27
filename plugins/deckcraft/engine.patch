@@ -2208,7 +2208,7 @@ index 6d7e0d2..4bc1491 100644
          }
          if resp.clicked() {
 diff --git a/crates/ui-egui/src/ribbon.rs b/crates/ui-egui/src/ribbon.rs
-index 90a3869..d416da0 100644
+index 90a3869..11e01b3 100644
 --- a/crates/ui-egui/src/ribbon.rs
 +++ b/crates/ui-egui/src/ribbon.rs
 @@ -8,9 +8,7 @@ use serde_json::{Value, json};
@@ -2249,7 +2249,7 @@ index 90a3869..d416da0 100644
  pub use table::paint_table_style;
  use table::{table_design, table_layout};
  pub use title_bar::{MAC_CONTENT_LEFT, MAC_TITLE_BAR, TITLE_H, title_bar};
-@@ -193,93 +198,187 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
+@@ -193,93 +198,193 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
          let card = Rect::from_min_max(pos2(rect.min.x + 8.0, rect.min.y + 30.0), pos2(rect.max.x - 8.0, rect.min.y + 30.0 + RIBBON_H + 10.0));
          ui.painter().rect_filled(card.translate(vec2(0.0, 1.0)), CornerRadius::same(10), t.card_border);
          ui.painter().rect_filled(card, CornerRadius::same(10), t.card);
@@ -2334,9 +2334,14 @@ index 90a3869..d416da0 100644
 +        .title_bar(false)
 +        .resizable(false)
 +        .anchor(Align2::CENTER_TOP, vec2(0.0, 7.0))
-+        .frame(menu::frame(ctx).inner_margin(0))
++        .frame(egui::Frame::NONE.outer_margin(1))
 +        .fixed_size(vec2(width, height))
 +        .show(ctx, |ui| {
++            // The window reserves the outer stroke. Paint one continuous
++            // surface behind the measured controls, including both gutters.
++            let mut background = ui.painter().clone();
++            background.set_clip_rect(available);
++            let surface = background.add(egui::Shape::Noop);
 +            ui.set_width(width);
 +            ui.spacing_mut().item_spacing = vec2(0., 0.);
 +            let (row, _) = ui.allocate_exact_size(vec2(width, 40.), Sense::hover());
@@ -2409,6 +2414,7 @@ index 90a3869..d416da0 100644
 +                let (card, _) = ui.allocate_exact_size(vec2(width, 86.), Sense::hover());
 +                tool_card(app, ui, card, t);
              }
++            background.set(surface, menu::tool_surface(ctx, ui.min_rect()));
 +        });
 +    if close || !popup_was_open && response.is_some_and(|r| r.response.clicked_elsewhere() && !ctx.any_popup_open() && !egui::Popup::is_any_open(ctx))
 +    {
@@ -2517,7 +2523,7 @@ index 90a3869..d416da0 100644
  }
  
  fn spare_room_id(tab: &str) -> egui::Id {
-@@ -294,11 +393,18 @@ pub(super) fn spare_room(ctx: &egui::Context, tab: &str) -> Option<f32> {
+@@ -294,12 +399,28 @@ pub(super) fn spare_room(ctx: &egui::Context, tab: &str) -> Option<f32> {
  }
  
  /// A chevron over a ribbon edge that scrolls it; `true` on the frame it is clicked.
@@ -2528,18 +2534,30 @@ index 90a3869..d416da0 100644
 +    let resp = ui.interact(rect, ui.scope_id().with(glyph), if enabled { Sense::click() } else { Sense::hover() }).on_hover_text(hint);
 +    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, hint));
      let ink = if resp.hovered() { t.text } else { t.text_dim };
-     ui.painter().rect_filled(rect, CornerRadius::ZERO, t.card);
+-    ui.painter().rect_filled(rect, CornerRadius::ZERO, t.card);
+-    ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, egui::FontId::proportional(18.0), ink);
 +    #[cfg(target_arch = "wasm32")]
 +    {
 +        use crate::workspace::menu::Mark;
-+        let mark = if glyph == "‹" { Mark::ChevronLeft } else { Mark::ChevronRight };
++        // These are transparent hit targets on the rounded tool card.
++        // Only the edge facing the scrolling commands gets a divider.
++        let (mark, rule) = if glyph == "‹" {
++            (Mark::ChevronLeft, rect.with_min_x(rect.right() - 1.))
++        } else {
++            (Mark::ChevronRight, rect.with_max_x(rect.left() + 1.))
++        };
++        ui.painter().rect_filled(rule, 0., t.separator);
 +        mark.paint(ui.painter(), rect.center(), if enabled { ink } else { ink.gamma_multiply(0.45) });
 +    }
 +    #[cfg(not(target_arch = "wasm32"))]
-     ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, egui::FontId::proportional(18.0), ink);
++    {
++        ui.painter().rect_filled(rect, CornerRadius::ZERO, t.card);
++        ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, egui::FontId::proportional(18.0), ink);
++    }
      resp.clicked()
  }
-@@ -360,7 +466,53 @@ pub fn fmt_state(app: &mut SlideApp) -> Value {
+ 
+@@ -360,7 +481,53 @@ pub fn fmt_state(app: &mut SlideApp) -> Value {
      if app.session.active().is_none_or(|d| d.selection.shapes.is_empty() && d.selection.text.is_none()) {
          return json!({});
      }
@@ -4000,7 +4018,7 @@ index 2b25e65..10066c8 100644
  
  #[cfg(test)]
 diff --git a/crates/ui-egui/src/theme.rs b/crates/ui-egui/src/theme.rs
-index 25f10b1..e0f75fb 100644
+index 25f10b1..551b5b1 100644
 --- a/crates/ui-egui/src/theme.rs
 +++ b/crates/ui-egui/src/theme.rs
 @@ -118,13 +118,17 @@ impl Tokens {
@@ -4024,22 +4042,23 @@ index 25f10b1..e0f75fb 100644
      }
  }
  
-@@ -167,6 +171,14 @@ pub fn apply(ctx: &egui::Context, t: &Tokens) {
+@@ -167,6 +171,15 @@ pub fn apply(ctx: &egui::Context, t: &Tokens) {
          s.text_styles.insert(egui::TextStyle::Button, egui::FontId::proportional(13.0));
          s.text_styles.insert(egui::TextStyle::Small, egui::FontId::proportional(11.0));
          s.text_styles.insert(egui::TextStyle::Heading, egui::FontId::proportional(18.0));
 +        #[cfg(target_arch = "wasm32")]
 +        {
 +            s.spacing.menu_margin = egui::Margin::same(4);
-+            s.visuals.menu_corner_radius = CornerRadius::same(10);
-+            s.visuals.popup_shadow = egui::epaint::Shadow { offset: [0, 4], blur: 6, spread: 0, color: Color32::from_black_alpha(26) };
++            // The outer radius includes the one-point popover stroke.
++            s.visuals.menu_corner_radius = CornerRadius::same(11);
++            s.visuals.popup_shadow = egui::epaint::Shadow { offset: [0, 4], blur: 6, spread: 0, color: t.text.gamma_multiply_u8(u8::MAX / 10) };
 +            s.visuals.widgets.open.weak_bg_fill = t.hover;
 +            s.visuals.widgets.open.bg_fill = t.hover;
 +        }
      });
  }
  
-@@ -227,6 +239,20 @@ pub fn font_definitions(extra: &[std::sync::Arc<deckcraft_fonts::FontFace>]) ->
+@@ -227,6 +240,20 @@ pub fn font_definitions(extra: &[std::sync::Arc<deckcraft_fonts::FontFace>]) ->
              }
          }
      }
@@ -4060,7 +4079,7 @@ index 25f10b1..e0f75fb 100644
      add_fallback_faces(&mut defs, extra);
      // The Japanese interface face (the first one when Inter isn't embedded) hints its en and em
      // dashes, bars thinner than a pixel, down to nothing, so they drew as gaps in interface text;
-@@ -251,8 +277,12 @@ pub fn add_fallback_faces(defs: &mut FontDefinitions, faces: &[std::sync::Arc<de
+@@ -251,8 +278,12 @@ pub fn add_fallback_faces(defs: &mut FontDefinitions, faces: &[std::sync::Arc<de
          let mut data = FontData::from_owned(f.data().to_vec());
          data.index = f.index();
          defs.font_data.insert(name.clone(), std::sync::Arc::new(data));
@@ -4111,10 +4130,10 @@ index 238259e..a1df433 100644
          ui.close();
 diff --git a/crates/ui-egui/src/workspace.rs b/crates/ui-egui/src/workspace.rs
 new file mode 100644
-index 0000000..2516ea5
+index 0000000..3ad77fe
 --- /dev/null
 +++ b/crates/ui-egui/src/workspace.rs
-@@ -0,0 +1,1515 @@
+@@ -0,0 +1,1519 @@
 +//! Single-document web layout. The host owns the header and all file navigation.
 +//! These controls operate directly on the active DeckCraft session and its undo stack.
 +
@@ -4152,7 +4171,7 @@ index 0000000..2516ea5
 +    t.text_dim = level(115, 163);
 +    t.separator = level(242, 22);
 +    t.border = level(229, 64);
-+    t.card_border = t.border;
++    t.card_border = t.text.gamma_multiply(0.05);
 +    t.hover = level(245, 23);
 +    t.selected = t.hover;
 +    t.accent = t.text;
@@ -5280,13 +5299,19 @@ index 0000000..2516ea5
 +    use serde_json::Value;
 +
 +    pub(crate) fn frame(ctx: &egui::Context) -> egui::Frame {
-+        let t = Tokens::get(ctx);
-+        egui::Frame::NONE.fill(t.card).corner_radius(10).inner_margin(4).stroke(Stroke::new(1.0, t.separator)).shadow(egui::epaint::Shadow {
-+            offset: [0, 4],
-+            blur: 6,
-+            spread: 0,
-+            color: Color32::from_black_alpha(26),
-+        })
++        egui::Frame::popup(&ctx.global_style())
++    }
++
++    /// The floating tool card uses both popover shadows. Frame's single
++    /// shadow accepts only positive spread, so inset each caster here.
++    pub(crate) fn tool_surface(ctx: &egui::Context, content: Rect) -> egui::Shape {
++        let frame = frame(ctx).inner_margin(0);
++        let shadow = |dy, blur, inset: u8| {
++            // epaint uses a linear feather across the full penumbra.
++            let cast = egui::epaint::Shadow { offset: [0, dy], blur, ..frame.shadow };
++            egui::Shape::from(cast.as_shape(content.shrink(f32::from(inset)), 10 - inset))
++        };
++        egui::Shape::Vec(vec![shadow(2, 6, 2), shadow(4, 9, 1), frame.shadow(egui::epaint::Shadow::NONE).paint(content)])
 +    }
 +
 +    pub(crate) fn init(ui: &mut Ui, width: f32) {
@@ -5297,8 +5322,6 @@ index 0000000..2516ea5
 +        style.spacing.menu_margin = egui::Margin::same(4);
 +        style.spacing.interact_size.y = 28.;
 +        style.spacing.scroll = egui::style::ScrollStyle::thin();
-+        style.visuals.menu_corner_radius = egui::CornerRadius::same(10);
-+        style.visuals.window_stroke = Stroke::new(1., style.visuals.widgets.noninteractive.bg_stroke.color);
 +        style.override_font_id = Some(theme::font(14.));
 +    }
 +
