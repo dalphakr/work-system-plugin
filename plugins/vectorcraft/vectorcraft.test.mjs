@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { describeFileAction, fileActions } from "../craft-kit/menu.ts";
+import { artboardLayout } from "./artboard-preview.ts";
 import { harmless } from "./artwork.ts";
 import { displayDiagnostic } from "./artwork-container.ts";
 import {
@@ -14,7 +15,7 @@ import { captureSettings, restoreSettings } from "./editor-settings.ts";
 import { outputName, outputQueue } from "./outputs.ts";
 import manifest from "./plugin.json" with { type: "json" };
 import { listImages, ProjectImages } from "./project-images.ts";
-import { vectorcraft as app, formats } from "./vectorcraft.ts";
+import { vectorcraft as app, formats, vectorPreview } from "./vectorcraft.ts";
 
 // The shape of command replies was checked in vectorcraft-web 0.26.0.
 function fixture() {
@@ -855,6 +856,168 @@ test("Preview returns content only and print targets all artboards with no sourc
     ),
     false,
   );
+});
+
+test("Attachment overview fits the translated artboard union and keeps page order", () => {
+  const boards = [
+    { x: -512, y: -64, width: 512, height: 512 },
+    { x: 40, y: -64, width: 128, height: 128 },
+    { x: 40, y: 120, width: 128, height: 128 },
+  ];
+  const layout = artboardLayout(boards);
+  assert.equal(layout.aspect, 680 / 512);
+  assert.deepEqual(
+    layout.slots.map((s) => [s.top, s.height]),
+    [
+      ["0%", "100%"],
+      ["0%", "25%"],
+      ["35.9375%", "25%"],
+    ],
+  );
+  assert.equal(Number.parseFloat(layout.slots[1].left), (552 / 680) * 100);
+  assert.deepEqual(
+    artboardLayout(
+      boards.map(({ x, y, width, height }) => ({
+        rect: { x0: x, y0: y, x1: x + width, y1: y + height },
+      })),
+    ),
+    layout,
+  );
+  assert.equal(artboardLayout([boards[0]]), undefined);
+  assert.equal(artboardLayout([boards[0], boards[0]]), undefined);
+  assert.equal(artboardLayout([boards[0], {}]), undefined);
+  assert.equal(
+    artboardLayout([boards[0], { ...boards[1], width: 0 }]),
+    undefined,
+  );
+  assert.equal(
+    artboardLayout(
+      Array.from({ length: 13 }, (_, i) => ({ ...boards[0], x: 512 * i })),
+    ),
+    undefined,
+  );
+});
+
+test("Illustrator, EPS and legacy previews reuse the read-only renderer and preserve every page", async (t) => {
+  const pdf = new TextEncoder().encode("%PDF-1.7\n%%EOF");
+  const data = Buffer.from(pdf).toString("base64");
+  const signal = new AbortController().signal;
+  const boards = [0, 100].map((x) => ({
+    name: "Board",
+    x,
+    y: 0,
+    width: 80,
+    height: 60,
+  }));
+  const previous = globalThis.document;
+  t.after(() => {
+    if (previous === undefined) delete globalThis.document;
+    else globalThis.document = previous;
+  });
+  globalThis.document = {
+    createElement(tag) {
+      assert.equal(tag, "div");
+      return {
+        querySelector(selector) {
+          assert.equal(selector, ":scope > .craft-pages");
+          return this.stack;
+        },
+      };
+    },
+  };
+  let pageCount = 2;
+  const renderer = async (root, blob, active) => {
+    active.throwIfAborted();
+    assert.equal(blob.type, "application/pdf");
+    assert.deepEqual(new Uint8Array(await blob.arrayBuffer()), pdf);
+    root.stack = {
+      children: Array.from({ length: pageCount }, (_, i) => ({
+        dataset: { page: String(i + 1) },
+        style: {},
+      })),
+      querySelectorAll(selector) {
+        assert.equal(selector, ":scope > [data-page]");
+        return this.children;
+      },
+      style: {
+        setProperty(name, value) {
+          this[name] = value;
+        },
+      },
+      classList: new Set(),
+    };
+  };
+  const preview = vectorPreview(renderer);
+  for (const ext of ["ai", "eps", "epsf", "vectorcraft", "drawcraft"]) {
+    const { page, docs, commands } = fixture();
+    const name = `Drawing.${ext}`;
+    page.opened = {
+      format:
+        ext === "ai" ? "ai" : ext.startsWith("eps") ? "eps" : "vectorcraft",
+    };
+    await app.ready(page, { preview: true });
+    await app.open(page, name, "QQ==");
+    page.output = {
+      bytes: pdf.length,
+      format: "pdf",
+      dataBase64: data,
+      warnings: [],
+    };
+    const request = {
+      name,
+      signal,
+      bytes: new Uint8Array(),
+      engine: async () => page,
+    };
+    assert.deepEqual(await preview(request), pdf);
+    docs[0].artboards = boards;
+    const root = await preview(request);
+    assert.equal(root.className, "vc-artboards");
+    assert.ok(root.stack.classList.has("vc-overview"));
+    assert.equal(root.stack.style["--vc-aspect"], "3");
+    assert.deepEqual(
+      root.stack.children.map((c) => c.style),
+      artboardLayout(boards).slots,
+    );
+    assert.deepEqual(await app.print(page, name), pdf);
+    assert.ok(
+      commands.every((c) =>
+        ["document.open", "document.export"].includes(c.command),
+      ),
+    );
+  }
+  const bytes = new TextEncoder().encode(
+    JSON.stringify({
+      format: "vectorcraft",
+      version: 5,
+      pdfCompatible: true,
+      document: {
+        artboards: boards.map(({ x, y, width, height }) => ({
+          rect: { x0: x, y0: y, x1: x + width, y1: y + height },
+        })),
+      },
+      pdf: { mime: "application/pdf", data },
+    }),
+  );
+  const embedded = {
+    name: "Drawing.vectorcraft",
+    bytes,
+    signal,
+    engine: () => assert.fail("Embedded PDF should skip engine startup"),
+  };
+  assert.ok((await preview(embedded)).stack.classList.has("vc-overview"));
+  pageCount = 3;
+  const fallback = await preview(embedded);
+  assert.equal(fallback.stack.children.length, 3);
+  assert.equal(fallback.stack.classList.size, 0);
+  const abort = new AbortController();
+  const interrupted = vectorPreview(async (...args) => {
+    await renderer(...args);
+    abort.abort();
+  });
+  await assert.rejects(interrupted({ ...embedded, signal: abort.signal }), {
+    name: "AbortError",
+  });
 });
 
 test("the actual File registry separates encoding, image placement and host-only commands", async (t) => {

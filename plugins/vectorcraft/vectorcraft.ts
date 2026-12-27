@@ -6,6 +6,7 @@ import type {
 } from "@work-system/craft-plugin-kit/types";
 import { z } from "zod";
 import { fromBase64 } from "../craft-kit/bytes.ts";
+import { type PageRenderer, previewPdf } from "./artboard-preview.ts";
 import { harmless, openArtwork } from "./artwork.ts";
 import { checkedOverwrite, displayDiagnostic } from "./artwork-container.ts";
 import { trackSettings } from "./editor-settings.ts";
@@ -246,7 +247,7 @@ function embeddedPdf(bytes: Uint8Array) {
       new TextDecoder().decode(pdf.subarray(0, 5)) === "%PDF-" &&
       new TextDecoder().decode(pdf.subarray(-1024)).includes("%%EOF")
     )
-      return pdf;
+      return { pdf, artboards: data.document.artboards as unknown[] };
   } catch {
     // The drawing reader reports malformed input.
   }
@@ -273,7 +274,39 @@ async function renderArtboards(page: CraftPage, name: string) {
   const after = await active(page);
   if (after.current !== current || after.doc.revision !== doc.revision)
     throw Error("The drawing changed while preparing to print.");
-  return decoded(pdf);
+  return { pdf: decoded(pdf), artboards: doc.artboards };
+}
+
+export function vectorPreview(
+  render?: PageRenderer,
+): NonNullable<CraftAdapter["preview"]> {
+  return async ({ name, bytes, signal, engine }) => {
+    signal.throwIfAborted();
+    if (/\.(vectorcraft|drawcraft)$/i.test(name)) {
+      const embedded = embeddedPdf(bytes);
+      if (embedded)
+        return previewPdf(embedded.pdf, embedded.artboards, signal, render);
+    }
+    if (
+      (/\.png$/i.test(name) &&
+        bytes.length >= 8 &&
+        [137, 80, 78, 71, 13, 10, 26, 10].every((n, i) => bytes[i] === n)) ||
+      (/\.jpe?g$/i.test(name) &&
+        bytes[0] === 255 &&
+        bytes[1] === 216 &&
+        bytes[2] === 255) ||
+      (/\.pdf$/i.test(name) &&
+        new TextDecoder().decode(bytes.subarray(0, 5)) === "%PDF-")
+    )
+      return bytes;
+    const page = await engine();
+    signal.throwIfAborted();
+    if (!previews.has(page))
+      throw new Error("Preview unavailable for this file.");
+    const result = await renderArtboards(page, name);
+    signal.throwIfAborted();
+    return previewPdf(result.pdf, result.artboards, signal, render);
+  };
 }
 
 export const vectorcraft: CraftAdapter = {
@@ -531,33 +564,10 @@ export const vectorcraft: CraftAdapter = {
       exportArt,
     );
   },
-  async preview({ name, bytes, signal, engine }) {
-    signal.throwIfAborted();
-    if (/\.(vectorcraft|drawcraft)$/i.test(name)) {
-      const pdf = embeddedPdf(bytes);
-      if (pdf) return pdf;
-    }
-    if (
-      (/\.png$/i.test(name) &&
-        bytes.length >= 8 &&
-        [137, 80, 78, 71, 13, 10, 26, 10].every((n, i) => bytes[i] === n)) ||
-      (/\.jpe?g$/i.test(name) &&
-        bytes[0] === 255 &&
-        bytes[1] === 216 &&
-        bytes[2] === 255) ||
-      (/\.pdf$/i.test(name) &&
-        new TextDecoder().decode(bytes.subarray(0, 5)) === "%PDF-")
-    )
-      return bytes;
-    const page = await engine();
-    signal.throwIfAborted();
-    if (!previews.has(page))
-      throw new Error("Preview unavailable for this file.");
-    const result = await renderArtboards(page, name);
-    signal.throwIfAborted();
-    return result;
+  preview: vectorPreview(),
+  async print(page, name) {
+    return (await renderArtboards(page, name)).pdf;
   },
-  print: renderArtboards,
   async save(page) {
     const start = active(page);
     const { current, bytes, snapshot } = await checkedOverwrite(() =>

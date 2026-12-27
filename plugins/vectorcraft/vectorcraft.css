@@ -143,3 +143,55 @@
   outline: 2px solid var(--ring);
   outline-offset: -2px;
 }
+
+/* Only Vector's attachment frame. Fit both dimensions of the content box,
+   even when the file is an embedded PDF or the engine exported the pages. */
+#craft-root[data-preview="true"] #craft-preview {
+  padding: 12px;
+  overflow: hidden;
+  background: var(--muted);
+}
+
+#craft-preview .vc-artboards,
+#craft-preview .craft-pages {
+  width: 100%;
+  height: 100%;
+}
+#craft-preview .vc-artboards {
+  container-type: size;
+  position: relative;
+}
+
+#craft-preview .craft-pages {
+  grid-template-columns: minmax(0, 1fr);
+  grid-auto-rows: 100%;
+  gap: 12px;
+  overflow: auto;
+  scroll-snap-type: y proximity;
+}
+#craft-preview .craft-pages > div {
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  scroll-snap-align: start;
+}
+#craft-preview .craft-pages > div > canvas {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+#craft-preview .craft-pages.vc-overview {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  display: block;
+  width: min(100cqw, calc(100cqh * var(--vc-aspect)));
+  height: min(100cqh, calc(100cqw / var(--vc-aspect)));
+  overflow: hidden;
+}
+#craft-preview .vc-overview > div {
+  position: absolute;
+}
