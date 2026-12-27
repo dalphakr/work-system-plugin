@@ -7,7 +7,7 @@ import type {
 import { z } from "zod";
 import { fromBase64 } from "../craft-kit/bytes.ts";
 import { harmless, openArtwork } from "./artwork.ts";
-import { checkedOverwrite } from "./artwork-container.ts";
+import { checkedOverwrite, displayDiagnostic } from "./artwork-container.ts";
 import { trackSettings } from "./editor-settings.ts";
 import { exportedArtwork, outputName, outputQueue } from "./outputs.ts";
 import manifest from "./plugin.json" with { type: "json" };
@@ -179,8 +179,10 @@ async function encoded(
     output.linked?.length
   )
     throw Error(
-      output.warnings[0] ??
-        "The save requires other files or a different format.",
+      displayDiagnostic(
+        output.warnings[0] ??
+          "The save requires other files or a different format.",
+      ),
     );
   return output;
 }
@@ -442,7 +444,7 @@ export const vectorcraft: CraftAdapter = {
       {},
     );
     if (editable) writableName = name;
-    const warning = file.warnings[0];
+    const warning = displayDiagnostic(file.warnings[0] ?? "");
     if (warning)
       await page.request("ui.set", { status: warning }).catch(() => {});
     if (!host) return;
@@ -456,7 +458,7 @@ export const vectorcraft: CraftAdapter = {
     const enabled = () => readable() && !readOnly && writableName === name;
     const images = new ProjectImages(page, host, workspace, doc.uid, enabled);
     // Clear a previous file's import notice when switching resources.
-    if (warning || previous?.importWarning) workspace.notice(warning ?? "");
+    if (warning || previous?.importWarning) workspace.notice(warning);
     async function exportArt(extension: string) {
       // Both native suffixes use the same lossless VectorCraft encoder.
       const format = extension === "drawcraft" ? "vectorcraft" : extension;

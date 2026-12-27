@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { describeFileAction, fileActions } from "../craft-kit/menu.ts";
+import { harmless } from "./artwork.ts";
+import { displayDiagnostic } from "./artwork-container.ts";
 import {
   boardActions,
   editorMenu,
@@ -225,6 +227,57 @@ test("select and center an anchor, flag deleted ids, bound the model context", a
   assert.equal(context.structured.selectionCount, 300);
   assert.ok(JSON.stringify((await app.selection(page)).data).length < 4096);
   assert.deepEqual(await app.fileShortcuts(page), ["Cmd+N", "Cmd+S"]);
+});
+
+test("the brush warning uses Vector in the UI but the import guard requires the original diagnostic", async () => {
+  const raw =
+    "brushes VectorCraft can't read yet were left out of the Brushes panel (3)";
+  const shown =
+    "brushes Vector can't read yet were left out of the Brushes panel (3)";
+  const warnings = Object.freeze([raw]);
+  assert.equal(harmless(warnings), true);
+  assert.equal(harmless([shown]), false);
+  assert.equal(
+    harmless([
+      raw,
+      "a blend VectorCraft couldn't read as a live blend comes in as its drawn steps",
+    ]),
+    false,
+  );
+  const { page } = fixture();
+  page.opened = { format: "eps", warnings };
+  const notices = [];
+  page.request = async (method, params) => notices.push([method, params]);
+  await app.open(page, "Drawing.eps", "JSFQ");
+  assert.deepEqual(notices, [["ui.set", { status: shown }]]);
+  assert.equal(warnings[0], raw);
+  assert.equal(app.canSaveOpened("Drawing.eps"), false);
+});
+
+test("status text distinguishes application diagnostics from names and file formats", () => {
+  assert.equal(
+    displayDiagnostic(
+      "a blend VectorCraft couldn't read as a live blend comes in as its drawn steps",
+    ),
+    "a blend Vector couldn't read as a live blend comes in as its drawn steps",
+  );
+  assert.equal(
+    displayDiagnostic(
+      "it uses `VectorCraft`, which VectorCraft's PostScript reader doesn't know",
+    ),
+    "it uses `VectorCraft`, which Vector's PostScript reader doesn't know",
+  );
+  for (const raw of [
+    "VectorCraft (.vectorcraft)",
+    "VectorCraft Template",
+    "VectorCraft Defaults",
+    "VectorCraft, editing data for Illustrator",
+    "“VectorCraft reads.ai”",
+    "Copyright VectorCraft",
+    "VectorCraft files and templates",
+  ]) {
+    assert.equal(displayDiagnostic(raw), raw);
+  }
 });
 
 test("older embedded AI and EPS require clean input and a single safe output", async () => {
@@ -901,6 +954,19 @@ test("the actual File registry separates encoding, image placement and host-only
     false,
   );
   assert.deepEqual(notices, []);
+  const raw =
+    "brushes VectorCraft can't read yet were left out of the Brushes panel (1)";
+  workspace.resourceUri = "ws-file://Q/Drawing.eps";
+  page.opened = { format: "eps", warnings: [raw] };
+  await app.open(page, "Drawing.eps", "JSFQ");
+  assert.deepEqual(notices, [
+    "brushes Vector can't read yet were left out of the Brushes panel (1)",
+  ]);
+  assert.equal(page.opened.warnings[0], raw);
+  workspace.resourceUri = "ws-file://Q/Art.svg";
+  page.opened = { format: "svg" };
+  await app.open(page, "Art.svg", "PHN2Zy8+");
+  assert.equal(notices.at(-1), "");
   await assert.rejects(app.open(page, "Art.svg", "bad"));
   assert.equal(fileActions().length, 0);
 });

@@ -248,7 +248,7 @@ index 5652fb6..ff54b1e 100644
  mod ai_ops;
  pub mod dcs;
 diff --git a/crates/ui-egui/src/app.rs b/crates/ui-egui/src/app.rs
-index 5a962a0..54514fd 100644
+index 5a962a0..01def0a 100644
 --- a/crates/ui-egui/src/app.rs
 +++ b/crates/ui-egui/src/app.rs
 @@ -793,44 +793,45 @@ impl VectorcraftApp {
@@ -351,6 +351,32 @@ index 5a962a0..54514fd 100644
          crate::font_studio::show(self, &ctx);
          chrome::set_control_bar_place(&mut self.ui, control_bar_place);
          if shown.screen_mode != given {
+@@ -1015,6 +1018,10 @@ pub(crate) fn root_env(prefs: &vectorcraft_engine::Prefs, native_ppp: f32, print
+     let (theme, mode, accent) = theme::root_theme(prefs);
+     let scaling = applied_ui_scaling(prefs.ui_scaling);
+     let mut root = RootEnv::new().theme(theme).mode(mode).accent(accent).scale(Scale::new(scaling)).tooltips(prefs.show_tool_tips);
++    #[cfg(target_arch = "wasm32")]
++    if let Some(def) = theme::project_theme(root.theme_id()) {
++        root = root.library_theme(def);
++    }
+     // Painted tool cursors grow with UI Scaling only when Scale Cursor Proportional to UI is on.
+     root = root.cursor_follows_zoom(prefs.scale_cursor_with_ui);
+     // The Selection, Direct Selection and Hand pointers, the drawing crosshairs and the tool cursors draw in black and
+diff --git a/crates/ui-egui/src/brand.rs b/crates/ui-egui/src/brand.rs
+index 71c8835..f871540 100644
+--- a/crates/ui-egui/src/brand.rs
++++ b/crates/ui-egui/src/brand.rs
+@@ -6,6 +6,10 @@ use std::sync::{Arc, OnceLock};
+ 
+ use egui::{Color32, ColorImage};
+ 
++/// Product-facing command and panel title. The original name remains in
++/// the engine's credits, format labels, presets and file metadata.
++pub(crate) const HELP_TITLE: &str = if cfg!(target_arch = "wasm32") { "Vector help…" } else { "VectorCraft Help…" };
++
+ /// 128 px: sharp at 44 pt on a 2× display.
+ const ICON_PNG: &[u8] = include_bytes!("../../../assets/app-icon/hicolor/128x128/apps/ai.storyteller.vectorcraft.png");
+ 
 diff --git a/crates/ui-egui/src/canvas.rs b/crates/ui-egui/src/canvas.rs
 index 6f327a3..1aaa0f0 100644
 --- a/crates/ui-egui/src/canvas.rs
@@ -582,6 +608,111 @@ index ff06431..8895d3f 100644
 +        commit_artboard_name(app, i, &draft);
 +    }
 +}
+diff --git a/crates/ui-egui/src/canvas/overlays.rs b/crates/ui-egui/src/canvas/overlays.rs
+index 88f9318..295e031 100644
+--- a/crates/ui-egui/src/canvas/overlays.rs
++++ b/crates/ui-egui/src/canvas/overlays.rs
+@@ -199,6 +199,8 @@ pub struct ToolMarksStyle {
+     dark: StyleColor,
+     /// Text on the pill.
+     ink: StyleColor,
++    /// The inside of an unselected anchor, curve point or hollow handle.
++    handle_fill: StyleColor,
+     /// The selection ring of a stop chip.
+     accent: StyleColor,
+     /// Around a measure's text.
+@@ -237,6 +239,7 @@ impl Component for ToolMarks<'_> {
+             metrics: Metrics::new(),
+             dark: cx.color(tokens.color.overlay.halo),
+             ink: cx.color(tokens.color.text.on_strong),
++            handle_fill: cx.color(tokens.color.overlay.handle_fill),
+             accent: cx.color(tokens.color.accent.solid),
+             pad: Vec2::new(tokens.space.pad.control, tokens.space.gap.tight),
+             radius: UiTokens::corner(tokens.shape.radius.control),
+@@ -299,11 +302,11 @@ fn paint(draw: &Draw<'_>, view: &CanvasView, overlays: &[Overlay], options: &Pat
+             Overlay::Anchor { p, color, filled, size } => {
+                 let size = options.anchor_size.unwrap_or(*size);
+                 let shape = PaintShape::Rect(ScreenRect::from_center_size(view.to_screen(*p), Vec2::splat(size)), CornerRadius::ZERO);
+-                marker(draw, &shape, data(*color), *filled);
++                marker(draw, &shape, data(*color), *filled, style);
+             }
+             Overlay::CurvePoint { p, color, filled, size } => {
+                 let size = options.anchor_size.unwrap_or(*size);
+-                marker(draw, &PaintShape::Circle(view.to_screen(*p), size / 2.0), data(*color), *filled);
++                marker(draw, &PaintShape::Circle(view.to_screen(*p), size / 2.0), data(*color), *filled, style);
+             }
+             Overlay::Handle { p, color } => handle_end(draw, view.to_screen(*p), data(*color), options, style),
+             // The pasteboard names an artboard, so its label is not drawn twice.
+@@ -622,10 +625,13 @@ fn dashes_from(pattern: Dashes, from: f64) -> Dashes {
+     pattern.phase(phase as f32)
+ }
+ 
+-/// An anchor or curve point: filled in `color` when selected, else a white body with a `color` edge.
+-fn marker(draw: &Draw<'_>, shape: &PaintShape, color: DataColor, filled: bool) {
+-    draw.data_fill(shape, if filled { color } else { DataColor::new(Color32::WHITE) });
+-    if !filled {
++/// Selected anchors keep their layer color. Hollow markers use the same
++/// theme fill as the transform box and live corner widgets.
++fn marker(draw: &Draw<'_>, shape: &PaintShape, color: DataColor, filled: bool, style: &ToolMarksStyle) {
++    if filled {
++        draw.data_fill(shape, color);
++    } else {
++        draw.fill(shape, style.handle_fill);
+         draw.stroke(shape, StrokeWidth::Thin, color);
+     }
+ }
+@@ -636,7 +642,7 @@ fn handle_end(draw: &Draw<'_>, c: Pos2, color: DataColor, options: &PathOptionsS
+     let anchor = options.anchor_size.unwrap_or(style.small);
+     let r = super::selection::handle_end_side(options.handles, anchor, style.small, style.large) / 2.0;
+     match options.handles {
+-        HandleStyle::Hollow => marker(draw, &PaintShape::Circle(c, r), color, false),
++        HandleStyle::Hollow => marker(draw, &PaintShape::Circle(c, r), color, false, style),
+         _ => draw.data_fill(&PaintShape::Circle(c, r), color),
+     }
+ }
+diff --git a/crates/ui-egui/src/canvas/overlays/tests.rs b/crates/ui-egui/src/canvas/overlays/tests.rs
+index 5097168..327ff00 100644
+--- a/crates/ui-egui/src/canvas/overlays/tests.rs
++++ b/crates/ui-egui/src/canvas/overlays/tests.rs
+@@ -258,6 +258,7 @@ fn marks_style() -> ToolMarksStyle {
+     ToolMarksStyle {
+         metrics: Metrics::new(),
+         dark: StyleColor(Color32::BLACK),
++        handle_fill: StyleColor(Color32::WHITE),
+         ink: StyleColor(Color32::WHITE),
+         accent: StyleColor(Color32::BLUE),
+         pad: Vec2::ZERO,
+@@ -280,6 +281,30 @@ fn circles(shapes: &[egui::Shape]) -> Vec<egui::epaint::CircleShape> {
+     out
+ }
+ 
++#[test]
++fn hollow_markers_use_the_interface_background_while_solid_marks_keep_their_color() {
++    use craft::i18n::Direction;
++    use craft::theme::{Contrast, Mode};
++    use craft::ui::style::Ink;
++    use craft::ui::testing::Frames;
++    use craft::ui::testing::style::{paint_frame, tokens};
++    let mut frames = Frames::new();
++    let mut style = marks_style();
++    let dark = Color32::from_gray(10);
++    style.handle_fill = StyleColor(dark);
++    let marks = [
++        Overlay::CurvePoint { p: Point::new(80., 100.), color: [0, 0, 255], filled: false, size: 7. },
++        Overlay::CurvePoint { p: Point::new(100., 100.), color: [0, 0, 255], filled: true, size: 7. },
++    ];
++    let (shapes, _) = paint_frame(&mut frames, &tokens(Mode::Dark, Contrast::Standard), Direction::Ltr, Ink::OnPanel, |draw| {
++        paint(draw, &view(), &marks, &PathOptionsSettings::default(), &style);
++    });
++    let dots = circles(&shapes);
++    assert!(dots.iter().any(|d| d.fill == dark));
++    assert!(dots.iter().any(|d| d.fill == Color32::BLUE));
++    assert!(!dots.iter().any(|d| d.fill == Color32::WHITE));
++}
++
+ // The tools' marks size a direction handle's end with the anchors, as the canvas's anchor marks do: as wide as an
+ // anchor at the Path Options' anchor size with Solid and Hollow handles, and bigger as the theme's large handle end is
+ // than its small one with Large handles.
 diff --git a/crates/ui-egui/src/control.rs b/crates/ui-egui/src/control.rs
 index 6647757..b3cd930 100644
 --- a/crates/ui-egui/src/control.rs
@@ -1682,6 +1813,30 @@ index 9ef0118..2d77265 100644
          ];
          match own.into_iter().flatten().find(|id| host.stack().is_top(*id)) {
              Some(parent) => {
+diff --git a/crates/ui-egui/src/i18n.rs b/crates/ui-egui/src/i18n.rs
+index 61bba80..949be00 100644
+--- a/crates/ui-egui/src/i18n.rs
++++ b/crates/ui-egui/src/i18n.rs
+@@ -392,6 +392,19 @@ pub fn has(lang: Lang, s: &str) -> bool {
+ 
+ /// Translate an English UI string into the current language ([`tr`] with [`current`]).
+ pub fn t(s: &str) -> &str {
++    // Adapt the UI templates before interpolating user names or filenames.
++    #[cfg(target_arch = "wasm32")]
++    let s = match s {
++        "VectorCraft read this script without running it." => "Vector read this script without running it.",
++        "VectorCraft copies the fonts to {folder}." => "Vector copies the fonts to {folder}.",
++        "VectorCraft is in Safe Mode: no plug-ins load or run until it starts normally." => {
++            "Vector is in Safe Mode: no plug-ins load or run until it starts normally."
++        }
++        "Opening it left out what VectorCraft can't read yet ({what}), so replacing it loses that for good. Save under another name to keep it." => {
++            "Opening it left out what Vector can't read yet ({what}), so replacing it loses that for good. Save under another name to keep it."
++        }
++        other => other,
++    };
+     tr(current(), s)
+ }
+ 
 diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
 index 760bfd1..4798694 100644
 --- a/crates/ui-egui/src/lib.rs
@@ -1729,7 +1884,7 @@ index 152dea1..bfadba4 100644
          let panel = p.get("panel").and_then(Value::as_str).and_then(normalize_panel).unwrap_or_default();
          if app.ui.open_panel.as_deref() == Some(panel) {
 diff --git a/crates/ui-egui/src/menus/tree.rs b/crates/ui-egui/src/menus/tree.rs
-index 16f6ea3..389f99d 100644
+index 16f6ea3..93b12c5 100644
 --- a/crates/ui-egui/src/menus/tree.rs
 +++ b/crates/ui-egui/src/menus/tree.rs
 @@ -50,6 +50,23 @@ impl Listed {
@@ -1756,6 +1911,28 @@ index 16f6ea3..389f99d 100644
      tree
  }
  
+@@ -867,7 +884,7 @@ fn built_in_tree(english_names: bool, listed: &Listed) -> Vec<(&'static str, Vec
+                 c("VectorCraft on getartcraft.com", "help.appPage"),
+                 c("VectorCraft on GitHub", "help.github"),
+                 Sep,
+-                c("VectorCraft Help…", "help.discover"),
++                c(crate::brand::HELP_TITLE, "help.discover"),
+                 c("Safe Mode…", "help.safeMode"),
+                 c("Copy Troubleshooting Info", "help.copyTroubleshootingInfo"),
+                 Sep,
+diff --git a/crates/ui-egui/src/menus/ui_commands.rs b/crates/ui-egui/src/menus/ui_commands.rs
+index d4218f8..c2fdbf9 100644
+--- a/crates/ui-egui/src/menus/ui_commands.rs
++++ b/crates/ui-egui/src/menus/ui_commands.rs
+@@ -1176,7 +1176,7 @@ pub const UI_COMMANDS: &[(&str, &str, &str, &str)] = &[
+     ),
+     (
+         "help.discover",
+-        "VectorCraft Help…",
++        crate::brand::HELP_TITLE,
+         "F1",
+         "{query?: string (at most 1024 characters, VectorCraft's limit)} show the Help panel without toggling it closed; a supplied query searches tools, menu commands, and built-in tutorials; omission keeps the current search. Returns {query, results: [{kind: tool|command|tutorial, id, label, path, shortcut}], selected: index|null}",
+     ),
 diff --git a/crates/ui-egui/src/palette.rs b/crates/ui-egui/src/palette.rs
 index dc5da44..b2d8c25 100644
 --- a/crates/ui-egui/src/palette.rs
@@ -2895,6 +3072,47 @@ index 0000000..09bd867
 +    }
 +    ui.add_space(12.);
 +}
+diff --git a/crates/ui-egui/src/prefs_dialog/model.rs b/crates/ui-egui/src/prefs_dialog/model.rs
+index 5ac016c..15b668b 100644
+--- a/crates/ui-egui/src/prefs_dialog/model.rs
++++ b/crates/ui-egui/src/prefs_dialog/model.rs
+@@ -369,7 +369,35 @@ impl Live<'_> {
+     /// A row's help: its notes, then the setting's sentence, one paragraph each.
+     fn help(&self, key: &str) -> Option<&'static str> {
+         let mut paragraphs = self.notes(key);
+-        paragraphs.extend(descriptions::description(key).map(|d| tl!(d).to_string()));
++        if let Some(description) = descriptions::description(key) {
++            let text = tl!(description);
++            // Limit the product name to application behavior. Keep the
++            // native format, historical versions and folder names verbatim.
++            #[cfg(target_arch = "wasm32")]
++            if matches!(
++                key,
++                "runStartupScripts"
++                    | "lockGuidesByDefault"
++                    | "scratchPrimary"
++                    | "scratchSecondary"
++                    | "systemTitleBar"
++                    | "appTitleBar"
++                    | "scaleCursorWithUi"
++                    | "renderThreads"
++                    | "recoveryFolder"
++                    | "recentFilesCount"
++                    | "hostSaveInPlace"
++                    | "copyAicb"
++                    | "aicbMode"
++                    | "pasteTextFormatting"
++            ) {
++                paragraphs.push(text.replacen("VectorCraft", "Vector", 1));
++            } else {
++                paragraphs.push(text.to_owned());
++            }
++            #[cfg(not(target_arch = "wasm32"))]
++            paragraphs.push(text.to_owned());
++        }
+         (!paragraphs.is_empty()).then(|| intern(paragraphs.join("\n")))
+     }
+ 
 diff --git a/crates/ui-egui/src/shortcuts.rs b/crates/ui-egui/src/shortcuts.rs
 index 9f234ac..d2ae431 100644
 --- a/crates/ui-egui/src/shortcuts.rs
@@ -2930,7 +3148,7 @@ index 9f234ac..d2ae431 100644
      // them: a dialog that covers the canvas drops the key here, while one that keeps the canvas open for a live
      // preview still takes it. The key stage has already consumed the chord.
 diff --git a/crates/ui-egui/src/state.rs b/crates/ui-egui/src/state.rs
-index e2afc0b..7c8ed11 100644
+index e2afc0b..41f9069 100644
 --- a/crates/ui-egui/src/state.rs
 +++ b/crates/ui-egui/src/state.rs
 @@ -89,6 +89,10 @@ pub struct View {
@@ -2953,6 +3171,15 @@ index e2afc0b..7c8ed11 100644
              fit_unread: false,
              rect: egui::Rect::NOTHING,
              request: None,
+@@ -352,7 +358,7 @@ pub const ICON_PANELS: &[(&str, &str, &str)] = &[
+     (crate::panels::variables::ID, "Variables", "chart-column"),
+     (crate::panels::script_console::ID, "Script Console", "message-circle"),
+     (crate::panels::learn::ID, "Learn", "graduation-cap"),
+-    (crate::panels::discover::ID, "VectorCraft Help…", "search"),
++    (crate::panels::discover::ID, crate::brand::HELP_TITLE, "search"),
+     (crate::panels::retype::ID, "Retype", "type"),
+     (crate::addons::cleanup::ID, "Artwork Cleanup", "sparkles"),
+     (crate::addons::color::ID, "Color Effects", "sun"),
 @@ -1666,7 +1672,7 @@ impl Default for UiState {
              control_bar_hidden_groups: Default::default(),
              toolbar_compact: false,
@@ -2986,10 +3213,45 @@ index e2afc0b..7c8ed11 100644
              brush_key_color_pick: None,
              rearrange_placement: None,
 diff --git a/crates/ui-egui/src/theme.rs b/crates/ui-egui/src/theme.rs
-index efd48d3..36a8dba 100644
+index efd48d3..2754900 100644
 --- a/crates/ui-egui/src/theme.rs
 +++ b/crates/ui-egui/src/theme.rs
-@@ -217,7 +217,33 @@ const SIZES: &[u8] = br#"{
+@@ -145,6 +145,34 @@ pub fn root_theme(prefs: &Prefs) -> (ThemeId, ModeChoice, Option<Rgba>) {
+     }
+ }
+ 
++/// Work System uses the same background for panel chrome and hollow
++/// selection handles. Keep the original themes and document paints intact.
++#[cfg(any(target_arch = "wasm32", test))]
++pub(crate) const PROJECT_DARK_BACKGROUND: u8 = 10;
++
++#[cfg(any(target_arch = "wasm32", test))]
++pub(crate) fn project_theme(id: &ThemeId) -> Option<Arc<craft::theme::ThemeDef>> {
++    use craft::theme::{ColorToken, ThemeDef};
++
++    // Root token resolution caches by Arc identity. Only clone a definition
++    // when the user actually switches to a different theme.
++    thread_local! {
++        static CURRENT: std::cell::RefCell<Option<Arc<ThemeDef>>> = const { std::cell::RefCell::new(None) };
++    }
++    CURRENT.with(|cached| {
++        let mut slot = cached.borrow_mut();
++        if let Some(theme) = slot.as_ref().filter(|t| t.id == *id) {
++            return Some(Arc::clone(theme));
++        }
++        let mut theme = craft::theme::builtins().iter().find(|t| t.id == *id)?.clone();
++        let g = PROJECT_DARK_BACKGROUND;
++        theme.pins.dark.colors.insert(ColorToken::OverlayHandleFill, Rgba::rgb(g, g, g));
++        let theme = Arc::new(theme);
++        *slot = Some(Arc::clone(&theme));
++        Some(theme)
++    })
++}
++
+ /// The app's sizes over the framework's size sets (`sizes.json`): push buttons have the app's 4-point corners
+ /// where the sets give pills, the Home title is 24-point on a 29-point line (its nominal 26 points on 32 at the 92%
+ /// the body type below is set at) with a 36-point call to action, 28-point New and Open with 16
+@@ -217,7 +245,33 @@ const SIZES: &[u8] = br#"{
  /// The app's sizes ([`SIZES`]) as one shared value: the token cache tells a change of sizes by its pointer, so a
  /// new value each frame would resolve the tokens again each frame.
  pub fn app_sizes() -> Arc<AppSizes> {
@@ -3024,6 +3286,35 @@ index efd48d3..36a8dba 100644
      #[cfg(test)]
      if let Some(sizes) = SIZES_IN_TEST.with(|sizes| sizes.borrow().clone()) {
          return sizes;
+@@ -266,6 +320,28 @@ pub fn mono(size: f32) -> FontId {
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn project_handles_follow_brightness_without_recoloring_the_canvas() {
++        use craft::theme::{Appearance, Contrast, Mode, Size, TextSize, resolve};
++        let mut prefs = Prefs::default();
++        for scheme in Scheme::ALL {
++            prefs.ui_color_scheme = scheme.id().into();
++            for brightness in Brightness::ALL {
++                prefs.ui_brightness = brightness.id().into();
++                let (id, mode, _) = root_theme(&prefs);
++                let def = project_theme(&id).expect("editor theme");
++                assert!(Arc::ptr_eq(&def, &project_theme(&id).expect("cached theme")));
++                let mode = if matches!(mode, ModeChoice::Dark) { Mode::Dark } else { Mode::Light };
++                let appearance =
++                    Appearance { mode, contrast: Contrast::Standard, size: Size::Compact, text_size: TextSize::default(), reduced_motion: false };
++                let before = craft::theme::builtins().iter().find(|t| t.id == id).expect("built-in");
++                let colors = resolve(&def, appearance, None).tokens.color;
++                assert_eq!(colors.overlay.handle_fill, if mode == Mode::Dark { Rgba::rgb(10, 10, 10) } else { Rgba::WHITE });
++                assert_eq!(colors.surface.canvas, resolve(before, appearance, None).tokens.color.surface.canvas);
++            }
++        }
++    }
++
+     /// Preferences saves a brightness by its id, and old settings files hold its label, in any
+     /// case; any other text is not a brightness.
+     #[test]
 diff --git a/crates/ui-egui/src/toolbar.rs b/crates/ui-egui/src/toolbar.rs
 index 7c58ec6..a83ba12 100644
 --- a/crates/ui-egui/src/toolbar.rs
@@ -4146,10 +4437,10 @@ HcmV?d00001
 
 diff --git a/crates/ui-egui/src/work_system/chrome.rs b/crates/ui-egui/src/work_system/chrome.rs
 new file mode 100644
-index 0000000..99f2f27
+index 0000000..df1ba4b
 --- /dev/null
 +++ b/crates/ui-egui/src/work_system/chrome.rs
-@@ -0,0 +1,239 @@
+@@ -0,0 +1,243 @@
 +//! Shared metrics and live controls for the project editor.
 +pub(crate) use super::icons::glyph;
 +use egui::{Align2, Color32, FontId, Pos2, Rect, Response, ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2};
@@ -4167,7 +4458,7 @@ index 0000000..99f2f27
 +pub(crate) fn colors(ui: &Ui) -> Palette {
 +    let g = Color32::from_gray;
 +    if ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::unique("vector-project-dark"))).unwrap_or(ui.visuals().dark_mode) {
-+        Palette { bg: g(10), ink: g(255), muted: g(23), dim: g(163), edge: g(23), input: g(64) }
++        Palette { bg: g(crate::theme::PROJECT_DARK_BACKGROUND), ink: g(255), muted: g(23), dim: g(163), edge: g(23), input: g(64) }
 +    } else {
 +        Palette { bg: g(255), ink: g(0), muted: g(245), dim: g(115), edge: g(242), input: g(229) }
 +    }
@@ -4192,7 +4483,11 @@ index 0000000..99f2f27
 +}
 +
 +pub(crate) fn scroll(id: &'static str) -> ScrollArea {
-+    ScrollArea::vertical().id_salt(id).auto_shrink([false, false]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
++    ScrollArea::vertical()
++        .id_salt(id)
++        .min_scrolled_height(0.)
++        .auto_shrink([false, false])
++        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
 +}
 +
 +pub(crate) fn box_at(left: f32, top: f32, w: f32, h: f32) -> Rect {
@@ -4984,10 +5279,10 @@ index 0000000..26cc967
 +}
 diff --git a/crates/ui-egui/src/work_system/inspector.rs b/crates/ui-egui/src/work_system/inspector.rs
 new file mode 100644
-index 0000000..cdaac36
+index 0000000..7903262
 --- /dev/null
 +++ b/crates/ui-egui/src/work_system/inspector.rs
-@@ -0,0 +1,550 @@
+@@ -0,0 +1,553 @@
 +use super::{VectorcraftApp, chrome::*, panels};
 +use crate::panels::{align, pathfinder, transform};
 +use egui::{Color32, Frame, Key, Rect, Sense, TextEdit, Ui, vec2};
@@ -5518,6 +5813,9 @@ index 0000000..cdaac36
 +fn secondary_enabled(ui: &Ui, r: Rect, title: &str, enabled: bool) -> egui::Response {
 +    let b = ui.interact(r, ui.auto_id_with((title, r.left().to_bits())), if enabled { Sense::click() } else { Sense::hover() });
 +    b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, title));
++    if b.gained_focus() && !ui.clip_rect().contains_rect(r) {
++        b.scroll_to_me(None);
++    }
 +    let p = colors(ui);
 +    ui.painter().rect_filled(
 +        r,
@@ -5540,10 +5838,10 @@ index 0000000..cdaac36
 +}
 diff --git a/crates/ui-egui/src/work_system/inspector/selection.rs b/crates/ui-egui/src/work_system/inspector/selection.rs
 new file mode 100644
-index 0000000..46b20d2
+index 0000000..291d015
 --- /dev/null
 +++ b/crates/ui-egui/src/work_system/inspector/selection.rs
-@@ -0,0 +1,690 @@
+@@ -0,0 +1,692 @@
 +//! Project inspector forms. Each row targets the current engine selection.
 +use super::*;
 +use craft_geom::shapes::CornerKind;
@@ -6120,7 +6418,9 @@ index 0000000..46b20d2
 +        }
 +    }
 +    global(app, ui);
-+    ui.add_space(12.);
++    // Include the trailing inset in the measured content extent so a
++    // scrolled final action clears the fixed Layers divider.
++    row(ui, 12.);
 +}
 +fn kinds() -> [(CornerKind, &'static str); 3] {
 +    let c = CornerKind::ALL;

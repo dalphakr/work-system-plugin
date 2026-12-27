@@ -4,6 +4,7 @@ import type {
 } from "@work-system/craft-plugin-kit/types";
 import { z } from "zod";
 import type { FileAction } from "../craft-kit/menu.ts";
+import { displayDiagnostic } from "./artwork-container.ts";
 
 // Menu entries come from VectorCraft, including the loaded fonts, saved views,
 // available effects, libraries and the current selection's enabled states.
@@ -289,7 +290,7 @@ export function editorMenu(
     if (available())
       workspace.notice(
         error instanceof Error && error.name === "Error"
-          ? error.message
+          ? displayDiagnostic(error.message)
           : "Vector couldn’t run that command.",
       );
   };

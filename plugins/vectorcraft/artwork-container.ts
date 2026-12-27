@@ -4,13 +4,22 @@ import { fromBase64, toBase64 } from "../craft-kit/bytes.ts";
 
 class RepresentationError extends Error {}
 
+/** Apply only to displayed engine diagnostics. Never normalize the strings
+ * that identify file formats or qualify an Illustrator file for writing. */
+export function displayDiagnostic(message: string) {
+  return message.replace(
+    /`[^`]*`|“[^”]*”|\bVectorCraft(?= (?:can't read|couldn't read|doesn't (?:have|read|know)|reads|supports|opens it|reopens the)\b|'s (?:limits|PostScript reader)\b)/gu,
+    (part) => (part === "VectorCraft" ? "Vector" : part),
+  );
+}
+
 /** Only a failed loss check on the original path offers an Undo action. */
 export async function checkedOverwrite<T>(save: () => Promise<T>): Promise<T> {
   try {
     return await save();
   } catch (cause) {
     if (!(cause instanceof RepresentationError)) throw cause;
-    const refusal = new Error(`Not saved. ${cause.message}`);
+    const refusal = new Error(`Not saved. ${displayDiagnostic(cause.message)}`);
     refusal.name = "UnsafeOverwriteError";
     throw refusal;
   }

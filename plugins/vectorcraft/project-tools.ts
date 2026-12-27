@@ -3,6 +3,7 @@ import type {
   CraftWorkspace,
 } from "@work-system/craft-plugin-kit/types";
 import { type FileAction, setFileActions } from "../craft-kit/menu.ts";
+import { displayDiagnostic } from "./artwork-container.ts";
 import {
   type Boards,
   boardActions,
@@ -200,7 +201,7 @@ export function projectTools(
             if (live())
               workspace.notice(
                 error instanceof Error && error.name === "Error"
-                  ? error.message
+                  ? displayDiagnostic(error.message)
                   : "Couldn’t export this drawing.",
               );
           } finally {
@@ -320,7 +321,7 @@ export function projectTools(
     } catch (e) {
       status.textContent =
         e instanceof Error && !e.name.includes("Zod")
-          ? e.message
+          ? displayDiagnostic(e.message)
           : "Couldn’t update the project link.";
     } finally {
       pending = false;
