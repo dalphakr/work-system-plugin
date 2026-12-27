@@ -9,7 +9,7 @@ import { threadBindings, visiblePins } from "./comments.ts";
 import { contactTimes, filmcraft } from "./filmcraft.ts";
 import { openTimeline } from "./foreign.ts";
 import { jobRows, watchQueue } from "./job-rows.ts";
-import { digest, MediaLinks, mapPaths, relativePath } from "./links.ts";
+import { digest, MediaLinks, mapPaths, notice, relativePath } from "./links.ts";
 import { movie } from "./mp4.ts";
 import { savedProject } from "./project.ts";
 import { jobName, outputName, prepareJob, sizeLabel } from "./queue.ts";
@@ -315,6 +315,61 @@ test("the virtual path rewrite preserves i64 ticks, labels and fallback fields",
   assert.equal(data.media.File.path, "../footage/clip.mp4");
   assert.equal(data.proxy.File.path, "../proxies/clip.mp4");
   assert.throws(() => mapPaths(raw, new Map([["wrong", "other"]])));
+});
+
+test("media notices use the host first and only a single dismissible fallback above the canvas", (t) => {
+  const oldWindow = globalThis.window;
+  const oldDocument = globalThis.document;
+  t.after(() => {
+    globalThis.window = oldWindow;
+    globalThis.document = oldDocument;
+  });
+  const canvas = { id: "craft-stage" };
+  const children = [canvas];
+  const root = {
+    prepend(node) {
+      children.unshift(node);
+    },
+  };
+  globalThis.document = {
+    getElementById(id) {
+      return id === "craft-root" ? root : children.find((n) => n.id === id);
+    },
+    createElement(tag) {
+      return {
+        tag,
+        children: [],
+        setAttribute(key, value) {
+          this[key] = value;
+        },
+        append(...nodes) {
+          this.children.push(...nodes);
+        },
+        remove() {
+          const i = children.indexOf(this);
+          if (i >= 0) children.splice(i, 1);
+        },
+      };
+    },
+  };
+  const messages = [];
+  globalThis.window = {
+    workSystemCraft: { notice: (message) => messages.push(message) },
+  };
+  notice("Choose an original.");
+  assert.deepEqual(messages, ["Choose an original."]);
+  assert.deepEqual(children, [canvas]);
+  globalThis.window = {};
+  notice("First notice");
+  const first = children[0];
+  notice("Second <source> notice");
+  assert.equal(children.length, 2);
+  assert.equal(children[0].role, "status");
+  assert.equal(children[0].children[0].textContent, "Second <source> notice");
+  first.children[1].onclick();
+  assert.equal(children[0].children[1].textContent, "Dismiss");
+  children[0].children[1].onclick();
+  assert.deepEqual(children, [canvas]);
 });
 
 test("reopen checks granted bytes, records no binary data and never guesses a proxy", async (t) => {

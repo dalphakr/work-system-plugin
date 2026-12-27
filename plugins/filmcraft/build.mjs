@@ -21,7 +21,7 @@ for (const [path, sha256] of Object.entries({
   "licenses/Lucide.txt":
     "b495047bd93a9b06913511076f504daba17d5bbeb3e0650f3bb53a4220329c57",
   "fonts/lucide.alpha":
-    "64f30ed33c947efe97986c70b593dc40cbd7a55d3dd6b21fa8669f72bfe9b5b1",
+    "61dda6bce36c112626bfd1a64cf4fca49a5a5d50444986365e2dc1f42e8a6e97",
 })) {
   const bytes = await readFile(new URL(path, import.meta.url));
   if (createHash("sha256").update(bytes).digest("hex") !== sha256)

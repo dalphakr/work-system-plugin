@@ -121,13 +121,23 @@ export function notice(message: string) {
   if (window.workSystemCraft?.notice)
     return window.workSystemCraft.notice(message);
   const root = document.getElementById("craft-root");
-  if (!root?.append) return;
+  if (!root?.prepend) return;
   document.getElementById("filmcraft-notice")?.remove();
-  const out = document.createElement("output");
+  const out = document.createElement("div");
   out.id = "filmcraft-notice";
-  out.textContent = message;
-  root.append(out);
-  setTimeout(() => out.remove(), 8000);
+  out.setAttribute("role", "status");
+  const text = document.createElement("span");
+  text.textContent = message;
+  const dismiss = document.createElement("button");
+  dismiss.type = "button";
+  dismiss.textContent = "Dismiss";
+  const timer = setTimeout(() => out.remove(), 8000);
+  dismiss.onclick = () => {
+    clearTimeout(timer);
+    out.remove();
+  };
+  out.append(text, dismiss);
+  root.prepend(out);
 }
 
 export async function verifiedFile(host: CraftWorkspace, source: PickSource) {

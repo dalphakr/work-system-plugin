@@ -1,9 +1,38 @@
+/* The host owns notice actions, including Undo. Keep their height out of the canvas. */
+#craft-banners {
+  flex: none;
+}
 #filmcraft-notice {
-  padding: 0.5rem 1rem;
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 12px;
+  border-bottom: 1px solid var(--border);
   background: var(--muted);
   color: var(--foreground);
-  font-size: 0.875rem;
-  line-height: 1.25rem;
+  font-size: 14px;
+  line-height: 20px;
+}
+#filmcraft-notice > span {
+  overflow-wrap: anywhere;
+}
+:where(#filmcraft-notice, #craft-banners > div[role="status"]) button {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: calc(var(--radius) * 0.8);
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+}
+:where(#filmcraft-notice, #craft-banners > div[role="status"])
+  button:enabled:hover {
+  background: color-mix(in oklab, var(--foreground) 6%, transparent);
 }
 
 #filmcraft-commands {

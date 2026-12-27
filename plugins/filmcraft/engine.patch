@@ -263,7 +263,7 @@ index d648006..dc40f92 100644
              || self.ui.clip_dialog.as_ref().is_some_and(|dialog| matches!(dialog.command.as_str(), "app.quit" | "file.closeProject" | "file.open"))
              || self.native_dialog_open()
 diff --git a/crates/ui-egui/src/icons.rs b/crates/ui-egui/src/icons.rs
-index 0a8ee61..9788627 100644
+index 0a8ee61..522d74b 100644
 --- a/crates/ui-egui/src/icons.rs
 +++ b/crates/ui-egui/src/icons.rs
 @@ -1,5 +1,5 @@
@@ -273,7 +273,7 @@ index 0a8ee61..9788627 100644
  
  use egui::epaint::{PathShape, PathStroke};
  use egui::{Color32, Painter, Pos2, Rect, Stroke, pos2, vec2};
-@@ -239,7 +239,122 @@ impl Pen16<'_> {
+@@ -239,7 +239,123 @@ impl Pen16<'_> {
  }
  
  /// Paint `icon` centred in `rect`.
@@ -337,6 +337,7 @@ index 0a8ee61..9788627 100644
 +            "PenTool",
 +            "ArrowUp",
 +            "ArrowDown",
++            "MousePointerClick",
 +        ];
 +        const DATA: &[u8] = include_bytes!(concat!(env!("WS_VIDEO_FONT_DIR"), "lucide.alpha"));
 +        let Some(index) = NAMES.iter().position(|key| *key == name) else {
@@ -1158,7 +1159,7 @@ index e003e21..b889ad9 100644
          }
          ui.painter().galley(pos2(r.min.x + 8.0, r.center().y - g.size().y / 2.0), g, if is_active { t.tab_text_active } else { t.tab_text });
 diff --git a/crates/ui-egui/src/panels/project_views.rs b/crates/ui-egui/src/panels/project_views.rs
-index 625d05c..c646836 100644
+index 625d05c..8143796 100644
 --- a/crates/ui-egui/src/panels/project_views.rs
 +++ b/crates/ui-egui/src/panels/project_views.rs
 @@ -379,12 +379,14 @@ fn item_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: ItemId, kind: &ItemK
@@ -1192,10 +1193,68 @@ index 625d05c..c646836 100644
                  let b = ui.button(label);
                  app.auto.add(&format!("project.itemMenu.proxy.{key}"), b.rect, label);
                  if b.clicked() {
-@@ -932,14 +937,156 @@ fn list_bin(app: &mut FilmcraftApp, ui: &mut egui::Ui, bin: &Bin, depth: usize,
+@@ -622,7 +627,7 @@ pub fn list_view(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, v: &View
+             };
+             crate::panels::menu_dialogs::search_bin_rows(app, ui, &mut row, actions, &mut draw);
+         }
+-        empty_space(app, ui, v, &bg, actions);
++        empty_space(app, ui, v, &bg, actions, 40.);
+     });
+     // pinned header, scrolled horizontally with the rows
+     let hr = Rect::from_min_size(rect.min, vec2(rect.width(), header_h));
+@@ -699,9 +704,9 @@ fn background(ui: &egui::Ui, v: &View) -> egui::Response {
+ 
+ /// Empty space under the rows / cards, and the gaps between them (`bg`): click deselects,
+ /// double-click imports, right-click menu, drag selects with a marquee.
+-fn empty_space(app: &mut FilmcraftApp, ui: &mut egui::Ui, v: &View, bg: &egui::Response, actions: &mut Actions) {
++fn empty_space(app: &mut FilmcraftApp, ui: &mut egui::Ui, v: &View, bg: &egui::Response, actions: &mut Actions, min_height: f32) {
+     let rest = ui.available_rect_before_wrap();
+-    let r = Rect::from_min_size(rest.min, vec2(rest.width(), rest.height().max(40.0)));
++    let r = Rect::from_min_size(rest.min, vec2(rest.width(), rest.height().max(min_height)));
+     ui.allocate_rect(r, Sense::hover());
+     app.auto.add(&format!("{}.empty", v.prefix), r.intersect(ui.clip_rect()), "Empty area");
+     marquee(app, ui, v, bg, ui.max_rect().min, actions);
+@@ -932,14 +937,205 @@ fn list_bin(app: &mut FilmcraftApp, ui: &mut egui::Ui, bin: &Bin, depth: usize,
      }
  }
  
++const MEDIA_ROW: f32 = 36.;
++const BIN_ROW: f32 = 32.;
++
++// Reserve only the actual empty space above the fixed job section. At the
++// end of the scroll range, the viewport starts at a row boundary, including
++// when it contains both folders and media. A short drawer still fits one row.
++fn media_bottom_gap(height: f32, bins: usize, items: usize) -> f32 {
++    let minimum = if items > 0 { MEDIA_ROW } else { BIN_ROW };
++    let room = (height - 4.).max(minimum).min(height);
++    let media = items as f32 * MEDIA_ROW;
++    if height < minimum || media + bins as f32 * BIN_ROW <= room {
++        return 0.;
++    }
++    // Bins come first. Count a bin in the visible tail only once all the
++    // following media fit, even if a bin could fill an otherwise unused gap.
++    if media > room {
++        return height - (room / MEDIA_ROW).floor() * MEDIA_ROW;
++    }
++    height - media - ((room - media) / BIN_ROW).floor() * BIN_ROW
++}
++
++#[cfg(test)]
++mod media_list_bounds {
++    use super::media_bottom_gap;
++
++    #[test]
++    fn scroll_end_preserves_complete_rows_above_the_queue() {
++        assert_eq!(media_bottom_gap(295., 0, 8), 0.);
++        assert_eq!(media_bottom_gap(262., 0, 8), 10.);
++        assert_eq!(media_bottom_gap(262., 0, 1), 0.);
++        assert_eq!(media_bottom_gap(36., 0, 8), 0.);
++        // The 32 spare points cannot show a bin ahead of partially hidden media.
++        assert_eq!(media_bottom_gap(72., 1, 2), 36.);
++        assert_eq!(media_bottom_gap(72., 2, 1), 4.);
++    }
++}
++
 +/// A narrow media bin, with the same selection, dragging, context menus and
 +/// rename behavior as List. Full panel layout keeps the configurable columns.
 +pub(super) fn media_list(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, v: &View, actions: &mut Actions) {
@@ -1241,14 +1300,23 @@ index 625d05c..c646836 100644
 +        }
 +    }
 +    let area = Rect::from_min_max(row.left_bottom(), rect.max);
++    if !area.is_positive() {
++        return;
++    }
++    let gap = media_bottom_gap(area.height(), bins.len(), items.len());
 +    let mut content = ui.new_child(egui::UiBuilder::new().max_rect(area).id_salt((&v.prefix, "media")));
 +    content.set_clip_rect(area.intersect(ui.clip_rect()));
-+    egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut content, |ui| {
++    content.spacing_mut().scroll = egui::style::ScrollStyle::floating();
++    egui::ScrollArea::vertical().min_scrolled_height(0.).max_height(area.height()).auto_shrink([false, false]).show(&mut content, |ui| {
 +        ui.spacing_mut().item_spacing.y = 0.0;
 +        let bg = background(ui, v);
++        let viewport = ui.clip_rect();
++        let mut rows = area;
++        rows.max.y -= gap;
++        ui.set_clip_rect(viewport.intersect(rows));
 +        for bid in bins {
 +            let Some(bin) = project.root.find_bin(bid) else { continue };
-+            let (row, response) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click_and_drag());
++            let (row, response) = ui.allocate_exact_size(vec2(ui.available_width(), BIN_ROW), Sense::click_and_drag());
 +            icons::paint(ui.painter(), Rect::from_center_size(row.left_center() + vec2(24.0, 0.0), vec2(16.0, 16.0)), Icon::Folder, t.icon);
 +            let name = Rect::from_min_max(row.min + vec2(42.0, 2.0), row.max - vec2(8.0, 2.0));
 +            if !rename_field(app, ui, name, None, Some(bid.0), &v.prefix) {
@@ -1262,9 +1330,11 @@ index 625d05c..c646836 100644
 +        }
 +        for id in items {
 +            let Some(it) = project.item(id) else { continue };
-+            let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click_and_drag());
++            let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), MEDIA_ROW), Sense::click_and_drag());
 +            note_hit(ui, v, id, row);
-+            scroll_to_revealed(app, ui, v, id, row);
++            let mut reveal = row;
++            reveal.max.y += gap;
++            scroll_to_revealed(app, ui, v, id, reveal);
 +            if !ui.is_rect_visible(row) {
 +                continue;
 +            }
@@ -1323,7 +1393,8 @@ index 625d05c..c646836 100644
 +            slow_click_rename(app, ui, &resp, name, id, selected);
 +            item_interactions(app, ui, actions, ItemInteraction { view: v, response: &resp, item: id, kind: &it.kind, allow_drag: true, allow_menu: true });
 +        }
-+        empty_space(app, ui, v, &bg, actions);
++        ui.set_clip_rect(viewport);
++        empty_space(app, ui, v, &bg, actions, gap);
 +    });
 +}
 +
@@ -1351,7 +1422,7 @@ index 625d05c..c646836 100644
      } else {
          icons::paint(
              ui.painter(),
-@@ -1057,7 +1204,7 @@ fn card(app: &mut FilmcraftApp, ui: &mut egui::Ui, r: Rect, id: ItemId, pre: &st
+@@ -1057,7 +1253,7 @@ fn card(app: &mut FilmcraftApp, ui: &mut egui::Ui, r: Rect, id: ItemId, pre: &st
  
  /// A one-line item name cut to `max_width` with a trailing "…"; `elided` says whether it was cut,
  /// so the caller can show the full name on hover.
@@ -1360,6 +1431,15 @@ index 625d05c..c646836 100644
      let mut job = egui::text::LayoutJob::single_section(name.to_owned(), egui::TextFormat::simple(font, color));
      job.wrap.max_width = max_width.max(0.0);
      job.wrap.max_rows = 1;
+@@ -1163,7 +1359,7 @@ pub fn icon_view(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, v: &View
+                 }
+             }
+         }
+-        empty_space(app, ui, v, &bg, actions);
++        empty_space(app, ui, v, &bg, actions, 40.);
+     });
+ }
+ 
 diff --git a/crates/ui-egui/src/panels/sequence_settings.rs b/crates/ui-egui/src/panels/sequence_settings.rs
 index c39f666..a3c6ba0 100644
 --- a/crates/ui-egui/src/panels/sequence_settings.rs
@@ -2933,10 +3013,10 @@ index 3993051..7156444 100644
          let dx = resp.drag_delta().x as f64;
 diff --git a/crates/ui-egui/src/work_system.rs b/crates/ui-egui/src/work_system.rs
 new file mode 100644
-index 0000000..9fa6b94
+index 0000000..a49614b
 --- /dev/null
 +++ b/crates/ui-egui/src/work_system.rs
-@@ -0,0 +1,1091 @@
+@@ -0,0 +1,1102 @@
 +//! Embedded editor. The host owns document navigation and the file header.
 +//! Reuse the real panel bodies (including their input, overlays and drag state).
 +use crate::dock::PanelKind as Panel;
@@ -3600,6 +3680,16 @@ index 0000000..9fa6b94
 +    panels::effect_controls::run(app, ui.ctx(), actions);
 +}
 +
++fn empty_inspector(ui: &Ui, rect: Rect, t: &Tokens) {
++    let mut job = egui::text::LayoutJob::simple(tl!("Select a clip to see its properties").into(), Tokens::ui(14.), t.text_dim, (rect.width() - 48.).max(1.));
++    job.halign = egui::Align::Center;
++    job.sections[0].format.line_height = Some(20.);
++    let text = ui.painter().layout_job(job);
++    let center = rect.center();
++    icons::glyph(ui.painter(), center - vec2(0., (text.size().y + 8.) / 2.), "MousePointerClick", t.text_dim);
++    ui.painter().galley(center + vec2(0., 12.) - text.rect.center().to_vec2(), text, t.text_dim);
++}
++
 +// Use the same effect-time lookup, number editor and dispatch as Properties.
 +// The compact inspector never applies a grade merely because a clip was selected.
 +pub(crate) fn inspector(app: &mut FilmcraftApp, ui: &mut Ui, rect: Rect) {
@@ -3611,7 +3701,7 @@ index 0000000..9fa6b94
 +            audio_inspector(app, ui, rect, *clip, it);
 +            return;
 +        }
-+        panels::effect_controls::properties_panel(app, ui, rect);
++        empty_inspector(ui, rect, &app.tokens);
 +        return;
 +    };
 +    let t = app.tokens;
@@ -3987,7 +4077,8 @@ index 0000000..9fa6b94
 +    let area = Rect::from_min_max(pos2(rect.left(), top + 41.), rect.max - vec2(0., 8.));
 +    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area).id_salt("job-list"));
 +    child.set_clip_rect(area.intersect(ui.clip_rect()));
-+    egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut child, |ui| {
++    child.spacing_mut().scroll = egui::style::ScrollStyle::floating();
++    egui::ScrollArea::vertical().min_scrolled_height(0.).max_height(area.height()).auto_shrink([false, false]).show(&mut child, |ui| {
 +        ui.spacing_mut().item_spacing.y = 0.;
 +        for row in &list.rows {
 +            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), height(row)), Sense::hover());
