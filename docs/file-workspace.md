@@ -32,7 +32,11 @@ await request("work-system/files/menu", {
 
 A toolbar item can move into **⋮** when space runs out. Items with the same `menu` share a dropdown. Use `presentation: "icon"` for a familiar symbol or `"label"` to keep a changing value visible. Omit it for automatic sizing. Secondary tools and exports remain in the file menu. Publish the full set of at most 256 commands with unique IDs and an increasing revision when availability changes.
 
-The host sends `{ id, revision }` to this view. Reject stale, unknown and disabled actions with `{ accepted: false }`. Return `{ accepted: true }` after handling a valid action. Reserve `:save`, `:copy` and `:print` for the corresponding flags. Recheck the current document before making changes. Keep the host's navigation, comments, path actions and menu intact. An attachment preview should render the document with only the navigation needed to read it.
+For a page or artboard navigator, use `placement: "center"`. A stand-alone `counter: { current: 3, total: 8 }` displays a page input. The host sends a one-based integer in `value` with the command. Validate it against the current document before navigating. To show a named choice with a count, set `menu` and `menuValue` on the group and mark the current choice with `checked`. Changing selection should republish the group without marking the document dirty.
+
+Use `menuPath` for up to two submenu levels. Every choice still has its own ID. The plugin retains the operation and its parameters. For example, a table picker can declare a rectangle of `menuCell: { column, row }` choices in row order. Register only sizes the editor can insert. Hovering highlights the grid. The command runs when the user confirms a size. [The kit guide](../plugins/craft-kit/README.md#submenus-and-compact-choices) covers palettes, icon rows and how to provide equivalent commands for an older host.
+
+For ordinary commands the host sends `{ id, revision }` to this view. Reject stale, unknown and disabled actions with `{ accepted: false }`. Return `{ accepted: true }` after handling a valid action. Reserve `:save`, `:copy` and `:print` for the corresponding flags. Recheck the current document before making changes. Keep the host's navigation, comments, path actions and menu intact. An attachment preview should render the document with only the navigation needed to read it.
 
 ## Load large preview assets on demand
 
@@ -158,3 +162,9 @@ Work System owns tab and pane placement. Open the file menu (⋮) and choose **O
 When `backgroundJobs` is available, send `work-system/jobs/start` with `{ name, task, label, payload }`. Choose an output filename, a stable task ID such as `aggregate` and an optional label such as `Summarize rows`. Use a structured-clone snapshot of the document and authorized inputs without credentials. Your plugin implements the task and chooses the output MIME type. Acceptance means Work System queued the job. It does not mean the output has been saved.
 
 Work System loads the same package in a separate sandbox. Detect `meta[name="work-system-background"]` before initializing the editor. Notify the host with `work-system/background-ready` and accept a single `run` message from the host window. Use its private message port for progress and the output Blob. The [kit implementation](../plugins/craft-kit/job.ts) handles the protocol. A job has no file grants. Work System checks access again before saving. Users can close the document tab, cancel pending work and save finished results during the same workspace session.
+
+### Show progress in the open file
+
+Request `work-system/jobs/list` with `{}` to read jobs for the current document. Each entry in `jobs` contains an ID, name, task and status. Optional `progress` ranges from 0 to 1. A `work-system/notifications/jobs-changed` notification tells the view to refresh. The [kit watcher](../plugins/craft-kit/jobs.ts) coalesces these reads and ignores late responses when the document changes.
+
+Send `work-system/jobs/action` with `{ id, action }` from a user gesture in the active file. The actions are `open`, `save` and `cancel`. Work System rechecks the current account, project, checkout, document and permissions. Clear the controls when access changes. If the host lacks job controls, keep the workspace queue available.
