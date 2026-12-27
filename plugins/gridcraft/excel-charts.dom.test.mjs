@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { openOpc } from "../craft-kit/opc.ts";
 import { updateCharts } from "./excel-charts.ts";
-import { relNS, sheetNS } from "./excel-package.ts";
+import { readBook, relNS, sheetNS } from "./excel-package.ts";
 import { workbookSource } from "./excel-save.ts";
 
 const part = "xl/charts/chart1.xml",
@@ -20,9 +20,40 @@ const chart = (title, column = "C", value = 1) =>
 const cells = (b, c) =>
   `<worksheet xmlns="${sheetNS}"><sheetData><row r="2"><c r="B2"><v>${b}</v></c><c r="C2"><v>${c}</v></c></row></sheetData></worksheet>`;
 
+test("a newly named starter retains its default cell style on first save and reopen", async () => {
+  const bytes = readFileSync("templates/Blank.xlsx");
+  const file = "New workbook.xlsx";
+  const source = await readBook(file, bytes);
+  assert.equal(source.styles, "xl/styles.xml");
+  assert.equal(source.sheets.get("Sheet1"), sheet);
+  const xml = await source.pkg.text(sheet);
+  const staged = await source.pkg.rewrite(
+    new Map([
+      [
+        sheet,
+        xml.replace(
+          "<sheetData></sheetData>",
+          '<sheetData><row r="1"><c r="A1"><v>42</v></c></row></sheetData>',
+        ),
+      ],
+    ]),
+  );
+  const save = await workbookSource(file, bytes, async () => bytes, true);
+  assert.deepEqual(Buffer.from(await save(bytes)), bytes);
+  const reopened = await readBook(file, await save(staged));
+  assert.equal(reopened.styles, source.styles);
+  assert.equal(
+    await reopened.pkg.text(reopened.styles),
+    await source.pkg.text(source.styles),
+  );
+  assert.match(
+    await reopened.pkg.text(reopened.sheets.get("Sheet1")),
+    /<c r="A1"><v>42<\/v><\/c>/,
+  );
+});
+
 async function model() {
   const seed = await openOpc(readFileSync("templates/Blank.xlsx"));
-  const rel = "xl/_rels/workbook.xml.rels";
   const types = "[Content_Types].xml";
   return seed.rewrite(
     new Map([
@@ -33,19 +64,11 @@ async function model() {
         `<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:c="${chartNS}" xmlns:r="${relNS}"><c:chart r:id="rId2"/></xdr:wsDr>`,
       ],
       [chartRels, links(`/${part}`)],
-      ["xl/styles.xml", `<styleSheet xmlns="${sheetNS}"/>`],
-      [
-        rel,
-        (await seed.text(rel)).replace(
-          "</Relationships>",
-          `<Relationship Id="rId2" Type="${relNS}/styles" Target="styles.xml"/></Relationships>`,
-        ),
-      ],
       [
         types,
         (await seed.text(types)).replace(
           "</Types>",
-          `<Override PartName="/${part}" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>`,
+          `<Override PartName="/${part}" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/></Types>`,
         ),
       ],
     ]),

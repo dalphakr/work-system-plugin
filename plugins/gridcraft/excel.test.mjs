@@ -22,7 +22,12 @@ test("only the native workbook is preferred and has a passive, complete starter"
   assert.deepEqual(book.names.slice().sort(), [
     "[Content_Types].xml",
     "_rels/.rels",
+    "docProps/app.xml",
+    "docProps/core.xml",
     "xl/_rels/workbook.xml.rels",
+    "xl/sharedStrings.xml",
+    "xl/styles.xml",
+    "xl/theme/theme1.xml",
     "xl/workbook.xml",
     "xl/worksheets/sheet1.xml",
   ]);
@@ -33,12 +38,60 @@ test("only the native workbook is preferred and has a passive, complete starter"
     await book.text("xl/workbook.xml"),
     /<sheet name="Sheet1" sheetId="1" r:id="rId1"\/>/,
   );
-  assert.match(await book.text("xl/worksheets/sheet1.xml"), /<sheetData\/>/);
+  const sheet = await book.text("xl/worksheets/sheet1.xml");
+  assert.match(sheet, /<sheetData><\/sheetData>/);
+  assert.match(sheet, /<selection activeCell="A1" sqref="A1"\/>/);
+  assert.match(
+    await book.text("xl/workbook.xml"),
+    /<workbookView activeTab="0"\/>/,
+  );
+  assert.match(
+    await book.text("xl/sharedStrings.xml"),
+    /count="0" uniqueCount="0"><\/sst>/,
+  );
   for (const key of book.names)
     assert.doesNotMatch(
       await book.text(key),
       /External|macroEnabled|vbaProject|creator|author|lastModifiedBy/i,
     );
+});
+
+test("the starter resolves a usable Normal style before the first edit", async () => {
+  const book = await openOpc(readFileSync("templates/Blank.xlsx"));
+  const main = "xl/workbook.xml";
+  const links = await book.text(relPath(main));
+  // The reader follows the workbook relationship. A ZIP member alone
+  // still opens the workbook with a warning over the editable canvas.
+  const matches = [
+    ...links.matchAll(
+      /<Relationship Id="([^"]+)" Type="http:\/\/schemas.openxmlformats.org\/officeDocument\/2006\/relationships\/styles" Target="([^"]+)"\/>/g,
+    ),
+  ];
+  assert.equal(matches.length, 1);
+  assert.notEqual(matches[0][1], "rId1");
+  const path = targets(main, matches[0][2]);
+  assert.equal(path, "xl/styles.xml");
+  assert.ok(
+    (await book.text("[Content_Types].xml")).includes(
+      `<Override PartName="/${path}" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>`,
+    ),
+  );
+  const styles = await book.text(path);
+  assert.match(styles, /<fonts count="1"><font>/);
+  assert.match(
+    styles,
+    /<fills count="2"><fill><patternFill patternType="none"/,
+  );
+  assert.match(styles, /<borders count="1"><border>/);
+  assert.match(
+    styles,
+    /<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"\/>/,
+  );
+  assert.match(
+    styles,
+    /<cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"\/>/,
+  );
+  assert.match(styles, /<cellStyle name="Normal" xfId="0" builtinId="0"\/>/);
 });
 
 test("all four workbook types have distinct main types", () => {
